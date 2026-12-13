@@ -1,0 +1,1 @@
+import{p,a as Dropdowns}from"./hoisted.CXFjgb15.js";import"./index.D0QGAbJ1.js";class ProductFilters extends p{mount(){this.getElems(),this.dropdowns=new Dropdowns({el:this.$dropdownsWrapper}),this.dropdowns.init()}unmount(){}getElems(){this.$dropdownsWrapper=this.$(".dropdowns")}resizeX(){this.dropdowns.resizeX()}}customElements.define("c-product-filters",ProductFilters);

@@ -9,6 +9,9 @@ const PUBLIC_PREFIXES = [
   '/_next',
   '/api/public',
   '/assets',
+  // Espelho estático da landing (HTML, JS, fontes e vídeo). Sem isso o
+  // guard manda o iframe para o login e as animações não carregam.
+  '/carnilove',
   '/favicon',
   '/icon',
   '/apple-icon',

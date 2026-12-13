@@ -1,0 +1,1 @@
+import{p}from"./hoisted.CXFjgb15.js";import"./index.D0QGAbJ1.js";class ModalToggler extends p{mount(){this.openModal=this.openModal.bind(this),this.on("click",this,this.openModal)}unmount(){this.off("click",this,this.openModal)}openModal(){this.call("open",{},"Modal","modal-"+this.dataset.modal)}}customElements.define("c-modal-toggler",ModalToggler);
