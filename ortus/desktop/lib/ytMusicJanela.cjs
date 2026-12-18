@@ -213,6 +213,8 @@ function criarJanelaYtMusic({ BrowserWindow, log, janelaPrincipal, pastaDados })
         backgroundColor: '#0f0f0f',
         minimizable: false,
         fullscreenable: false,
+        // Windows: sem botão próprio na barra de tarefas; ela pertence ao Ortus.
+        skipTaskbar: true,
         webPreferences: {
           partition: PARTICAO,
           contextIsolation: true,
@@ -229,6 +231,7 @@ function criarJanelaYtMusic({ BrowserWindow, log, janelaPrincipal, pastaDados })
       criando = false;
     }
 
+    janela.removeMenu();
     const conteudo = janela.webContents;
     if (!sessaoPronta) {
       configurarSessao(conteudo.session);
