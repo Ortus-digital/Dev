@@ -54,6 +54,10 @@ extraResources:
     filter:
       - '**/*'
       - '!node_modules/**/*'
+      - '!scripts/**/*'
+      - '!dist-desktop/**/*'
+      - '!build/**/*'
+      - '!docs/**/*'
   # node_modules em entrada separada: o matcher do electron-builder ignora
   # node_modules quando está dentro de uma pasta copiada inteira.
   - from: .next/standalone/node_modules

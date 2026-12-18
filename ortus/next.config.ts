@@ -17,7 +17,16 @@ const CABECALHOS_SEGURANCA = [
 const nextConfig: NextConfig = {
   // O build do .exe precisa de um servidor autocontido para rodar dentro do
   // Electron. O site na Vercel continua com o build normal.
-  ...(process.env.ORTUS_DESKTOP_BUILD === '1' ? { output: 'standalone' as const } : {}),
+  ...(process.env.ORTUS_DESKTOP_BUILD === '1'
+    ? {
+        output: 'standalone' as const,
+        // O Next copia o que acha no disco. Instalador, Chromium e scripts
+        // não rodam dentro do aplicativo e inchavam o .app em vários GB.
+        outputFileTracingExcludes: {
+          '*': ['./dist-desktop/**', './build/**', './docs/**', './scripts/**'],
+        },
+      }
+    : {}),
 
   poweredByHeader: false,
   productionBrowserSourceMaps: false,

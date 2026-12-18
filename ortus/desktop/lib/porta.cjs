@@ -20,6 +20,25 @@ function portaLivre() {
   });
 }
 
+/** Porta fixa do login do Spotify e do YouTube (o redirect já cadastrado). */
+function portaPreferida(preferida) {
+  return new Promise((resolve, reject) => {
+    const servidor = net.createServer();
+    servidor.unref();
+    servidor.once('error', (err) => {
+      if (err && err.code === 'EADDRINUSE') {
+        reject(Object.assign(new Error(`A porta ${preferida} já está em uso.`), { code: 'EADDRINUSE' }));
+        return;
+      }
+      reject(err);
+    });
+    servidor.listen({ port: preferida, host: '127.0.0.1', exclusive: true }, () => {
+      const { port } = servidor.address();
+      servidor.close(() => resolve(port));
+    });
+  });
+}
+
 /** Espera uma porta responder (usado antes de abrir a janela). */
 function esperarPorta(porta, { timeoutMs = 60_000, intervaloMs = 250, caminho = '/' } = {}) {
   const inicio = Date.now();
@@ -46,4 +65,4 @@ function esperarPorta(porta, { timeoutMs = 60_000, intervaloMs = 250, caminho = 
   });
 }
 
-module.exports = { portaLivre, esperarPorta };
+module.exports = { portaLivre, portaPreferida, esperarPorta };

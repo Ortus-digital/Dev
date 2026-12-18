@@ -145,5 +145,36 @@ export async function estatisticasLocais(): Promise<Record<string, unknown>> {
   return chamar('/estatisticas');
 }
 
+export type EstadoYtMusicLocal = {
+  aberto: boolean;
+  visivel: boolean;
+  tocando: boolean;
+  posicao: number;
+  duracao: number;
+  terminou: boolean;
+  videoId: string;
+  titulo?: string;
+  artista?: string;
+  capa?: string;
+};
+
+export async function estadoYtMusicLocal(): Promise<EstadoYtMusicLocal> {
+  return chamar<EstadoYtMusicLocal>('/ytmusic');
+}
+
+export type AcaoYtMusic =
+  | 'tocar' | 'pausar' | 'retomar' | 'alternar' | 'buscar' | 'volume'
+  | 'mostrar' | 'fechar' | 'entrar' | 'proxima' | 'anterior';
+
+export async function comandoYtMusicLocal(
+  acao: AcaoYtMusic,
+  dados: Record<string, unknown> = {},
+): Promise<Record<string, unknown>> {
+  return chamar<Record<string, unknown>>('/ytmusic', {
+    method: 'POST',
+    body: { acao, ...dados },
+  });
+}
+
 /** Caminho absoluto da pasta de arquivos locais (fotos, documentos, mídia). */
 export const PASTA_ARQUIVOS = process.env.ORTUS_ARQUIVOS_DIR || '';

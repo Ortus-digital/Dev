@@ -66,6 +66,19 @@ const removidos = removerArquivosDeAmbiente(standalone);
 if (removidos.length) {
   console.log(`    cópias de arquivo de ambiente retiradas do standalone: ${removidos.join(', ')}`);
 }
+// O Next copia a pasta scripts/ para o standalone. Ela é ferramenta de
+// desenvolvimento (auditoria, migração) e não roda dentro do aplicativo.
+const scriptsNoPacote = path.join(standalone, 'scripts');
+if (fs.existsSync(scriptsNoPacote)) {
+  fs.rmSync(scriptsNoPacote, { recursive: true, force: true });
+  console.log('    scripts de desenvolvimento retirados do standalone.');
+}
+for (const nome of ['dist-desktop', 'build', 'docs']) {
+  const pasta = path.join(standalone, nome);
+  if (!fs.existsSync(pasta)) continue;
+  fs.rmSync(pasta, { recursive: true, force: true });
+  console.log(`    ${nome}/ retirado do standalone.`);
+}
 
 console.log('4/4 conferindo que nenhum segredo entrou no pacote…');
 try {

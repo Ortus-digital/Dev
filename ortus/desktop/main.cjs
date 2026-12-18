@@ -24,12 +24,13 @@ const log = require('./lib/log.cjs');
 const segredos = require('./lib/segredos.cjs');
 const { chaveDeServidor } = require('./lib/chavePublica.cjs');
 const { cabecalhosDaJanela, urlEhLocal } = require('./lib/origemLocal.cjs');
-const { portaLivre } = require('./lib/porta.cjs');
+const { portaLivre, portaPreferida } = require('./lib/porta.cjs');
 const { criarBanco } = require('./lib/sqlite.cjs');
 const { criarApiDados } = require('./lib/dbApi.cjs');
 const { criarSync } = require('./lib/sync.cjs');
 const { criarServidorNext } = require('./lib/nextServer.cjs');
 const { criarServicoWhatsapp } = require('./lib/whatsapp.cjs');
+const { criarJanelaYtMusic } = require('./lib/ytMusicJanela.cjs');
 
 /**
  * Ponto de entrada do Ortus Desktop.
@@ -68,6 +69,7 @@ const estado = {
   sync: null,
   next: null,
   whatsapp: null,
+  ytMusic: null,
   portas: { db: 0, whatsapp: 0, next: 0 },
   segredos: null,
   // Segredo da prova de janela: nasce a cada execução e nunca vai para o disco.
@@ -301,6 +303,8 @@ function criarJanela() {
   janela.once('ready-to-show', () => janela.show());
   janela.on('closed', () => {
     estado.janela = null;
+    // A janela do som fica oculta; sem isto o app seguiria aberto sem janela.
+    if (estado.ytMusic) estado.ytMusic.destruir();
   });
 
   // Navegação e abertura de janelas: ver `protegerConteudo`, aplicado a todo
@@ -352,10 +356,20 @@ function montarMenu() {
 }
 
 // ------------------------------------------------------------------- ciclo
+function credenciaisMusica() {
+  const extra = {};
+  for (const nome of env.CHAVES_MUSICA) {
+    if (process.env[nome]) extra[nome] = process.env[nome];
+  }
+  return extra;
+}
+
 async function iniciarTudo() {
   log.abrir(app);
   log.info(`Ortus Desktop ${VERSAO} iniciando (${DESENVOLVIMENTO ? 'dev' : 'produção'})`);
   log.info('dados em', caminhos.raiz(app));
+  const musica = env.carregarArquivo(path.join(app.getPath('userData'), 'musica.env'), env.CHAVES_MUSICA);
+  if (musica) log.info(`musica: ${musica} credencial(is) da pasta de dados`);
 
   estado.segredos = segredos.ler(app);
   estado.segredoJanela = crypto.randomBytes(32).toString('hex');
@@ -375,6 +389,14 @@ async function iniciarTudo() {
   estado.banco = criarBanco(caminhos.banco(app), { instalacaoId: estado.segredos.instalacaoId });
   log.info('sqlite: aberto', caminhos.banco(app));
 
+  // Janela dedicada do YouTube Music (sessão isolada, sob demanda)
+  estado.ytMusic = criarJanelaYtMusic({
+    BrowserWindow,
+    log,
+    janelaPrincipal: () => estado.janela,
+    pastaDados: app.getPath('userData'),
+  });
+
   // 2) API de dados local
   estado.apiDados = criarApiDados({
     banco: estado.banco,
@@ -384,6 +406,7 @@ async function iniciarTudo() {
     lerSessao,
     salvarSessao,
     bootstrap: () => (estado.sync ? estado.sync.bootstrap() : Promise.resolve({ ok: false })),
+    ytMusic: estado.ytMusic,
   });
   // Porta 0: o sistema escolhe uma livre no próprio `listen`, sem intervalo
   // entre sortear a porta e ocupá-la.
@@ -426,7 +449,20 @@ async function iniciarTudo() {
   void estado.whatsapp.iniciar();
 
   // 5) servidor Next local
-  const portaNext = await portaLivre();
+  // No aplicativo instalado a porta é 3000: o Spotify e o Google só aceitam
+  // o retorno cadastrado em http://127.0.0.1:3000.
+  let portaNext;
+  try {
+    portaNext = DESENVOLVIMENTO ? await portaLivre() : await portaPreferida(3000);
+  } catch (err) {
+    log.erro('next: porta 3000 ocupada', err);
+    dialog.showErrorBox(
+      'Porta 3000 ocupada',
+      'O Spotify e o YouTube Music deste aplicativo usam o endereço 127.0.0.1:3000, e ele já está em uso.\n\nFeche o outro programa nessa porta e abra o Ortus de novo.',
+    );
+    app.quit();
+    return;
+  }
   estado.portas.next = portaNext;
   const arquivos = caminhos.arquivos(app);
   estado.next = criarServidorNext({
@@ -451,6 +487,7 @@ async function iniciarTudo() {
       NEXT_PUBLIC_SUPABASE_ANON_KEY: config.anonKey,
       NEXT_PUBLIC_WHATSAPP_ATIVO: '1',
       WHATSAPP_CONFIGURADO: '1',
+      ...credenciaisMusica(),
     },
   });
 
@@ -477,6 +514,11 @@ async function encerrarTudo(motivo) {
   estado.encerrando = true;
   log.info('encerrando:', motivo);
 
+  try {
+    if (estado.ytMusic) estado.ytMusic.destruir();
+  } catch {
+    /* ignora */
+  }
   try {
     if (estado.sync) estado.sync.parar();
   } catch {
@@ -514,7 +556,9 @@ app.on('second-instance', () => {
 });
 
 // Vale para a janela principal e para qualquer janela filha (impressão).
+// A janela do YouTube Music aplica a própria lista de domínios permitidos.
 app.on('web-contents-created', (_evento, conteudo) => {
+  if (estado.ytMusic?.ehConteudo(conteudo)) return;
   protegerConteudo(conteudo);
 });
 

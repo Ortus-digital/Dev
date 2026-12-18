@@ -4,6 +4,7 @@ import { moduleForPath } from '@/lib/permissionPresets';
 import { COOKIE_AUTH, COOKIE_MODULES, decodeModulesCookie } from '@/lib/authCookies';
 import { ehPaginaPublica, ehRotaDeExperimento, ehTelaSemCasca } from '@/lib/rotasPublicas';
 import { recusarForaDaJanela } from '@/lib/local/janela';
+import { hostLocalValido } from '@/desktop/lib/origemLocal.cjs';
 
 const PUBLIC_PREFIXES = [
   '/_next',
@@ -24,6 +25,10 @@ const PUBLIC_PREFIXES = [
   // Volta do consentimento do Google Agenda: quem vale é o "state" de uso
   // único conferido na rota (no desktop o navegador do sistema não tem sessão).
   '/api/google/retorno',
+  // Volta do Spotify e do YouTube Music. Quem vale é o state de uso único
+  // guardado no cookie ao começar a conexão.
+  '/api/musica/spotify/retorno',
+  '/api/musica/youtube/retorno',
   // Saúde do servidor para o monitor externo. Não devolve dado de clínica.
   '/api/saude',
   // Webhook do provedor de pagamento: quem autentica é a assinatura HMAC da
@@ -50,9 +55,20 @@ export function proxy(request: NextRequest) {
 
   // No aplicativo desktop o servidor local só atende a janela do Ortus (segredo por execução, Host e Origin locais):
   // outro programa da máquina, site aberto no navegador e DNS rebinding recebem 403 em qualquer rota.
+  // A volta do Spotify e do YouTube abre no navegador do sistema, que não tem o segredo da janela.
+  // Essa rota continua presa ao Host 127.0.0.1 da porta desta execução.
   if (process.env.ORTUS_DESKTOP === '1') {
-    const fora = recusarForaDaJanela(request);
-    if (fora) return fora;
+    if (pathname === '/api/musica/spotify/retorno' || pathname === '/api/musica/youtube/retorno') {
+      if (!hostLocalValido(request.headers.get('host'), process.env.ORTUS_LOCAL_PORTA)) {
+        return NextResponse.json(
+          { erro: 'Este endereço só atende a janela do aplicativo Ortus.' },
+          { status: 403, headers: { 'Cache-Control': 'no-store' } },
+        );
+      }
+    } else {
+      const fora = recusarForaDaJanela(request);
+      if (fora) return fora;
+    }
   }
 
   if (process.env.NODE_ENV === 'production' && ehRotaDeExperimento(pathname)) {

@@ -186,6 +186,25 @@ function criarApiDados(ctx) {
         return;
       }
 
+      if (req.method === 'GET' && url.pathname === '/ytmusic') {
+        if (!ctx.ytMusic) {
+          responder(res, 501, { erro: 'Player do YouTube Music indisponível.' });
+          return;
+        }
+        responder(res, 200, await ctx.ytMusic.estado());
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/ytmusic') {
+        if (!ctx.ytMusic) {
+          responder(res, 501, { erro: 'Player do YouTube Music indisponível.' });
+          return;
+        }
+        const corpo = await lerCorpo(req);
+        responder(res, 200, await ctx.ytMusic.executar(corpo.acao, corpo));
+        return;
+      }
+
       responder(res, 404, { erro: 'Rota não encontrada.' });
     } catch (err) {
       const status = err && typeof err === 'object' && 'status' in err ? Number(err.status) : 500;

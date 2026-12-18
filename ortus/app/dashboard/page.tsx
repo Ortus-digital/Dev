@@ -30,6 +30,7 @@ import { useFotoPaciente } from '@/hooks/useFotoPaciente';
 import PillMeter from '@/components/bento/PillMeter';
 import Aviso from '@/components/ui/Aviso';
 import BentoClinicSwitcher from '@/components/dashboard/BentoClinicSwitcher';
+import PlayerClinica from '@/components/dashboard/PlayerClinica';
 import type { ReactNode } from 'react';
 
 function DicaBotao({ texto, children }: { texto: string; children: ReactNode }) {
@@ -387,6 +388,7 @@ export default function Dashboard() {
   const [carregandoDia, setCarregandoDia] = useState(false);
   const [tarefasDia, setTarefasDia] = useState<TarefaDia[]>(lerTarefasCache);
   const [tarefasCarregando, setTarefasCarregando] = useState(() => lerTarefasCache().length === 0);
+  const [appDesktop, setAppDesktop] = useState(false);
   const [taxas, setTaxas] = useState<TaxaMaquininha[]>([]);
   const [calcValor, setCalcValor] = useState('');
   const [calcGrupo, setCalcGrupo] = useState('pix_debito');
@@ -478,6 +480,19 @@ export default function Dashboard() {
       ativo = false;
     };
   }, [mesCursor, clinicLoading, idsClinica]);
+
+  useEffect(() => {
+    let ativo = true;
+    fetch('/api/local/status', { cache: 'no-store' })
+      .then((resposta) => (resposta.ok ? resposta.json() : null))
+      .then((info: { desktop?: boolean } | null) => {
+        if (ativo && info?.desktop) setAppDesktop(true);
+      })
+      .catch(() => undefined);
+    return () => {
+      ativo = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (clinicLoading) return;
@@ -839,7 +854,6 @@ export default function Dashboard() {
   const consultasDia = listaDia.length;
   const concluidasDia = listaDia.filter((item) => item.status === 'concluido').length;
   const ratioConsultas = consultasDia > 0 ? concluidasDia / consultasDia : 0;
-  const hojeTarefa = hojeISO;
   const valorCalc = lerValor(calcValor);
   const gruposTaxa = [
     { value: 'pix_debito', label: 'PIX e débito' },
@@ -1222,7 +1236,7 @@ export default function Dashboard() {
         </aside>
 
         <div className="order-4 grid gap-2.5 sm:grid-cols-2 lg:col-start-1 lg:row-start-3 lg:min-h-0 lg:gap-3">
-          <div className="flex flex-col gap-2.5 lg:min-h-0 lg:gap-3">
+          <div className="flex h-full min-h-0 flex-col gap-2.5 lg:gap-3">
             <section className={`${card} shrink-0 p-4`}>
               <div className="flex items-center justify-between gap-2">
                 <p className="text-sm font-medium text-neutral-500">Consultas do dia</p>
@@ -1245,64 +1259,65 @@ export default function Dashboard() {
               </div>
             </section>
 
-            <section className={`${card} flex flex-col p-4 sm:min-h-[14rem] lg:min-h-0 lg:flex-1`}>
-              <div className="flex shrink-0 items-center justify-between gap-2">
-                <h2 className="text-base font-semibold text-neutral-900">Tarefas</h2>
-                {/* Celular: a margem negativa dá 40px de toque ao link sem aumentar o cabeçalho; "relative" o mantém
-                    por cima da legenda logo abaixo, que senão ficaria com os 8px de baixo. */}
-                <Link href="/tarefas" className="relative -my-2 -mr-2 inline-flex h-10 items-center px-2 text-xs font-medium text-neutral-500 hover:text-neutral-900 lg:m-0 lg:h-auto lg:px-0">
-                  Ver todas
-                </Link>
-              </div>
-              <p className="shrink-0 text-xs text-neutral-500">Hoje e próximas a vencer</p>
-              <ul className="mt-2 min-h-0 flex-1 space-y-1 lg:overflow-y-auto lg:overscroll-contain">
-                {tarefasCarregando ? (
-                  <li className="space-y-2">
-                    <div className="h-10 animate-pulse rounded-xl bg-neutral-100" />
-                    <div className="h-10 animate-pulse rounded-xl bg-neutral-100" />
-                  </li>
-                ) : tarefasDia.length === 0 ? (
-                  <li className="py-2 text-sm text-neutral-400">Nenhuma tarefa com prazo.</li>
-                ) : (
-                  tarefasDia.map((tarefa) => {
-                    const dia = String(tarefa.data_limite).slice(0, 10);
-                    const atrasada = dia < hojeTarefa;
-                    const hoje = dia === hojeTarefa;
-                    const quando = atrasada
-                      ? 'Atrasada'
-                      : hoje
-                        ? 'Hoje'
-                        : new Date(`${dia}T12:00:00`).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' });
-                    return (
-                      // Celular: linha de 44px, com o círculo de concluir e o título como alvos inteiros.
-                      <li key={tarefa.id} className="flex items-center gap-2 rounded-xl px-1.5 hover:bg-neutral-50 lg:items-start lg:py-1.5">
-                        <button
-                          type="button"
-                          aria-label={`Concluir ${tarefa.titulo}`}
-                          onClick={() => concluirTarefa(tarefa.id)}
-                          className="alvo-toque flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-neutral-300 text-transparent hover:border-neutral-900 hover:text-neutral-900 lg:mt-0.5 lg:h-4 lg:w-4"
-                        >
-                          <Check size={10} />
-                        </button>
-                        <Link href="/tarefas" className="flex min-h-[44px] min-w-0 flex-1 flex-col justify-center py-1 lg:block lg:min-h-0 lg:py-0">
-                          <p className="break-words text-sm text-neutral-900 lg:truncate">{tarefa.titulo}</p>
-                          {(tarefa.paciente_nome || tarefa.responsavel_nome) && (
-                            <p className="break-words text-xs text-neutral-500 lg:truncate">{tarefa.paciente_nome || tarefa.responsavel_nome}</p>
-                          )}
-                        </Link>
-                        <span
-                          className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                            atrasada ? 'bg-red-50 text-red-600' : hoje ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-600'
-                          }`}
-                        >
-                          {quando}
-                        </span>
-                      </li>
-                    );
-                  })
-                )}
-              </ul>
-            </section>
+            {appDesktop ? (
+              <PlayerClinica className={`${card} flex h-full min-h-[17rem] flex-1 flex-col overflow-hidden p-4 lg:min-h-0`} />
+            ) : (
+              <section className={`${card} flex flex-col p-4 sm:min-h-[14rem] lg:min-h-0 lg:flex-1`}>
+                <div className="flex shrink-0 items-center justify-between gap-2">
+                  <h2 className="text-base font-semibold text-neutral-900">Tarefas</h2>
+                  <Link href="/tarefas" className="relative -my-2 -mr-2 inline-flex h-10 items-center px-2 text-xs font-medium text-neutral-500 hover:text-neutral-900 lg:m-0 lg:h-auto lg:px-0">
+                    Ver todas
+                  </Link>
+                </div>
+                <p className="shrink-0 text-xs text-neutral-500">Hoje e próximas a vencer</p>
+                <ul className="mt-2 min-h-0 flex-1 space-y-1 lg:overflow-y-auto lg:overscroll-contain">
+                  {tarefasCarregando ? (
+                    <li className="space-y-2">
+                      <div className="h-10 animate-pulse rounded-xl bg-neutral-100" />
+                      <div className="h-10 animate-pulse rounded-xl bg-neutral-100" />
+                    </li>
+                  ) : tarefasDia.length === 0 ? (
+                    <li className="py-2 text-sm text-neutral-400">Nenhuma tarefa com prazo.</li>
+                  ) : (
+                    tarefasDia.map((tarefa) => {
+                      const dia = String(tarefa.data_limite).slice(0, 10);
+                      const atrasada = dia < hojeISO;
+                      const hoje = dia === hojeISO;
+                      const quando = atrasada
+                        ? 'Atrasada'
+                        : hoje
+                          ? 'Hoje'
+                          : new Date(`${dia}T12:00:00`).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' });
+                      return (
+                        <li key={tarefa.id} className="flex items-center gap-2 rounded-xl px-1.5 hover:bg-neutral-50 lg:items-start lg:py-1.5">
+                          <button
+                            type="button"
+                            aria-label={`Concluir ${tarefa.titulo}`}
+                            onClick={() => concluirTarefa(tarefa.id)}
+                            className="alvo-toque flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-neutral-300 text-transparent hover:border-neutral-900 hover:text-neutral-900 lg:mt-0.5 lg:h-4 lg:w-4"
+                          >
+                            <Check size={10} />
+                          </button>
+                          <Link href="/tarefas" className="flex min-h-[44px] min-w-0 flex-1 flex-col justify-center py-1 lg:block lg:min-h-0 lg:py-0">
+                            <p className="break-words text-sm text-neutral-900 lg:truncate">{tarefa.titulo}</p>
+                            {(tarefa.paciente_nome || tarefa.responsavel_nome) && (
+                              <p className="break-words text-xs text-neutral-500 lg:truncate">{tarefa.paciente_nome || tarefa.responsavel_nome}</p>
+                            )}
+                          </Link>
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                              atrasada ? 'bg-red-50 text-red-600' : hoje ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-600'
+                            }`}
+                          >
+                            {quando}
+                          </span>
+                        </li>
+                      );
+                    })
+                  )}
+                </ul>
+              </section>
+            )}
           </div>
 
           <div className="flex flex-col gap-2.5 lg:min-h-0 lg:gap-3">

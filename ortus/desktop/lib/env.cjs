@@ -9,10 +9,16 @@ const path = require('node:path');
  * não veio do ambiente — em produção não existe `.env.local`, então isto é
  * inofensivo.
  */
-function carregar(raiz = path.join(__dirname, '..', '..')) {
-  const arquivo = path.join(raiz, '.env.local');
-  if (!fs.existsSync(arquivo)) return 0;
+const CHAVES_MUSICA = [
+  'SPOTIFY_CLIENT_ID',
+  'SPOTIFY_CLIENT_SECRET',
+  'YOUTUBE_CLIENT_ID',
+  'YOUTUBE_CLIENT_SECRET',
+];
 
+function carregarArquivo(arquivo, chaves) {
+  if (!fs.existsSync(arquivo)) return 0;
+  const permitidas = chaves ? new Set(chaves) : null;
   let aplicadas = 0;
   for (const linha of fs.readFileSync(arquivo, 'utf8').split(/\r?\n/)) {
     const texto = linha.trim();
@@ -21,14 +27,20 @@ function carregar(raiz = path.join(__dirname, '..', '..')) {
     if (igual <= 0) continue;
     const chave = texto.slice(0, igual).trim();
     if (!/^[A-Z0-9_]+$/.test(chave) || process.env[chave]) continue;
+    if (permitidas && !permitidas.has(chave)) continue;
     let valor = texto.slice(igual + 1).trim();
     if ((valor.startsWith('"') && valor.endsWith('"')) || (valor.startsWith("'") && valor.endsWith("'"))) {
       valor = valor.slice(1, -1);
     }
+    if (!valor) continue;
     process.env[chave] = valor;
     aplicadas += 1;
   }
   return aplicadas;
 }
 
-module.exports = { carregar };
+function carregar(raiz = path.join(__dirname, '..', '..')) {
+  return carregarArquivo(path.join(raiz, '.env.local'));
+}
+
+module.exports = { carregar, carregarArquivo, CHAVES_MUSICA };
