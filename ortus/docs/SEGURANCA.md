@@ -105,7 +105,7 @@ npm run test:rls
 npm test
 ```
 
-A suíte (257 verificações em 18/11/2026, no banco local de teste) cobre:
+A suíte (318 verificações em 19/12/2026, no banco local de teste) cobre:
 RLS ligada em toda tabela, nenhuma policy para visitante, buckets privados,
 `anon` sem acesso a tabela nem a função, isolamento entre clínicas, privilégios
 dentro da clínica (exclusão de paciente só para administrador), forja de
@@ -244,3 +244,32 @@ vai em `resources/config.json`.
   no sistema operacional tem acesso aos dados da clínica naquele computador.
   Proteja a máquina com senha e disco criptografado (BitLocker).
 - Sessão em cache permite abrir sem internet; ela é apagada no logout.
+
+---
+
+## 9. Música (Spotify e YouTube Music)
+
+- O refresh token de cada conta fica num cookie httpOnly deste navegador
+  (`ortus_musica_spotify` / `ortus_musica_youtube`, `SameSite=Lax`, `Secure`
+  no site em produção; sem `Secure` em `127.0.0.1` no aplicativo). O
+  JavaScript da página nunca o lê; só o servidor o troca por um access token
+  de curta duração em `/api/musica/<provedor>/token`.
+- A conexão usa OAuth com PKCE (S256) e `state` de uso único em cookie
+  httpOnly de 10 minutos. No site, o `/retorno` só aceita o `state` que veio
+  nesse cookie; no aplicativo (o navegador do sistema ou a janela do YouTube
+  Music não tem os cookies da janela do Ortus) o state/PKCE fica na memória
+  do servidor local até a volta. Antes de 19/12/2026 a memória valia também
+  no site, o que deixava outro navegador concluir um fluxo começado por quem
+  chamou `/iniciar`.
+- As rotas `/api/musica/*` (menos o `/retorno`, público) dependem do cookie
+  de sessão do proxy e do cookie httpOnly do provedor; não expõem dado de
+  clínica. `POST /usar` só troca qual provedor está ativo; `DELETE /sair`
+  apaga só os cookies daquele navegador.
+- No aplicativo, a janela do YouTube Music usa partição própria, sandbox,
+  `contextIsolation`, sem Node, navegação só para domínios Google/YouTube e o
+  login do Google é feito nela (UA e APIs de navegador são ajustados para o
+  Google aceitar a janela). O refresh token só chega à janela do Ortus pelo
+  servidor local, atrás do segredo da janela.
+- As credenciais do app OAuth (`SPOTIFY_CLIENT_ID/SECRET`,
+  `YOUTUBE_CLIENT_ID/SECRET`) ficam só no servidor (no desktop, em
+  `userData/musica.env`, lido só para essas quatro chaves).

@@ -524,7 +524,8 @@ variável por linha, sem aspas, sem comentário na mesma linha do valor.
 | `WHATSAPP_GATEWAY_URL=http://127.0.0.1:3920`, `WHATSAPP_GATEWAY_SECRET` | gateway do WhatsApp nesta VM |
 | `NEXT_PUBLIC_WHATSAPP_ATIVO` | `1` quando o gateway roda na VM, `0` quando não existe |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_PUBLICO=ortus-publico`, `R2_BUCKET_PRIVADO=ortus-privado`, `R2_PUBLIC_URL` (opcional) | arquivos no Cloudflare R2 |
-| `PAGAMENTO_PROVEDOR=mercadopago`, `MERCADOPAGO_ACCESS_TOKEN`, `MERCADOPAGO_WEBHOOK_SECRET` | cobrança |
+| `PAGAMENTO_PROVEDOR=mercadopago`, `MERCADOPAGO_ACCESS_TOKEN`, `MERCADOPAGO_WEBHOOK_SECRET` | cobrança (também dá para preencher em Painel SaaS → Integrações, que vale mais) |
+| `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` (opcionais) | som da clínica (player). Redirects: `<NEXT_PUBLIC_APP_URL>/api/musica/spotify/retorno` e `<NEXT_PUBLIC_APP_URL>/api/musica/youtube/retorno` |
 | `NEXT_PUBLIC_SUPORTE_WHATSAPP_1`, `NEXT_PUBLIC_SUPORTE_WHATSAPP_2` | números de suporte mostrados no site: só dígitos, com DDI (`lib/suporte.ts`) |
 | `ALERTA_EMAILS` (opcional) | e-mails que recebem os avisos aos donos, separados por vírgula. Vazia = o e-mail de login de cada dono da plataforma (`app/api/relatos/route.ts`) |
 

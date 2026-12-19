@@ -40,6 +40,12 @@ const env = {
   ORTUS_TESTE_URL_GOOGLE_PUBLICA: `${BASE}/google`,
   // Chave das credenciais cifradas (Integrações). Só deste ambiente local.
   ORTUS_CHAVE_CIFRA: 'chave-local-de-teste-das-integracoes-0001',
+  // Música (Spotify/YouTube): credenciais de mentira; o /iniciar só monta a
+  // URL de consentimento (não chama o provedor).
+  SPOTIFY_CLIENT_ID: 'teste-spotify',
+  SPOTIFY_CLIENT_SECRET: 'segredo-spotify-local',
+  YOUTUBE_CLIENT_ID: 'teste-youtube',
+  YOUTUBE_CLIENT_SECRET: 'segredo-youtube-local',
   NEXT_PUBLIC_SUPORTE_WHATSAPP_1: '5511900000001',
   NEXT_PUBLIC_SUPORTE_WHATSAPP_2: '5511900000002',
   NEXT_PUBLIC_WHATSAPP_ATIVO: process.env.NEXT_PUBLIC_WHATSAPP_ATIVO || '1',

@@ -46,6 +46,7 @@ do `node dev.mjs`.
 | `node e2e-conversas.mjs` | conversas da equipe e chat com o suporte |
 | `node e2e-chamadas.mjs` | chamada na TV |
 | `node e2e-google.mjs` | Google Agenda e a tela de Integrações |
+| `node e2e-musica.mjs` | Música (Spotify/YouTube): rotas protegidas, PKCE/state em cookie httpOnly e volta sem cookie não conclui |
 | `node paginas.mjs` | todas as páginas abrem, para visitante e para quem está logado |
 | `node fumaca.mjs` | fumaça do ambiente com o supabase-js do projeto |
 | `node build.mjs` | `next build` de produção com variáveis de mentira |
