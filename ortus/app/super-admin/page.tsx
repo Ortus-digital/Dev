@@ -9,7 +9,12 @@ import Modal from '@/components/ui/Modal';
 import ModalNovoCliente from '@/components/saas/ModalNovoCliente';
 import PainelClinica from '@/components/saas/PainelClinica';
 import PainelIntegracoes from '@/components/saas/PainelIntegracoes';
+import PainelAssinaturas from '@/components/saas/PainelAssinaturas';
+import PainelOperacao from '@/components/saas/PainelOperacao';
+import SuporteConversas from '@/components/saas/SuporteConversas';
+import FilaRelatos from '@/components/saas/FilaRelatos';
 import { SkeletonBloco } from '@/components/saas/Feedback';
+import { listarConversasSuporte, naoLidaPelaOrtus } from '@/lib/conversas';
 import {
   mensagemDeErro,
   moeda,
@@ -27,6 +32,10 @@ type StatusAcesso = 'verificando' | 'autorizado' | 'negado' | 'erro';
 
 const ABAS_PAINEL = [
   { id: 'clinicas', label: 'Clínicas' },
+  { id: 'assinaturas', label: 'Assinaturas' },
+  { id: 'suporte', label: 'Suporte' },
+  { id: 'relatos', label: 'Relatos' },
+  { id: 'operacao', label: 'Operação' },
   { id: 'integracoes', label: 'Integrações' },
 ] as const;
 type AbaPainel = (typeof ABAS_PAINEL)[number]['id'];
@@ -60,6 +69,43 @@ export default function SuperAdminPage() {
   const [drawerMobile, setDrawerMobile] = useState(false);
   const [novaAberta, setNovaAberta] = useState(false);
   const [abaPainel, setAbaPainel] = useState<AbaPainel>('clinicas');
+  const [conversaInicial, setConversaInicial] = useState<string | null>(null);
+  // Conversas de suporte com mensagem da clínica ainda não lida pela Ortus (o número da aba).
+  const [suporteNovas, setSuporteNovas] = useState(0);
+
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const aba = p.get('aba');
+    if (aba && ABAS_PAINEL.some((item) => item.id === aba)) setAbaPainel(aba as AbaPainel);
+    setConversaInicial(p.get('conversa'));
+  }, []);
+
+  useEffect(() => {
+    if (statusAcesso !== 'autorizado') return;
+    let vivo = true;
+    const contar = () => {
+      if (document.visibilityState !== 'visible') return;
+      void listarConversasSuporte()
+        .then((lista) => { if (vivo) setSuporteNovas(lista.filter(naoLidaPelaOrtus).length); })
+        .catch(() => undefined);
+    };
+    contar();
+    const timer = window.setInterval(contar, 30_000);
+    return () => { vivo = false; window.clearInterval(timer); };
+  }, [statusAcesso]);
+
+  function trocarAba(id: AbaPainel) {
+    setAbaPainel(id);
+    try {
+      const url = new URL(window.location.href);
+      if (id === 'clinicas') url.searchParams.delete('aba');
+      else url.searchParams.set('aba', id);
+      url.searchParams.delete('conversa');
+      window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      /* URL só para recarregar na mesma aba */
+    }
+  }
 
   useEffect(() => {
     selecionadaRef.current = redeSelecionada;
@@ -271,18 +317,29 @@ export default function SuperAdminPage() {
       <div role="tablist" aria-label="Seções do painel" className="flex shrink-0 gap-1 overflow-x-auto">
         {ABAS_PAINEL.map((item) => {
           const ativa = abaPainel === item.id;
+          const contagem =
+            item.id === 'assinaturas'
+              ? (assinaturas?.totais.pagamentos_revisar ?? 0) + (assinaturas?.totais.compras_com_erro ?? 0) + (assinaturas?.totais.avisos_com_erro ?? 0)
+              : item.id === 'suporte'
+                ? suporteNovas
+                : 0;
           return (
             <button
               key={item.id}
               type="button"
               role="tab"
               aria-selected={ativa}
-              onClick={() => setAbaPainel(item.id)}
-              className={`inline-flex h-10 shrink-0 items-center rounded-full px-4 text-sm font-medium ${
+              onClick={() => trocarAba(item.id)}
+              className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-4 text-sm font-medium ${
                 ativa ? 'bg-neutral-900 text-white' : 'text-neutral-600 hover:bg-white hover:text-neutral-900'
               }`}
             >
               {item.label}
+              {contagem > 0 && (
+                <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${ativa ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'}`}>
+                  {contagem}
+                </span>
+              )}
             </button>
           );
         })}
@@ -329,6 +386,22 @@ export default function SuperAdminPage() {
 
         <div className="hidden min-h-0 md:flex">{painel}</div>
       </div>
+      ) : abaPainel === 'assinaturas' ? (
+        <PainelAssinaturas
+          resumo={assinaturas}
+          onAbrirRede={(id) => { trocarAba('clinicas'); abrir(id); }}
+          onAtualizar={() => carregarVisao({ silencioso: true })}
+        />
+      ) : abaPainel === 'suporte' ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <SuporteConversas conversaInicial={conversaInicial} />
+        </div>
+      ) : abaPainel === 'relatos' ? (
+        <div className="flex min-h-0 flex-1 flex-col lg:min-h-0">
+          <FilaRelatos className="lg:flex-1" />
+        </div>
+      ) : abaPainel === 'operacao' ? (
+        <PainelOperacao />
       ) : (
         <PainelIntegracoes />
       )}
