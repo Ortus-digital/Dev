@@ -8,7 +8,13 @@ import { dados as tabelas } from '@/lib/local/consulta';
 import Modal from '@/components/ui/Modal';
 import ModalNovoCliente from '@/components/saas/ModalNovoCliente';
 import PainelClinica from '@/components/saas/PainelClinica';
+import PainelIntegracoes from '@/components/saas/PainelIntegracoes';
+import PainelAssinaturas from '@/components/saas/PainelAssinaturas';
+import PainelOperacao from '@/components/saas/PainelOperacao';
+import SuporteConversas from '@/components/saas/SuporteConversas';
+import FilaRelatos from '@/components/saas/FilaRelatos';
 import { SkeletonBloco } from '@/components/saas/Feedback';
+import { listarConversasSuporte, naoLidaPelaOrtus } from '@/lib/conversas';
 import {
   mensagemDeErro,
   moeda,
@@ -23,6 +29,16 @@ import {
 import { ESTADO_ASSINATURA_META } from '@/lib/assinaturas';
 
 type StatusAcesso = 'verificando' | 'autorizado' | 'negado' | 'erro';
+
+const ABAS_PAINEL = [
+  { id: 'clinicas', label: 'Clínicas' },
+  { id: 'assinaturas', label: 'Assinaturas' },
+  { id: 'suporte', label: 'Suporte' },
+  { id: 'relatos', label: 'Relatos' },
+  { id: 'operacao', label: 'Operação' },
+  { id: 'integracoes', label: 'Integrações' },
+] as const;
+type AbaPainel = (typeof ABAS_PAINEL)[number]['id'];
 
 function codigoDoErro(erro: unknown): string {
   if (!erro || typeof erro !== 'object') return '';
@@ -52,6 +68,44 @@ export default function SuperAdminPage() {
 
   const [drawerMobile, setDrawerMobile] = useState(false);
   const [novaAberta, setNovaAberta] = useState(false);
+  const [abaPainel, setAbaPainel] = useState<AbaPainel>('clinicas');
+  const [conversaInicial, setConversaInicial] = useState<string | null>(null);
+  // Conversas de suporte com mensagem da clínica ainda não lida pela Ortus (o número da aba).
+  const [suporteNovas, setSuporteNovas] = useState(0);
+
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const aba = p.get('aba');
+    if (aba && ABAS_PAINEL.some((item) => item.id === aba)) setAbaPainel(aba as AbaPainel);
+    setConversaInicial(p.get('conversa'));
+  }, []);
+
+  useEffect(() => {
+    if (statusAcesso !== 'autorizado') return;
+    let vivo = true;
+    const contar = () => {
+      if (document.visibilityState !== 'visible') return;
+      void listarConversasSuporte()
+        .then((lista) => { if (vivo) setSuporteNovas(lista.filter(naoLidaPelaOrtus).length); })
+        .catch(() => undefined);
+    };
+    contar();
+    const timer = window.setInterval(contar, 30_000);
+    return () => { vivo = false; window.clearInterval(timer); };
+  }, [statusAcesso]);
+
+  function trocarAba(id: AbaPainel) {
+    setAbaPainel(id);
+    try {
+      const url = new URL(window.location.href);
+      if (id === 'clinicas') url.searchParams.delete('aba');
+      else url.searchParams.set('aba', id);
+      url.searchParams.delete('conversa');
+      window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      /* URL só para recarregar na mesma aba */
+    }
+  }
 
   useEffect(() => {
     selecionadaRef.current = redeSelecionada;
@@ -248,17 +302,50 @@ export default function SuperAdminPage() {
           <h1 className="text-2xl font-semibold tracking-tight text-neutral-900 md:text-[2rem]">Painel SaaS</h1>
           <p className="mt-1 text-sm text-neutral-500 sm:text-base">Clínicas, filiais, acessos e assinatura.</p>
         </div>
-        <div className="flex items-center gap-2">
-          <button type="button" onClick={() => void carregarVisao()} disabled={carregandoVisao} aria-label="Atualizar" className="flex h-10 w-10 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-500 hover:bg-neutral-50 disabled:opacity-50">
-            <RefreshCw size={15} className={carregandoVisao ? 'animate-spin' : ''} />
-          </button>
-          <button type="button" onClick={() => setNovaAberta(true)} className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800">
-            <Plus size={15} /> Nova clínica
-          </button>
-        </div>
+        {abaPainel === 'clinicas' && (
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => void carregarVisao()} disabled={carregandoVisao} aria-label="Atualizar" className="flex h-10 w-10 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-500 hover:bg-neutral-50 disabled:opacity-50">
+              <RefreshCw size={15} className={carregandoVisao ? 'animate-spin' : ''} />
+            </button>
+            <button type="button" onClick={() => setNovaAberta(true)} className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800">
+              <Plus size={15} /> Nova clínica
+            </button>
+          </div>
+        )}
       </header>
 
-      {erroVisao && (
+      <div role="tablist" aria-label="Seções do painel" className="flex shrink-0 gap-1 overflow-x-auto">
+        {ABAS_PAINEL.map((item) => {
+          const ativa = abaPainel === item.id;
+          const contagem =
+            item.id === 'assinaturas'
+              ? (assinaturas?.totais.pagamentos_revisar ?? 0) + (assinaturas?.totais.compras_com_erro ?? 0) + (assinaturas?.totais.avisos_com_erro ?? 0)
+              : item.id === 'suporte'
+                ? suporteNovas
+                : 0;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={ativa}
+              onClick={() => trocarAba(item.id)}
+              className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-4 text-sm font-medium ${
+                ativa ? 'bg-neutral-900 text-white' : 'text-neutral-600 hover:bg-white hover:text-neutral-900'
+              }`}
+            >
+              {item.label}
+              {contagem > 0 && (
+                <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${ativa ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'}`}>
+                  {contagem}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {abaPainel === 'clinicas' && erroVisao && (
         <div role="alert" className="flex shrink-0 items-center justify-between gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2">
           <p className="flex min-w-0 items-start gap-2 text-xs font-medium text-rose-700">
             <AlertTriangle size={14} className="mt-0.5 shrink-0" />
@@ -270,6 +357,7 @@ export default function SuperAdminPage() {
         </div>
       )}
 
+      {abaPainel === 'clinicas' ? (
       <div className="flex min-h-0 flex-1 flex-col gap-3 md:grid md:grid-cols-2 md:items-stretch">
         <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white">
           <div className="shrink-0 border-b border-black/5 p-3">
@@ -298,9 +386,28 @@ export default function SuperAdminPage() {
 
         <div className="hidden min-h-0 md:flex">{painel}</div>
       </div>
+      ) : abaPainel === 'assinaturas' ? (
+        <PainelAssinaturas
+          resumo={assinaturas}
+          onAbrirRede={(id) => { trocarAba('clinicas'); abrir(id); }}
+          onAtualizar={() => carregarVisao({ silencioso: true })}
+        />
+      ) : abaPainel === 'suporte' ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <SuporteConversas conversaInicial={conversaInicial} />
+        </div>
+      ) : abaPainel === 'relatos' ? (
+        <div className="flex min-h-0 flex-1 flex-col lg:min-h-0">
+          <FilaRelatos className="lg:flex-1" />
+        </div>
+      ) : abaPainel === 'operacao' ? (
+        <PainelOperacao />
+      ) : (
+        <PainelIntegracoes />
+      )}
 
       <Modal
-        open={drawerMobile && !!redeSelecionada}
+        open={abaPainel === 'clinicas' && drawerMobile && !!redeSelecionada}
         onClose={fechar}
         maxWidth="full"
         hideCloseButton

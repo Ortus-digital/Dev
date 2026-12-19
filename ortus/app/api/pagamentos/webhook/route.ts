@@ -44,7 +44,7 @@ export async function POST(req: Request) {
     corpo = null;
   }
 
-  const aviso = provedor.conferirAviso({ url: endereco, cabecalhos: req.headers, corpo });
+  const aviso = await provedor.conferirAviso({ url: endereco, cabecalhos: req.headers, corpo });
   if (!aviso.ok) {
     if (Date.now() - ultimoRegistroDeRecusa > 10 * 60_000) {
       ultimoRegistroDeRecusa = Date.now();

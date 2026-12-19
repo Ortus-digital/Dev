@@ -2,6 +2,7 @@ import 'server-only';
 import crypto from 'node:crypto';
 import { limparTexto } from '@/lib/registro';
 import { enderecoDoServico } from '@/lib/servicosExternos';
+import { credenciaisMercadoPagoEmUso } from '@/lib/pagamentos/credenciais';
 import type {
   AvisoConferido,
   EstadoPagamento,
@@ -18,15 +19,18 @@ import type {
  * O Ortus cria a cobrança (preferência), recebe o aviso assinado e relê o
  * pagamento pela API antes de acreditar em qualquer coisa.
  *
- * Variáveis: MERCADOPAGO_ACCESS_TOKEN (credencial da aplicação) e
- * MERCADOPAGO_WEBHOOK_SECRET (assinatura secreta em Suas integrações → Webhooks).
+ * Credenciais: o Access Token e o segredo do webhook vêm de Painel SaaS →
+ * Integrações (plataforma_integracoes, cifrados) e, sem essa linha ativa, de
+ * MERCADOPAGO_ACCESS_TOKEN e MERCADOPAGO_WEBHOOK_SECRET. A assinatura secreta
+ * fica em Suas integrações → Webhooks.
  */
 
 const TEMPO_LIMITE_MS = 12_000;
 
 const api = () => enderecoDoServico('PAGAMENTO', 'https://api.mercadopago.com');
-const credencial = () => (process.env.MERCADOPAGO_ACCESS_TOKEN || '').trim();
-const segredoDoAviso = () => (process.env.MERCADOPAGO_WEBHOOK_SECRET || '').trim();
+
+/** Mensagem única quando falta a credencial (a tela do painel é o caminho normal). */
+const FALTA_TOKEN = 'Mercado Pago não configurado: informe o Access Token em Painel SaaS → Integrações (ou defina MERCADOPAGO_ACCESS_TOKEN).';
 
 /** Estados do Mercado Pago → estados do Ortus. Desconhecido conta como pendente: nunca libera nada. */
 export function estadoDoMercadoPago(status: string): EstadoPagamento {
@@ -113,10 +117,10 @@ function dataComFuso(data: Date): string {
 
 async function chamar<T>(
   caminho: string,
+  token: string,
   opcoes: { metodo?: 'GET' | 'POST'; corpo?: unknown; chave?: string } = {},
 ): Promise<Resultado<{ dados: T }>> {
-  const token = credencial();
-  if (!token) return { ok: false, erro: 'MERCADOPAGO_ACCESS_TOKEN não configurado.' };
+  if (!token) return { ok: false, erro: FALTA_TOKEN };
   try {
     const resposta = await fetch(`${api()}${caminho}`, {
       method: opcoes.metodo || 'GET',
@@ -160,20 +164,26 @@ function iguais(a: string, b: string): boolean {
 export const mercadoPago: ProvedorPagamento = {
   nome: 'mercadopago',
 
-  pendencia() {
-    if (!credencial()) return 'MERCADOPAGO_ACCESS_TOKEN não configurado.';
-    if (!segredoDoAviso()) return 'MERCADOPAGO_WEBHOOK_SECRET não configurado.';
+  async pendencia() {
+    const credenciais = await credenciaisMercadoPagoEmUso();
+    if (!credenciais?.accessToken) return FALTA_TOKEN;
+    if (!credenciais.webhookSecret) {
+      return 'Falta o segredo do webhook do Mercado Pago: informe em Painel SaaS → Integrações (ou defina MERCADOPAGO_WEBHOOK_SECRET).';
+    }
     // Credencial de teste em produção criaria contas com pagamento de mentira.
-    if (credencial().startsWith('TEST-') && !aceitaPagamentoDeTeste()) {
-      return 'MERCADOPAGO_ACCESS_TOKEN é de teste (TEST-…) e o servidor está em produção. Use a credencial de produção ou, só em homologação, MERCADOPAGO_ACEITAR_TESTE=1.';
+    if (credenciais.accessToken.startsWith('TEST-') && !aceitaPagamentoDeTeste()) {
+      return 'O Access Token do Mercado Pago é de teste (TEST-…) e o servidor está em produção. Use a credencial de produção ou, só em homologação, MERCADOPAGO_ACEITAR_TESTE=1.';
     }
     return null;
   },
 
   async criarCobranca(dados: NovaCobranca) {
+    const credenciais = await credenciaisMercadoPagoEmUso();
+    const token = credenciais?.accessToken || '';
+    if (!token) return { ok: false, erro: FALTA_TOKEN };
     const agora = new Date();
     const expira = new Date(agora.getTime() + dados.validadeHoras * 3_600_000);
-    const resposta = await chamar<{ id?: string; init_point?: string; sandbox_init_point?: string }>('/checkout/preferences', {
+    const resposta = await chamar<{ id?: string; init_point?: string; sandbox_init_point?: string }>('/checkout/preferences', token, {
       metodo: 'POST',
       chave: dados.chaveIdempotencia,
       corpo: {
@@ -203,14 +213,15 @@ export const mercadoPago: ProvedorPagamento = {
     if (!resposta.ok) return resposta;
     const { id, init_point: pagina, sandbox_init_point: paginaDeTeste } = resposta.dados || {};
     // Credencial de teste (TEST-…) usa a página de teste; a de produção, a normal.
-    const url = credencial().startsWith('TEST-') ? paginaDeTeste || pagina : pagina || paginaDeTeste;
+    const url = token.startsWith('TEST-') ? paginaDeTeste || pagina : pagina || paginaDeTeste;
     if (!id || !url) return { ok: false, erro: 'O Mercado Pago não devolveu o endereço de pagamento.' };
     return { ok: true, cobranca: { ref: String(id), url, expiraEm: expira.toISOString() } };
   },
 
   async lerPagamento(id: string) {
     if (!/^[0-9A-Za-z_-]{1,64}$/.test(id)) return { ok: false, erro: 'Identificador de pagamento inválido.' };
-    const resposta = await chamar<PagamentoBruto>(`/v1/payments/${encodeURIComponent(id)}`);
+    const token = (await credenciaisMercadoPagoEmUso())?.accessToken || '';
+    const resposta = await chamar<PagamentoBruto>(`/v1/payments/${encodeURIComponent(id)}`, token);
     if (!resposta.ok) return resposta;
     const pagamento = lerBruto(resposta.dados);
     if (!pagamento) return { ok: false, erro: 'O Mercado Pago devolveu um pagamento sem estado.' };
@@ -219,7 +230,8 @@ export const mercadoPago: ProvedorPagamento = {
 
   async buscarPorReferencia(referencia: string) {
     const busca = new URLSearchParams({ external_reference: referencia, sort: 'date_created', criteria: 'desc', limit: '20' });
-    const resposta = await chamar<{ results?: PagamentoBruto[] }>(`/v1/payments/search?${busca.toString()}`);
+    const token = (await credenciaisMercadoPagoEmUso())?.accessToken || '';
+    const resposta = await chamar<{ results?: PagamentoBruto[] }>(`/v1/payments/search?${busca.toString()}`, token);
     if (!resposta.ok) return resposta;
     const pagamentos = (resposta.dados?.results || [])
       .map(lerBruto)
@@ -233,8 +245,8 @@ export const mercadoPago: ProvedorPagamento = {
    *   id:<data.id da URL>;request-id:<x-request-id>;ts:<ts>;
    * Parte ausente sai do texto. `data.id` alfanumérico entra em minúsculas.
    */
-  conferirAviso({ url, cabecalhos, corpo }): AvisoConferido {
-    const segredo = segredoDoAviso();
+  async conferirAviso({ url, cabecalhos, corpo }): Promise<AvisoConferido> {
+    const segredo = (await credenciaisMercadoPagoEmUso())?.webhookSecret || '';
     if (!segredo) return { ok: false, motivo: 'assinatura secreta do webhook não configurada' };
 
     const partes = new Map<string, string>();

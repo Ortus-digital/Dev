@@ -22,7 +22,7 @@ export async function GET() {
     planos = [];
   }
   return NextResponse.json(
-    { disponivel: pagamentoDisponivel() && planos.length > 0, planos },
+    { disponivel: (await pagamentoDisponivel()) && planos.length > 0, planos },
     { headers: { 'cache-control': 'no-store' } },
   );
 }

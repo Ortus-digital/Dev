@@ -11,6 +11,28 @@ type FormData = {
   expires_at: string;
 };
 
+const CAMPO = 'w-full rounded-xl border border-neutral-200 bg-neutral-50 px-3.5 py-3 text-sm text-neutral-900 outline-none transition-colors placeholder:text-neutral-400 focus:border-neutral-900 focus:bg-white focus:ring-4 focus:ring-[#0d4f9a]/10 disabled:opacity-50';
+
+function MarcaOrtus() {
+  return (
+    <div className="mx-auto mb-6 flex w-full max-w-3xl items-center justify-between px-4 sm:px-6">
+      <img src="/landing/ortus-wordmark.svg" alt="Ortus" className="h-6 w-auto sm:h-7" />
+      <span className="rounded-full border border-neutral-200 bg-white px-3 py-1 text-[11px] font-medium text-neutral-500">Anamnese</span>
+    </div>
+  );
+}
+
+function EstadoSimples({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex min-h-screen flex-col bg-[#f3f4f1] pb-10 pt-6 font-poppins text-neutral-900">
+      <MarcaOrtus />
+      <div className="flex flex-1 items-center justify-center px-4 sm:px-6">
+        <div className="w-full max-w-md">{children}</div>
+      </div>
+    </div>
+  );
+}
+
 export default function AnamnesePublicaPage() {
   const { token } = useParams<{ token: string }>();
   const [loading, setLoading] = useState(true);
@@ -61,149 +83,202 @@ export default function AnamnesePublicaPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="text-center text-slate-500">
-          <Loader2 className="animate-spin mx-auto mb-3" size={32}/>
-          <p className="font-semibold">Carregando formulário...</p>
+      <EstadoSimples>
+        <div className="rounded-3xl border border-neutral-200 bg-white p-10 text-center shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
+          <Loader2 className="mx-auto mb-3 animate-spin text-[#0d4f9a]" size={30} />
+          <p className="text-sm font-semibold text-neutral-800">Carregando formulário...</p>
         </div>
-      </div>
+      </EstadoSimples>
     );
   }
 
   if (erro && !formData) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-8 text-center">
-          <AlertCircle className="mx-auto text-rose-500 mb-3" size={40}/>
-          <h1 className="text-lg font-black text-slate-800 mb-2">Formulário indisponível</h1>
-          <p className="text-sm text-slate-500">{erro}</p>
+      <EstadoSimples>
+        <div className="rounded-3xl border border-neutral-200 bg-white p-8 text-center shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
+          <AlertCircle className="mx-auto mb-3 text-rose-500" size={40} />
+          <h1 className="mb-2 text-lg font-bold text-neutral-900">Formulário indisponível</h1>
+          <p className="text-sm text-neutral-500">{erro}</p>
         </div>
-      </div>
+      </EstadoSimples>
     );
   }
 
   if (enviado) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white rounded-2xl border border-emerald-200 shadow-sm p-8 text-center">
-          <CheckCircle className="mx-auto text-emerald-500 mb-3" size={48}/>
-          <h1 className="text-xl font-black text-slate-800 mb-2">Anamnese enviada!</h1>
-          <p className="text-sm text-slate-500">Obrigado por preencher. A clínica receberá suas respostas.</p>
+      <EstadoSimples>
+        <div className="rounded-3xl border border-neutral-200 bg-white p-8 text-center shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
+          <span className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-50">
+            <CheckCircle className="text-emerald-600" size={36} />
+          </span>
+          <h1 className="mb-2 text-xl font-bold text-neutral-900">Anamnese enviada!</h1>
+          <p className="text-sm leading-relaxed text-neutral-500">Obrigado por preencher. A clínica receberá suas respostas.</p>
         </div>
-      </div>
+      </EstadoSimples>
     );
   }
 
   if (!formData) return null;
 
+  const perguntas = formData.modelo.perguntas;
+  const respondidas = perguntas.filter((p) => {
+    const v = respostas[p.id];
+    if (typeof v === 'string') return v.trim() !== '';
+    if (v && typeof v === 'object') return Boolean((v as RespostaSimNaoTexto).sim_nao);
+    return false;
+  }).length;
+
   return (
-    <div className="min-h-screen bg-gradient-to-b from-blue-50 to-slate-50 py-6 px-4 sm:px-6">
-      <div className="max-w-2xl mx-auto">
-        <div className="text-center mb-6">
-          <img src="/logo.png" alt="Ortus" className="h-10 mx-auto mb-3"/>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-800">{formData.modelo.nome}</h1>
-          <p className="text-sm text-slate-500 mt-1">Paciente: <span className="font-bold text-slate-700">{formData.paciente_nome}</span></p>
+    <div className="min-h-screen bg-[#f3f4f1] pb-12 pt-5 font-poppins text-neutral-900 sm:pt-8">
+      <header className="mx-auto mb-6 flex w-full max-w-3xl items-center justify-between gap-3 px-4 sm:mb-8 sm:px-6">
+        <img src="/landing/ortus-wordmark.svg" alt="Ortus" className="h-6 w-auto sm:h-7" />
+        <span className="rounded-full border border-neutral-200 bg-white px-3 py-1 text-[11px] font-medium text-neutral-500">Anamnese</span>
+      </header>
+
+      <main className="mx-auto w-full max-w-3xl px-4 sm:px-6">
+        <div className="mb-5 sm:mb-7">
+          <h1 className="text-2xl font-bold leading-tight tracking-tight text-neutral-900 sm:text-3xl">{formData.modelo.nome}</h1>
+          <p className="mt-1.5 text-sm text-neutral-500">
+            Paciente: <span className="font-semibold text-neutral-800">{formData.paciente_nome}</span>
+          </p>
         </div>
 
-        <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
-          <div className="p-5 sm:p-6 border-b border-slate-100 bg-blue-50/50 flex items-center gap-2">
-            <ClipboardList size={20} className="text-blue-600"/>
-            <p className="text-sm font-bold text-slate-700">Preencha todas as perguntas abaixo</p>
-          </div>
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-neutral-200 bg-white px-4 py-3 text-xs text-neutral-600 sm:px-5">
+          <span className="flex min-w-0 items-center gap-2">
+            <ClipboardList size={16} className="shrink-0 text-[#0d4f9a]" />
+            <span className="leading-snug">Preencha as perguntas abaixo. As respostas vão direto para a clínica.</span>
+          </span>
+          <span className="shrink-0 font-semibold tabular-nums text-neutral-500">{respondidas}/{perguntas.length}</span>
+        </div>
 
-          <div className="p-5 sm:p-6 space-y-6">
-            {formData.modelo.perguntas.map((p, i) => (
-              <div key={p.id} className="space-y-2">
-                <label className="text-sm font-bold text-slate-800 flex items-start gap-2">
-                  <span className="w-6 h-6 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center text-[11px] font-black flex-none">{i + 1}</span>
-                  <span className="pt-0.5">{p.label}</span>
-                </label>
-                <div className="ml-8">
-                  {p.tipo === 'texto' && (
-                    <textarea
-                      value={(respostas[p.id] as string) || ''}
-                      onChange={(e) => setRespostas({ ...respostas, [p.id]: e.target.value })}
-                      className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500 resize-none"
-                      rows={3}
-                      placeholder="Sua resposta..."
-                    />
-                  )}
-                  {p.tipo === 'sim_nao' && (
-                    <div className="flex gap-2">
-                      {['Sim', 'Não'].map((opt) => (
-                        <button
-                          key={opt}
-                          type="button"
-                          onClick={() => setRespostas({ ...respostas, [p.id]: opt })}
-                          className={`flex-1 sm:flex-none px-5 py-2.5 rounded-xl text-sm font-bold border transition-all ${respostas[p.id] === opt ? (opt === 'Sim' ? 'bg-rose-50 border-rose-300 text-rose-700' : 'bg-emerald-50 border-emerald-300 text-emerald-700') : 'bg-white border-slate-200 text-slate-500'}`}
-                        >
-                          {opt}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {p.tipo === 'sim_nao_texto' && (() => {
-                    const atual = (respostas[p.id] as RespostaSimNaoTexto) || { sim_nao: '', texto: '' };
-                    return (
-                      <div className="space-y-2">
-                        <div className="flex gap-2">
+        <div className="space-y-3">
+          {perguntas.map((p, i) => {
+            const idPergunta = `pergunta-${p.id}`;
+            return (
+              <section key={p.id} aria-labelledby={idPergunta} className="rounded-2xl border border-neutral-200 bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] sm:p-5">
+                <div className="flex items-start gap-3">
+                  <span aria-hidden className="mt-0.5 flex h-6 w-6 flex-none items-center justify-center rounded-full bg-[#0d4f9a]/10 text-[11px] font-semibold text-[#0d4f9a]">
+                    {i + 1}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p id={idPergunta} className="text-sm font-semibold leading-relaxed text-neutral-900">{p.label}</p>
+
+                    <div className="mt-3">
+                      {p.tipo === 'texto' && (
+                        <textarea
+                          aria-labelledby={idPergunta}
+                          value={(respostas[p.id] as string) || ''}
+                          onChange={(e) => setRespostas({ ...respostas, [p.id]: e.target.value })}
+                          className={`${CAMPO} resize-none`}
+                          rows={3}
+                          placeholder="Sua resposta..."
+                        />
+                      )}
+
+                      {p.tipo === 'sim_nao' && (
+                        <div role="group" aria-labelledby={idPergunta} className="grid max-w-xs grid-cols-2 gap-2">
                           {['Sim', 'Não'].map((opt) => (
                             <button
                               key={opt}
                               type="button"
-                              onClick={() => setRespostas({ ...respostas, [p.id]: { ...atual, sim_nao: opt, texto: opt === 'Não' ? '' : atual.texto } })}
-                              className={`flex-1 sm:flex-none px-5 py-2.5 rounded-xl text-sm font-bold border transition-all ${atual.sim_nao === opt ? (opt === 'Sim' ? 'bg-rose-50 border-rose-300 text-rose-700' : 'bg-emerald-50 border-emerald-300 text-emerald-700') : 'bg-white border-slate-200 text-slate-500'}`}
+                              aria-pressed={respostas[p.id] === opt}
+                              onClick={() => setRespostas({ ...respostas, [p.id]: opt })}
+                              className={`h-11 rounded-xl border text-sm font-semibold transition-colors ${
+                                respostas[p.id] === opt
+                                  ? 'border-neutral-900 bg-neutral-900 text-white'
+                                  : 'border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-50'
+                              }`}
                             >
                               {opt}
                             </button>
                           ))}
                         </div>
-                        {atual.sim_nao === 'Sim' && (
-                          <textarea
-                            value={atual.texto || ''}
-                            onChange={(e) => setRespostas({ ...respostas, [p.id]: { ...atual, texto: e.target.value } })}
-                            className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500 resize-none"
-                            rows={2}
-                            placeholder="Especifique..."
-                          />
-                        )}
-                      </div>
-                    );
-                  })()}
-                  {p.tipo === 'multipla' && (
-                    <div className="flex flex-wrap gap-2">
-                      {(p.opcoes || []).map((opt) => (
-                        <button
-                          key={opt}
-                          type="button"
-                          onClick={() => setRespostas({ ...respostas, [p.id]: opt })}
-                          className={`px-4 py-2 rounded-xl text-sm font-bold border transition-all ${respostas[p.id] === opt ? 'bg-blue-50 border-blue-300 text-blue-700' : 'bg-white border-slate-200 text-slate-500'}`}
-                        >
-                          {opt}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
+                      )}
 
-          <div className="p-5 sm:p-6 border-t border-slate-100 bg-slate-50">
-            {erro && <p className="text-sm text-rose-600 font-semibold mb-3">{erro}</p>}
-            <button
-              type="button"
-              onClick={enviar}
-              disabled={enviando}
-              className="w-full py-3.5 bg-blue-600 text-white rounded-xl font-black text-sm hover:bg-blue-700 disabled:opacity-50 flex items-center justify-center gap-2 shadow-sm"
-            >
-              {enviando ? <Loader2 size={16} className="animate-spin"/> : <CheckCircle size={16}/>}
-              Enviar Anamnese
-            </button>
-            <p className="text-[10px] text-slate-400 text-center mt-3">Link válido até {new Date(formData.expires_at).toLocaleString('pt-BR')}</p>
-          </div>
+                      {p.tipo === 'sim_nao_texto' && (() => {
+                        const atual = (respostas[p.id] as RespostaSimNaoTexto) || { sim_nao: '', texto: '' };
+                        return (
+                          <div className="space-y-2">
+                            <div role="group" aria-labelledby={idPergunta} className="grid max-w-xs grid-cols-2 gap-2">
+                              {['Sim', 'Não'].map((opt) => (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  aria-pressed={atual.sim_nao === opt}
+                                  onClick={() => setRespostas({ ...respostas, [p.id]: { ...atual, sim_nao: opt, texto: opt === 'Não' ? '' : atual.texto } })}
+                                  className={`h-11 rounded-xl border text-sm font-semibold transition-colors ${
+                                    atual.sim_nao === opt
+                                      ? 'border-neutral-900 bg-neutral-900 text-white'
+                                      : 'border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-50'
+                                  }`}
+                                >
+                                  {opt}
+                                </button>
+                              ))}
+                            </div>
+                            {atual.sim_nao === 'Sim' && (
+                              <textarea
+                                aria-label="Especifique a resposta"
+                                value={atual.texto || ''}
+                                onChange={(e) => setRespostas({ ...respostas, [p.id]: { ...atual, texto: e.target.value } })}
+                                className={`${CAMPO} resize-none`}
+                                rows={2}
+                                placeholder="Especifique..."
+                              />
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {p.tipo === 'multipla' && (
+                        <div role="group" aria-labelledby={idPergunta} className="flex flex-wrap gap-2">
+                          {(p.opcoes || []).map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              aria-pressed={respostas[p.id] === opt}
+                              onClick={() => setRespostas({ ...respostas, [p.id]: opt })}
+                              className={`min-h-11 rounded-xl border px-4 text-sm font-semibold transition-colors ${
+                                respostas[p.id] === opt
+                                  ? 'border-neutral-900 bg-neutral-900 text-white'
+                                  : 'border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-50'
+                              }`}
+                            >
+                              {opt}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </section>
+            );
+          })}
         </div>
-      </div>
+
+        <div className="mt-5 rounded-2xl border border-neutral-200 bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] sm:p-5">
+          {erro && (
+            <p role="alert" className="mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-700">
+              {erro}
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={enviar}
+            disabled={enviando}
+            className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-neutral-900 text-sm font-semibold text-white transition-colors hover:bg-neutral-800 disabled:opacity-50"
+          >
+            {enviando ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle size={16} />}
+            {enviando ? 'Enviando...' : 'Enviar anamnese'}
+          </button>
+          <p className="mt-3 text-center text-[11px] text-neutral-400">
+            Link válido até {new Date(formData.expires_at).toLocaleString('pt-BR')}
+          </p>
+        </div>
+
+        <p className="mt-6 text-center text-[11px] text-neutral-400">Ortus · Sistema de Gestão Odontológica</p>
+      </main>
     </div>
   );
 }

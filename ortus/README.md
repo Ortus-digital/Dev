@@ -33,7 +33,7 @@ Abra `http://localhost:3000`.
 | `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET_PUBLICO` / `R2_BUCKET_PRIVADO` | não | arquivos no Cloudflare R2 (sem elas, cai no Storage do Supabase) |
 | `RESEND_API_KEY` / `RESEND_FROM_EMAIL` | sim para e-mail | e-mail pela Resend; remetente de domínio verificado |
 | `ALERTA_EMAILS` | não | quem recebe relatos e alertas (vazio = donos da plataforma) |
-| `PAGAMENTO_PROVEDOR` / `MERCADOPAGO_ACCESS_TOKEN` / `MERCADOPAGO_WEBHOOK_SECRET` | sim para vender pela página | assinatura com Pix ou cartão (Mercado Pago Checkout Pro) |
+| `PAGAMENTO_PROVEDOR` / `MERCADOPAGO_ACCESS_TOKEN` / `MERCADOPAGO_WEBHOOK_SECRET` | sim para vender pela página (ou preencha em **Painel SaaS → Integrações**) | assinatura com Pix ou cartão (Mercado Pago Checkout Pro). As credenciais do painel, cifradas no banco, têm prioridade sobre as variáveis |
 | `MERCADOPAGO_ACEITAR_TESTE` | só em homologação | `1` aceita pagamento de teste num servidor em modo produção; vazio em produção |
 | `NEXT_PUBLIC_SUPORTE_WHATSAPP_1` / `_2` | sim para o suporte | números do suporte na Ajuda (só dígitos, com DDI) |
 | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_FROM` | não | SMS |
