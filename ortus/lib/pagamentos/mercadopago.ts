@@ -115,6 +115,34 @@ function dataComFuso(data: Date): string {
   return `${local.toISOString().slice(0, 23)}-03:00`;
 }
 
+const cacheTokenTeste = new Map<string, { valor: boolean; expira: number }>();
+
+/**
+ * Credencial de teste? O prefixo `TEST-` vale; as credenciais de teste novas
+ * do Mercado Pago começam com `APP_USR-` como as de produção, e a diferença
+ * está no dono: `/users/me` traz `test_user` nas tags. Cache de 10 min.
+ */
+export async function credencialDeTeste(accessToken: string): Promise<boolean> {
+  if (!accessToken) return false;
+  if (accessToken.startsWith('TEST-')) return true;
+  const emCache = cacheTokenTeste.get(accessToken);
+  if (emCache && emCache.expira > Date.now()) return emCache.valor;
+  try {
+    const resposta = await fetch(`${api()}/users/me`, {
+      headers: { authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(5_000),
+      cache: 'no-store',
+    });
+    if (!resposta.ok) return false;
+    const dados = await resposta.json() as { tags?: unknown };
+    const teste = Array.isArray(dados.tags) && dados.tags.includes('test_user');
+    cacheTokenTeste.set(accessToken, { valor: teste, expira: Date.now() + 10 * 60_000 });
+    return teste;
+  } catch {
+    return false;
+  }
+}
+
 async function chamar<T>(
   caminho: string,
   token: string,
@@ -171,8 +199,8 @@ export const mercadoPago: ProvedorPagamento = {
       return 'Falta o segredo do webhook do Mercado Pago: informe em Painel SaaS → Integrações (ou defina MERCADOPAGO_WEBHOOK_SECRET).';
     }
     // Credencial de teste em produção criaria contas com pagamento de mentira.
-    if (credenciais.accessToken.startsWith('TEST-') && !aceitaPagamentoDeTeste()) {
-      return 'O Access Token do Mercado Pago é de teste (TEST-…) e o servidor está em produção. Use a credencial de produção ou, só em homologação, MERCADOPAGO_ACEITAR_TESTE=1.';
+    if (await credencialDeTeste(credenciais.accessToken) && !aceitaPagamentoDeTeste()) {
+      return 'O Access Token do Mercado Pago é de teste (conta de teste) e o servidor está em produção. Use a credencial de produção ou, só em homologação, MERCADOPAGO_ACEITAR_TESTE=1.';
     }
     return null;
   },
@@ -181,6 +209,7 @@ export const mercadoPago: ProvedorPagamento = {
     const credenciais = await credenciaisMercadoPagoEmUso();
     const token = credenciais?.accessToken || '';
     if (!token) return { ok: false, erro: FALTA_TOKEN };
+    const deTeste = await credencialDeTeste(token);
     const agora = new Date();
     const expira = new Date(agora.getTime() + dados.validadeHoras * 3_600_000);
     const resposta = await chamar<{ id?: string; init_point?: string; sandbox_init_point?: string }>('/checkout/preferences', token, {
@@ -201,7 +230,11 @@ export const mercadoPago: ProvedorPagamento = {
         back_urls: { success: dados.urlRetorno, pending: dados.urlRetorno, failure: dados.urlRetorno },
         // A volta automática só é aceita pelo Mercado Pago com endereço https.
         ...(dados.urlRetorno.startsWith('https://') ? { auto_return: 'approved' } : {}),
-        ...(dados.urlAviso ? { notification_url: dados.urlAviso } : {}),
+        // O Mercado Pago de verdade recusa notification_url que não seja https público; o
+        // provedor falso do ambiente local (http) precisa dela para mandar o aviso.
+        ...(dados.urlAviso && (dados.urlAviso.startsWith('https://') || api() !== 'https://api.mercadopago.com')
+          ? { notification_url: dados.urlAviso }
+          : {}),
         statement_descriptor: 'ORTUS',
         // Pix e cartão. Boleto fica de fora: demora dias para compensar.
         payment_methods: { excluded_payment_types: [{ id: 'ticket' }, { id: 'atm' }], installments: 1 },
@@ -212,10 +245,10 @@ export const mercadoPago: ProvedorPagamento = {
     });
     if (!resposta.ok) return resposta;
     const { id, init_point: pagina, sandbox_init_point: paginaDeTeste } = resposta.dados || {};
-    // Credencial de teste (TEST-…) usa a página de teste; a de produção, a normal.
-    const url = token.startsWith('TEST-') ? paginaDeTeste || pagina : pagina || paginaDeTeste;
-    if (!id || !url) return { ok: false, erro: 'O Mercado Pago não devolveu o endereço de pagamento.' };
-    return { ok: true, cobranca: { ref: String(id), url, expiraEm: expira.toISOString() } };
+    // Conta de teste (TEST-… ou com a tag test_user) usa a página de teste; a de produção, a normal.
+    const urlFinal = deTeste ? paginaDeTeste || pagina : pagina || paginaDeTeste;
+    if (!id || !urlFinal) return { ok: false, erro: 'O Mercado Pago não devolveu o endereço de pagamento.' };
+    return { ok: true, cobranca: { ref: String(id), url: urlFinal, expiraEm: expira.toISOString() } };
   },
 
   async lerPagamento(id: string) {

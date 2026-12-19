@@ -3,6 +3,7 @@ import { ehSuperAdmin, identificarChamador } from '@/lib/chamadorApi';
 import { cifraDisponivel, cifrar, decifrar, SemChaveDeCifra } from '@/lib/cifra';
 import { ehClienteDeTeste, urlDeRetorno } from '@/lib/googleAgenda';
 import { lerSegredosMercadoPago } from '@/lib/pagamentos/credenciais';
+import { credencialDeTeste } from '@/lib/pagamentos/mercadopago';
 import { origemDoApp } from '@/lib/origemApp';
 import { ERRO_INTERNO, registrarFalha } from '@/lib/registro';
 
@@ -53,6 +54,7 @@ export async function GET(req: Request) {
       : (envToken || envSecret)
         ? { accessToken: envToken, webhookSecret: envSecret, origem: 'ambiente' as const }
         : null;
+    const modoTeste = emUso?.accessToken ? await credencialDeTeste(emUso.accessToken) : false;
 
     return NextResponse.json({
       google: {
@@ -71,7 +73,7 @@ export async function GET(req: Request) {
         tokenFinal: ultimos4(emUso?.accessToken || ''),
         webhookDefinido: Boolean(emUso?.webhookSecret),
         webhookFinal: ultimos4(emUso?.webhookSecret || ''),
-        modoTeste: Boolean(emUso?.accessToken.startsWith('TEST-')),
+        modoTeste,
         urlWebhook: `${origemDoApp(req).replace(/\/$/, '')}/api/pagamentos/webhook`,
         atualizadoEm: mp?.updated_at ?? null,
         painelTokenDefinido: Boolean(mpSalvo.accessToken),
