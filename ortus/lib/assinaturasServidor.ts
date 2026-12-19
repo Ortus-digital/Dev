@@ -88,7 +88,7 @@ export type RespostaDoPedido =
 const texto = (valor: unknown, limite: number) => (typeof valor === 'string' ? valor.replace(/\s+/g, ' ').trim().slice(0, limite) : '');
 
 export async function criarPedido(admin: Admin, entrada: EntradaDoPedido, origemHash: string): Promise<RespostaDoPedido> {
-  const pendencia = pendenciaDoPagamento();
+  const pendencia = await pendenciaDoPagamento();
   const provedor = provedorDePagamento();
   if (pendencia || !provedor) {
     return { ok: false, status: 503, erro: 'A assinatura pela internet está indisponível no momento. Fale com o suporte do Ortus.' };
@@ -297,7 +297,7 @@ export async function aplicarPagamento(admin: Admin, pagamento: PagamentoLido, o
 /** Pergunta ao provedor o que existe para uma referência e aplica, do mais antigo ao mais novo. */
 export async function conferirReferencia(admin: Admin, referencia: string, origem: 'retorno' | 'rotina'): Promise<{ consultou: boolean; aplicados: number }> {
   const provedor = provedorDePagamento();
-  if (!provedor || provedor.pendencia()) return { consultou: false, aplicados: 0 };
+  if (!provedor || await provedor.pendencia()) return { consultou: false, aplicados: 0 };
   const busca = await provedor.buscarPorReferencia(referencia);
   if (!busca.ok) return { consultou: false, aplicados: 0 };
   let aplicados = 0;
@@ -663,7 +663,7 @@ export async function linkDePagamentoDaFatura(
   if (Number(fatura.valor_centavos) <= 0) return { status: 409, corpo: { error: 'Fatura sem valor. Fale com o suporte do Ortus.' } };
 
   const provedor = provedorDePagamento();
-  if (!provedor || pendenciaDoPagamento()) {
+  if (!provedor || await pendenciaDoPagamento()) {
     return { status: 503, corpo: { error: 'O pagamento pela internet está indisponível no momento. Fale com o suporte do Ortus.' } };
   }
   // O link aberto só é reaproveitado se ainda vale e é do mesmo valor: fatura corrigida pelo
@@ -876,7 +876,7 @@ export async function processarAssinaturas(admin: Admin, opcoes: { simular?: boo
   const inicio = Date.now();
   const orcamento = opcoes.orcamentoMs ?? 45_000;
   const provedor = provedorDePagamento();
-  const provedorPronto = Boolean(provedor && !provedor.pendencia());
+  const provedorPronto = Boolean(provedor && !(await provedor.pendencia()));
   const resumo: ResumoAssinaturas = {
     simulacao: Boolean(opcoes.simular),
     redes_com_cobranca: 0,

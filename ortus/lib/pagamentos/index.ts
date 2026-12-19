@@ -19,15 +19,15 @@ export function provedorDePagamento(): ProvedorPagamento | null {
  * O que falta para cobrar pela internet. null = pronto.
  * Enquanto houver pendência, a página pública não oferece assinatura.
  */
-export function pendenciaDoPagamento(): string | null {
+export async function pendenciaDoPagamento(): Promise<string | null> {
   const provedor = provedorDePagamento();
   if (!provedor) return 'PAGAMENTO_PROVEDOR desconhecido (use mercadopago).';
-  const falta = provedor.pendencia();
+  const falta = await provedor.pendencia();
   if (falta) return falta;
   if (!origemParaEmail()) return 'NEXT_PUBLIC_APP_URL não configurada (o provedor precisa do endereço público para o retorno e o webhook).';
   return null;
 }
 
-export function pagamentoDisponivel(): boolean {
-  return pendenciaDoPagamento() === null;
+export async function pagamentoDisponivel(): Promise<boolean> {
+  return (await pendenciaDoPagamento()) === null;
 }

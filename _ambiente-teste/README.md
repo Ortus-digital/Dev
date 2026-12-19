@@ -39,6 +39,7 @@ do `node dev.mjs`.
 |---|---|
 | `cd ortus && DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres npm test` | permissões e RLS (`ortus/scripts/testar-rls.mjs`), tudo em ROLLBACK |
 | `node e2e-assinatura.mjs` | compra → provedor → webhook → conta → atraso → modo de consulta → pagamento |
+| `node e2e-integracoes-pagamento.mjs` | credenciais do Mercado Pago no Painel SaaS → Integrações (cifradas, prioridade sobre o ambiente) e o checkout usando-as |
 | `node e2e-email.mjs` | e-mails de convite e a rota da anamnese |
 | `node e2e-senha.mjs` | "Esqueci a senha" do pedido até entrar com a senha nova |
 | `node e2e-orcamentos.mjs` | orçamentos, funil e oportunidades |

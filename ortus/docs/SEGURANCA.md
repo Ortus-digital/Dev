@@ -125,7 +125,12 @@ e na tabela do [`README.md`](../README.md). O que importa para a segurança:
   `MERCADOPAGO_*`, `TWILIO_*`, `R2_*` e `WHATSAPP_GATEWAY_SECRET` ficam só no
   servidor. O build do aplicativo desktop recusa qualquer uma delas.
 - Sem `CRON_SECRET` as três rotinas do agendador respondem 401 (falha fechada).
-- Sem `MERCADOPAGO_WEBHOOK_SECRET` o webhook recusa todo aviso de pagamento.
+- Sem o segredo do webhook do Mercado Pago (painel ou ambiente) o webhook
+  recusa todo aviso de pagamento. O Access Token e o segredo do webhook podem
+  ficar em Painel SaaS → Integrações (`plataforma_integracoes`, JSON cifrado
+  com `ORTUS_CHAVE_CIFRA`, só a equipe da Ortus lê e grava; a API devolve só
+  os 4 últimos caracteres). Quando a linha está ligada, vale mais que
+  `MERCADOPAGO_ACCESS_TOKEN` / `MERCADOPAGO_WEBHOOK_SECRET`.
 - Credencial de teste do Mercado Pago (`TEST-…`) com o servidor em produção
   trava a venda, e pagamento marcado como teste (`live_mode=false`) não cria
   conta nem quita fatura: vai para conferência no painel. Só um servidor de

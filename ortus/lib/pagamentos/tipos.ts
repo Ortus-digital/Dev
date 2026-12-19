@@ -56,10 +56,10 @@ export type AvisoConferido =
 export interface ProvedorPagamento {
   nome: string;
   /** O que falta configurar para cobrar. null = pronto. */
-  pendencia(): string | null;
+  pendencia(): Promise<string | null>;
   criarCobranca(dados: NovaCobranca): Promise<Resultado<{ cobranca: CobrancaCriada }>>;
   lerPagamento(id: string): Promise<Resultado<{ pagamento: PagamentoLido }>>;
   buscarPorReferencia(referencia: string): Promise<Resultado<{ pagamentos: PagamentoLido[] }>>;
   /** Confere a assinatura do webhook. O corpo nunca é usado como verdade: só indica qual pagamento reler. */
-  conferirAviso(entrada: { url: URL; cabecalhos: Headers; corpo: unknown }): AvisoConferido;
+  conferirAviso(entrada: { url: URL; cabecalhos: Headers; corpo: unknown }): Promise<AvisoConferido>;
 }

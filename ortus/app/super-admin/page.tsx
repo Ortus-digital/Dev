@@ -8,6 +8,7 @@ import { dados as tabelas } from '@/lib/local/consulta';
 import Modal from '@/components/ui/Modal';
 import ModalNovoCliente from '@/components/saas/ModalNovoCliente';
 import PainelClinica from '@/components/saas/PainelClinica';
+import PainelIntegracoes from '@/components/saas/PainelIntegracoes';
 import { SkeletonBloco } from '@/components/saas/Feedback';
 import {
   mensagemDeErro,
@@ -23,6 +24,12 @@ import {
 import { ESTADO_ASSINATURA_META } from '@/lib/assinaturas';
 
 type StatusAcesso = 'verificando' | 'autorizado' | 'negado' | 'erro';
+
+const ABAS_PAINEL = [
+  { id: 'clinicas', label: 'Clínicas' },
+  { id: 'integracoes', label: 'Integrações' },
+] as const;
+type AbaPainel = (typeof ABAS_PAINEL)[number]['id'];
 
 function codigoDoErro(erro: unknown): string {
   if (!erro || typeof erro !== 'object') return '';
@@ -52,6 +59,7 @@ export default function SuperAdminPage() {
 
   const [drawerMobile, setDrawerMobile] = useState(false);
   const [novaAberta, setNovaAberta] = useState(false);
+  const [abaPainel, setAbaPainel] = useState<AbaPainel>('clinicas');
 
   useEffect(() => {
     selecionadaRef.current = redeSelecionada;
@@ -248,17 +256,39 @@ export default function SuperAdminPage() {
           <h1 className="text-2xl font-semibold tracking-tight text-neutral-900 md:text-[2rem]">Painel SaaS</h1>
           <p className="mt-1 text-sm text-neutral-500 sm:text-base">Clínicas, filiais, acessos e assinatura.</p>
         </div>
-        <div className="flex items-center gap-2">
-          <button type="button" onClick={() => void carregarVisao()} disabled={carregandoVisao} aria-label="Atualizar" className="flex h-10 w-10 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-500 hover:bg-neutral-50 disabled:opacity-50">
-            <RefreshCw size={15} className={carregandoVisao ? 'animate-spin' : ''} />
-          </button>
-          <button type="button" onClick={() => setNovaAberta(true)} className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800">
-            <Plus size={15} /> Nova clínica
-          </button>
-        </div>
+        {abaPainel === 'clinicas' && (
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => void carregarVisao()} disabled={carregandoVisao} aria-label="Atualizar" className="flex h-10 w-10 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-500 hover:bg-neutral-50 disabled:opacity-50">
+              <RefreshCw size={15} className={carregandoVisao ? 'animate-spin' : ''} />
+            </button>
+            <button type="button" onClick={() => setNovaAberta(true)} className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800">
+              <Plus size={15} /> Nova clínica
+            </button>
+          </div>
+        )}
       </header>
 
-      {erroVisao && (
+      <div role="tablist" aria-label="Seções do painel" className="flex shrink-0 gap-1 overflow-x-auto">
+        {ABAS_PAINEL.map((item) => {
+          const ativa = abaPainel === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={ativa}
+              onClick={() => setAbaPainel(item.id)}
+              className={`inline-flex h-10 shrink-0 items-center rounded-full px-4 text-sm font-medium ${
+                ativa ? 'bg-neutral-900 text-white' : 'text-neutral-600 hover:bg-white hover:text-neutral-900'
+              }`}
+            >
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {abaPainel === 'clinicas' && erroVisao && (
         <div role="alert" className="flex shrink-0 items-center justify-between gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2">
           <p className="flex min-w-0 items-start gap-2 text-xs font-medium text-rose-700">
             <AlertTriangle size={14} className="mt-0.5 shrink-0" />
@@ -270,6 +300,7 @@ export default function SuperAdminPage() {
         </div>
       )}
 
+      {abaPainel === 'clinicas' ? (
       <div className="flex min-h-0 flex-1 flex-col gap-3 md:grid md:grid-cols-2 md:items-stretch">
         <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white">
           <div className="shrink-0 border-b border-black/5 p-3">
@@ -298,9 +329,12 @@ export default function SuperAdminPage() {
 
         <div className="hidden min-h-0 md:flex">{painel}</div>
       </div>
+      ) : (
+        <PainelIntegracoes />
+      )}
 
       <Modal
-        open={drawerMobile && !!redeSelecionada}
+        open={abaPainel === 'clinicas' && drawerMobile && !!redeSelecionada}
         onClose={fechar}
         maxWidth="full"
         hideCloseButton
