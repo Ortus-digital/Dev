@@ -67,6 +67,10 @@ export function criarGoogleFalso({ base }) {
       const dados = () => { try { return texto ? JSON.parse(texto) : {}; } catch { return {}; } };
 
       // ------------------------------------------------ controles de teste
+      if (caminho === '/_teste/estado' && req.method === 'DELETE') {
+        codigos.clear(); acessos.clear(); refreshs.clear(); agendas.clear(); config.falhar = false;
+        return json(res, 200, { ok: true });
+      }
       if (caminho === '/_teste/estado') {
         return json(res, 200, { contas: Array.from(agendas.keys()), eventos: Object.fromEntries(Array.from(agendas.entries()).map(([k, v]) => [k, Array.from(v.values()).map(publico)])), falhar: config.falhar, tokens: refreshs.size });
       }

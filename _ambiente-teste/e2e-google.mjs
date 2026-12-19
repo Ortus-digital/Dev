@@ -50,6 +50,9 @@ async function marcar(dados) {
   return r;
 }
 
+// Rodar de novo no mesmo servidor não pode herdar eventos das execuções anteriores.
+await fetch(`${GOOGLE}/_teste/estado`, { method: 'DELETE' });
+
 try {
   secao('Integrações (Painel SaaS)');
   const cfg = await api(gabriel, '/api/super-admin/integracoes');

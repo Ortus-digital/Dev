@@ -62,7 +62,7 @@ deixe o navegador fora do app, por exemplo em http://127.0.0.1:54321/_teste/emai
 - `http://127.0.0.1:54321/_teste/emails`: e-mails enviados (DELETE limpa).
 - `POST /_teste/sql`: SQL direto no banco (usado pelos testes, por `q.mjs` e por `psql.mjs`).
 - `/_teste/resend-falha?ligar=1`: a Resend falsa passa a falhar.
-- `/google/_teste/estado`, `/google/_teste/falha?ligar=1` e `POST /google/_teste/externo`: o Google falso.
+- `/google/_teste/estado` (`DELETE` limpa contas, tokens e eventos), `/google/_teste/falha?ligar=1` e `POST /google/_teste/externo`: o Google falso.
 
 No Google falso, só Client ID que começa com `teste-` funciona; o seed já liga a
 integração com `teste-ortus`.
