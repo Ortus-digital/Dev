@@ -6,6 +6,7 @@ import {
   biscoitosSaida,
   comecarConexao,
   concluirConexao,
+  esquecerPendencia,
   guardarPendencia,
   guardarRefreshPendente,
   lerEstado,
@@ -128,7 +129,11 @@ export async function GET(req: Request, ctx: { params: Promise<{ provedor: strin
     }
     const nomeEstado = `ortus_musica_${provedor}_state`;
     const nomePkce = `ortus_musica_${provedor}_pkce`;
-    const verifierMemoria = verifierDaPendencia(provedor, estado);
+    // No site, o state/PKCE vale pelo cookie deste navegador. A memória é só
+    // para o aplicativo, cuja volta (navegador do sistema ou janela do YT
+    // Music) não leva os cookies da janela do Ortus — usá-la no site deixava
+    // outro navegador concluir um fluxo começado por quem chamou `/iniciar`.
+    const verifierMemoria = noAplicativo ? verifierDaPendencia(provedor, estado) : undefined;
     const resultado = await concluirConexao(provedor, origem, estado, codigo, {
       estado: cookieDoPedido(req, nomeEstado) || jar.get(nomeEstado)?.value || (verifierMemoria ? estado : undefined),
       verifier: cookieDoPedido(req, nomePkce) || jar.get(nomePkce)?.value || verifierMemoria,
@@ -148,6 +153,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ provedor: strin
         resultado.biscoitos,
       );
     }
+    if (!noAplicativo) esquecerPendencia(provedor, estado);
     return painel(origem, `som=ok&provedor=${provedor}`, resultado.biscoitos);
   }
 

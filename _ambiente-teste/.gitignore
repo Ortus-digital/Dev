@@ -2,6 +2,7 @@
 node_modules/
 *.gerado
 *.log
+*.pid
 
 # Senha da demonstração pública: só no computador de quem publica
 vps/acesso-demo.txt
