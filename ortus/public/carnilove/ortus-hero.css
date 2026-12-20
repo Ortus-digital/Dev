@@ -1,0 +1,203 @@
+c-hero .midground video,
+c-hero .foreground video {
+  display: none !important;
+}
+
+.ortus-moldura,
+.ortus-voo {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.ortus-lado {
+  position: absolute;
+  top: 38%;
+  bottom: -8%;
+  width: 28%;
+}
+
+.ortus-esq { left: 0; }
+.ortus-dir { right: 0; }
+
+.instrumento {
+  position: absolute;
+  bottom: 0;
+  width: 72px;
+  transform-origin: 50% 100%;
+  animation: ortus-balanco 5.6s ease-in-out infinite alternate;
+}
+
+.instrumento .cabo {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 9px;
+  border-radius: 6px;
+  background: #143049;
+  transform: translateX(-50%);
+}
+
+.instrumento .ponta {
+  position: absolute;
+  left: 50%;
+  width: 8px;
+  border-radius: 6px;
+  background: #c5ced6;
+  transform: translateX(-50%);
+}
+
+.espelho .cabeca {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 62px;
+  height: 62px;
+  margin-left: -31px;
+  border: 7px solid #143049;
+  border-radius: 50%;
+  background: #e7eef4;
+  box-shadow: inset 10px 8px 0 rgba(255, 255, 255, 0.7);
+}
+
+.espelho .cabo { height: 68%; }
+.sonda .cabo { height: 78%; background: #143049; }
+.sonda .ponta {
+  top: 0;
+  height: 28%;
+  width: 7px;
+  border-radius: 8px 8px 2px 2px;
+  transform: translateX(-50%) rotate(28deg);
+  transform-origin: bottom center;
+}
+.explorador .cabo { height: 70%; background: #1b4f86; }
+.explorador .ponta {
+  top: 2%;
+  height: 26%;
+  width: 6px;
+  transform: translateX(-40%) rotate(-32deg);
+  transform-origin: bottom center;
+}
+.cureta .cabo { height: 62%; }
+.cureta .ponta {
+  top: 4%;
+  width: 22px;
+  height: 22px;
+  border: 5px solid #c5ced6;
+  border-left-color: transparent;
+  border-bottom-color: transparent;
+  border-radius: 50%;
+  background: transparent;
+  transform: translateX(-20%) rotate(20deg);
+}
+.pinca .cabo,
+.pinca .cabo-b {
+  position: absolute;
+  bottom: 0;
+  width: 8px;
+  height: 74%;
+  border-radius: 6px;
+  background: #143049;
+}
+.pinca .cabo { left: 22px; transform: rotate(-4deg); transform-origin: bottom center; }
+.pinca .cabo-b { left: 40px; transform: rotate(4deg); transform-origin: bottom center; }
+.pinca .ponta,
+.pinca .ponta-b {
+  position: absolute;
+  top: 8%;
+  width: 7px;
+  height: 22%;
+  border-radius: 6px;
+  background: #c5ced6;
+}
+.pinca .ponta { left: 18px; transform: rotate(-16deg); }
+.pinca .ponta-b { left: 44px; transform: rotate(16deg); }
+
+.ortus-esq .i1 { left: 4%; height: 72%; animation-duration: 5.2s; }
+.ortus-esq .i2 { left: 22%; height: 92%; animation-duration: 6.4s; animation-delay: -1.4s; }
+.ortus-esq .i3 { left: 42%; height: 80%; animation-duration: 4.8s; animation-delay: -2.2s; }
+.ortus-esq .i4 { left: 60%; height: 68%; animation-duration: 7s; animation-delay: -0.8s; }
+.ortus-esq .i5 { left: 76%; height: 86%; animation-duration: 5.8s; animation-delay: -3s; }
+
+.ortus-dir .i1 { right: 4%; height: 74%; animation-duration: 5.4s; }
+.ortus-dir .i2 { right: 22%; height: 90%; animation-duration: 6.6s; animation-delay: -1.1s; }
+.ortus-dir .i3 { right: 42%; height: 78%; animation-duration: 5s; animation-delay: -2.6s; }
+.ortus-dir .i4 { right: 60%; height: 70%; animation-duration: 6.8s; animation-delay: -0.4s; }
+.ortus-dir .i5 { right: 76%; height: 84%; animation-duration: 5.6s; animation-delay: -2s; }
+
+.ortus-dir .instrumento { animation-direction: alternate-reverse; }
+
+@keyframes ortus-balanco {
+  from { transform: rotate(-2.6deg); }
+  to { transform: rotate(2.8deg); }
+}
+
+.bando {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: 9%;
+  animation: ortus-atravessa 18s linear infinite;
+}
+
+.bando-b { animation-duration: 22s; animation-delay: -7s; }
+.bando-c { animation-duration: 16s; animation-delay: -11s; animation-direction: reverse; }
+
+.ficha {
+  position: absolute;
+  width: 42px;
+  height: 27px;
+  border-radius: 3px;
+  background: #f7f3ec;
+  border: 1.5px solid #143049;
+}
+
+.ficha::before,
+.ficha::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  height: 1.5px;
+  background: #143049;
+  opacity: 0.55;
+}
+
+.ficha::before { top: 8px; width: 22px; }
+.ficha::after { top: 14px; width: 14px; }
+
+.ficha:nth-child(1) { left: 8%; top: 10%; transform: rotate(-8deg); }
+.ficha:nth-child(2) { left: 22%; top: 48%; transform: rotate(6deg); }
+.ficha:nth-child(3) { left: 38%; top: 18%; transform: rotate(-3deg); }
+.ficha:nth-child(4) { left: 54%; top: 56%; transform: rotate(10deg); }
+
+@keyframes ortus-atravessa {
+  from { transform: translateX(-18%); }
+  to { transform: translateX(108%); }
+}
+
+@media (max-width: 64.49rem) {
+  .ortus-lado {
+    top: 42%;
+    width: 22%;
+  }
+  .ortus-esq { left: 24%; }
+  .ortus-dir { right: 24%; }
+  .espelho .cabeca {
+    width: 46px;
+    height: 46px;
+    margin-left: -23px;
+    border-width: 5px;
+  }
+  .ficha {
+    width: 28px;
+    height: 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .instrumento,
+  .bando {
+    animation: none;
+  }
+}

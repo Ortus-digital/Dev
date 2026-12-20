@@ -46,6 +46,7 @@ const EXTENSAO_ESTATICA = /\.(svg|png|jpg|jpeg|gif|webp|ico|avif|webmanifest|txt
 function isPublicPath(pathname: string): boolean {
   if (ehPaginaPublica(pathname) || ehTelaSemCasca(pathname)) return true;
   if (PUBLIC_PREFIXES.some((p) => pathname.startsWith(p))) return true;
+  if (pathname === '/landing/molar.glb') return true;
   if (EXTENSAO_ESTATICA.test(pathname)) return true;
   return false;
 }

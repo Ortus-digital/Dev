@@ -70,7 +70,8 @@ html {
 
 html.landing-scroll {
   scroll-behavior: smooth;
-  scroll-padding-top: 5.5rem;
+  scroll-padding-top: 1.5rem;
+  scroll-padding-bottom: 6.5rem;
 }
 
 html::-webkit-scrollbar,
