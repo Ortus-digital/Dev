@@ -14,8 +14,8 @@ export const landingNav = [
 export const heroFundos = [
   {
     nome: 'Azul',
-    amostra: '#3c82f0',
-    gradiente: 'radial-gradient(circle at 36% 28%, #8fbaff 0%, #3c82f0 48%, #1c52b0 100%)',
+    amostra: '#2563eb',
+    gradiente: 'radial-gradient(circle at 36% 28%, #93bbff 0%, #2563eb 48%, #0d3f8f 100%)',
   },
   {
     nome: 'Verde',
