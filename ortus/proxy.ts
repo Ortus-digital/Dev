@@ -13,6 +13,8 @@ const PUBLIC_PREFIXES = [
   // Espelho estático da landing (HTML, JS, fontes e vídeo). Sem isso o
   // guard manda o iframe para o login e as animações não carregam.
   '/carnilove',
+  // Site institucional: imagens, fontes e o modelo 3D do hero.
+  '/landing',
   '/favicon',
   '/icon',
   '/apple-icon',
@@ -46,7 +48,6 @@ const EXTENSAO_ESTATICA = /\.(svg|png|jpg|jpeg|gif|webp|ico|avif|webmanifest|txt
 function isPublicPath(pathname: string): boolean {
   if (ehPaginaPublica(pathname) || ehTelaSemCasca(pathname)) return true;
   if (PUBLIC_PREFIXES.some((p) => pathname.startsWith(p))) return true;
-  if (pathname === '/landing/molar.glb') return true;
   if (EXTENSAO_ESTATICA.test(pathname)) return true;
   return false;
 }
