@@ -148,7 +148,7 @@ function CardRecurso({
 
   return (
     <article
-      className={`land-reveal relative flex flex-col overflow-hidden rounded-[1.6rem] border p-6 md:rounded-[2rem] md:p-8 ${
+      className={`land-reveal land-cartao-hover relative flex flex-col overflow-hidden rounded-[1.6rem] border p-6 md:rounded-[2rem] md:p-8 ${
         TAMANHOS_RECURSO[chave] ?? 'md:col-span-4'
       } ${
         destaque
@@ -164,9 +164,50 @@ function CardRecurso({
           <MiniAgenda />
         </div>
       ) : (
-        <CabecalhoCard numero={numero} Icone={Icone} titulo={titulo} texto={texto} tags={tags} />
+        <CabecalhoCard
+          numero={numero}
+          Icone={Icone}
+          titulo={titulo}
+          texto={texto}
+          tags={tags}
+          extra={chave === 'financeiro' ? <MiniCaixa /> : undefined}
+        />
       )}
     </article>
+  );
+}
+
+function MiniCaixa() {
+  const barras = [42, 58, 47, 74, 63, 88, 54];
+  const dias = ['S', 'T', 'Q', 'Q', 'S', 'S', 'D'];
+  return (
+    <div className="mt-5 rounded-2xl border border-[rgba(26,47,74,0.12)] bg-[#f7f3ec]/85 p-3">
+      <div className="flex items-center justify-between">
+        <span className="land-display text-[9.5px] tracking-[0.16em] text-[#1a2f4a]/50">
+          Entradas · semana
+        </span>
+        <span className="flex items-center gap-1 text-[10px] text-[#0d4f9a]">
+          <span className="h-1.5 w-1.5 rounded-full bg-[#2563eb]" aria-hidden /> Pronto
+        </span>
+      </div>
+      <div className="mt-2 flex h-[54px] items-end gap-1.5" aria-hidden>
+        {barras.map((altura, indice) => (
+          <span key={indice} className="flex h-full flex-1 flex-col items-center justify-end gap-1">
+            <span
+              className={`w-full rounded-t-[4px] ${indice === 5 ? 'bg-[#2563eb]' : 'bg-[#0d4f9a]/30'}`}
+              style={{ height: `${altura}%` }}
+            />
+          </span>
+        ))}
+      </div>
+      <div className="mt-1 flex gap-1.5" aria-hidden>
+        {dias.map((dia, indice) => (
+          <span key={indice} className="flex-1 text-center text-[8px] text-[#1a2f4a]/40">
+            {dia}
+          </span>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -177,6 +218,7 @@ function CabecalhoCard({
   texto,
   tags,
   destaque = false,
+  extra,
 }: {
   numero: string;
   Icone: LucideIcon;
@@ -184,6 +226,7 @@ function CabecalhoCard({
   texto: string;
   tags: readonly string[];
   destaque?: boolean;
+  extra?: ReactNode;
 }) {
   return (
     <>
@@ -213,6 +256,7 @@ function CabecalhoCard({
       >
         {texto}
       </p>
+      {extra}
       <ul className="mt-auto flex flex-wrap gap-1.5 pt-5">
         {tags.map((tag) => (
           <li
@@ -252,7 +296,7 @@ function CardPlano({
 
   return (
     <article
-      className={`land-reveal relative flex flex-col rounded-[1.8rem] border p-6 md:rounded-[2.2rem] md:p-8 ${
+      className={`land-reveal land-cartao-hover relative flex flex-col rounded-[1.8rem] border p-6 md:rounded-[2.2rem] md:p-8 ${
         destaque
           ? 'border-transparent bg-[#1a2f4a] text-[#efe6d6] shadow-[0_26px_60px_rgba(26,47,74,0.25)]'
           : 'border-[rgba(26,47,74,0.18)] bg-transparent text-[#1a2f4a]'
@@ -478,13 +522,21 @@ export default function LandingPagina() {
       </section>
 
       {/* missão */}
-      <section className="relative overflow-hidden bg-[#0d4f9a] px-5 py-20 text-center text-[#efe6d6] md:px-8 md:py-28">
+      <section className="land-missao relative overflow-hidden bg-[#0d4f9a] px-5 py-20 text-center text-[#efe6d6] md:px-8 md:py-28">
         <Estrela className="absolute left-[6%] top-[18%] h-10 w-10 text-[#efe6d6]/20 md:h-16 md:w-16" />
         <Estrela className="absolute bottom-[16%] right-[8%] h-8 w-8 text-[#efe6d6]/20 md:h-12 md:w-12" />
         <div className="land-reveal mx-auto max-w-[1100px]">
           <span className="land-chip border-[#efe6d6]/60 text-[#efe6d6]/90">{missaoCopy.selo}</span>
           <h2 className="land-display mt-6 text-[clamp(2.5rem,7.4vw,6.6rem)] leading-[0.86] text-balance">
-            {missaoCopy.titulo}
+            {missaoCopy.titulo.split(' ').map((palavra, indice) => (
+              <span
+                key={`${palavra}-${indice}`}
+                className="land-palavra"
+                style={{ '--i': indice } as CSSProperties}
+              >
+                {palavra}{' '}
+              </span>
+            ))}
           </h2>
           <p className="mx-auto mt-6 max-w-[560px] text-[15px] leading-relaxed text-[#efe6d6]/80 md:text-[18px]">
             {missaoCopy.texto}
@@ -504,81 +556,58 @@ export default function LandingPagina() {
             titulo={diaTipicoCopy.titulo}
             texto={diaTipicoCopy.texto}
           />
+        </div>
 
-          <div className="land-reveal relative mx-auto mt-10 w-full max-w-[1320px] md:mt-14">
-            <div className="land-cena relative aspect-[16/10] w-full overflow-hidden rounded-[1.6rem] border border-[rgba(26,47,74,0.1)] md:rounded-[2.4rem]">
-              <img
-                src="/landing/hero/parque.webp"
-                srcSet="/landing/hero/parque-800.webp 800w, /landing/hero/parque.webp 1600w"
-                sizes="(min-width: 1360px) 1320px, 100vw"
-                width={1600}
-                height={1000}
-                loading="lazy"
-                decoding="async"
-                alt=""
-                aria-hidden
-                className="absolute inset-0 h-full w-full object-cover"
-              />
-              <img
-                src="/landing/hero/notebook.webp"
-                srcSet="/landing/hero/notebook-800.webp 800w, /landing/hero/notebook.webp 1600w"
-                sizes="(min-width: 1360px) 1320px, 100vw"
-                width={1600}
-                height={1000}
-                loading="lazy"
-                decoding="async"
-                alt="Notebook aberto sobre uma mesa de madeira com o painel do Ortus na tela"
-                className="absolute inset-0 h-full w-full object-cover"
-              />
-
-              {diaTipicoCopy.passos.map((passo, indice) => {
-                const posicao = [
-                  'left-[3%] top-[7%]',
-                  'right-[3%] top-[12%]',
-                  'left-[6%] bottom-[13%]',
-                  'right-[5%] bottom-[16%]',
-                ][indice];
-                return (
-                  <article
-                    key={passo.hora}
-                    className={`land-bob absolute z-10 hidden w-[228px] rounded-[1.15rem] border border-[rgba(26,47,74,0.12)] bg-[#f7f3ec] p-4 text-left shadow-[0_20px_46px_rgba(26,47,74,0.24)] lg:block xl:w-[252px] ${posicao}`}
-                    style={
-                      {
-                        '--rot': indice % 2 === 0 ? '-2.5deg' : '2.5deg',
-                        '--bob-dur': `${6 + indice * 0.4}s`,
-                        '--bob-delay': `${-1.2 * indice}s`,
-                      } as CSSProperties
-                    }
-                  >
-                    <div className="flex items-baseline justify-between">
-                      <span className="land-display text-[1.35rem] leading-none text-[#1a2f4a]">
-                        {passo.hora}
-                      </span>
-                      <span className="h-2 w-2 rounded-full bg-[#2563eb]" aria-hidden />
-                    </div>
-                    <p className="land-display mt-2 text-[14px] leading-[1.05] text-[#1a2f4a]">
-                      {passo.titulo}
-                    </p>
-                    <p className="mt-1 text-[11.5px] leading-snug text-[#1a2f4a]/65">{passo.texto}</p>
-                  </article>
-                );
-              })}
+        <div className="land-reveal relative mx-auto mt-10 w-full max-w-[1320px] md:mt-14">
+          <div className="grid gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.85fr)] lg:items-start lg:gap-10">
+            {/* a cena fica presa enquanto os passos do dia passam ao lado */}
+            <div className="land-cena-moldura lg:sticky lg:top-[104px]">
+              <div className="land-cena relative aspect-[16/10] w-full overflow-hidden rounded-[1.6rem] border border-[rgba(26,47,74,0.1)] md:rounded-[2.4rem]">
+                <img
+                  src="/landing/hero/parque.webp"
+                  srcSet="/landing/hero/parque-800.webp 800w, /landing/hero/parque.webp 1600w"
+                  sizes="(min-width: 1024px) 800px, 100vw"
+                  width={1600}
+                  height={1000}
+                  loading="lazy"
+                  decoding="async"
+                  alt=""
+                  aria-hidden
+                  className="absolute inset-0 h-full w-full object-cover"
+                />
+                <img
+                  src="/landing/hero/notebook.webp"
+                  srcSet="/landing/hero/notebook-800.webp 800w, /landing/hero/notebook.webp 1600w"
+                  sizes="(min-width: 1024px) 800px, 100vw"
+                  width={1600}
+                  height={1000}
+                  loading="lazy"
+                  decoding="async"
+                  alt="Notebook aberto sobre uma mesa de madeira com o painel do Ortus na tela"
+                  className="absolute inset-0 h-full w-full object-cover"
+                />
+                <span className="land-display absolute left-4 top-4 rounded-full bg-[#f7f3ec]/90 px-3 py-1.5 text-[10px] tracking-[0.14em] text-[#1a2f4a] backdrop-blur-sm md:left-5 md:top-5">
+                  Um dia no Ortus
+                </span>
+              </div>
             </div>
 
-            <ol className="mt-4 grid gap-3 sm:grid-cols-2 lg:hidden">
-              {diaTipicoCopy.passos.map((passo) => (
+            <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1 lg:gap-5">
+              {diaTipicoCopy.passos.map((passo, indice) => (
                 <li
                   key={passo.hora}
-                  className="flex gap-3 rounded-2xl border border-[rgba(26,47,74,0.12)] bg-[#f7f3ec] p-4"
+                  className="land-passo flex items-start gap-4 rounded-[1.4rem] border border-[rgba(26,47,74,0.12)] bg-[#f7f3ec] p-5 md:p-6 lg:min-h-[158px] lg:items-center lg:p-7"
                 >
-                  <span className="land-display shrink-0 text-[1.15rem] leading-none text-[#0d4f9a]">
+                  <span className="land-display shrink-0 text-[1.45rem] leading-none text-[#0d4f9a] md:text-[1.7rem]">
                     {passo.hora}
                   </span>
-                  <div>
-                    <p className="land-display text-[13px] leading-[1.05] text-[#1a2f4a]">
+                  <div className="min-w-0">
+                    <p className="land-display text-[15px] leading-[1.05] text-[#1a2f4a] md:text-[17px]">
                       {passo.titulo}
                     </p>
-                    <p className="mt-1 text-[12.5px] leading-snug text-[#1a2f4a]/65">{passo.texto}</p>
+                    <p className="mt-1.5 text-[13px] leading-snug text-[#1a2f4a]/65 md:text-[14px]">
+                      {passo.texto}
+                    </p>
                   </div>
                 </li>
               ))}
@@ -665,11 +694,19 @@ export default function LandingPagina() {
 
       {/* chamada final + rodapé */}
       <div className="bg-[#1a2f4a] px-5 pt-20 text-[#efe6d6] md:px-8 md:pt-28">
-        <section id="contato" className="land-reveal relative mx-auto max-w-[1000px] text-center">
+        <section id="contato" className="land-cta land-reveal relative mx-auto max-w-[1000px] text-center">
           <Estrela className="absolute -left-2 top-0 hidden h-8 w-8 text-[#a6c8ff]/50 md:block" />
           <span className="land-chip border-[#efe6d6]/45 text-[#efe6d6]/85">{ctaFinalCopy.selo}</span>
           <h2 className="land-display mt-5 text-[clamp(2.3rem,6.4vw,5.6rem)] leading-[0.86] text-balance">
-            {ctaFinalCopy.titulo}
+            {ctaFinalCopy.titulo.split(' ').map((palavra, indice) => (
+              <span
+                key={`${palavra}-${indice}`}
+                className="land-palavra"
+                style={{ '--i': indice } as CSSProperties}
+              >
+                {palavra}{' '}
+              </span>
+            ))}
           </h2>
           <p className="mx-auto mt-5 max-w-[560px] text-[15px] leading-relaxed text-[#efe6d6]/75 md:text-[17px]">
             {ctaFinalCopy.texto}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { Menu, X } from 'lucide-react';
@@ -11,12 +11,16 @@ export default function LandingHeader() {
   const [menuAberto, setMenuAberto] = useState(false);
   const [ativo, setAtivo] = useState('');
   const [montado, setMontado] = useState(false);
+  const barraRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     setMontado(true);
     const ids = landingNav.map((item) => item.href.slice(1));
-    const atualizar = () => {
-      const y = Math.max(window.scrollY, document.body.scrollTop, document.documentElement.scrollTop);
+    let rodando = false;
+    const medir = () => {
+      rodando = false;
+      const corpo = document.body;
+      const y = Math.max(window.scrollY, corpo.scrollTop, document.documentElement.scrollTop);
       setRolou(y > 24);
       // Seção ativa: a última que já cruzou a linha de 35% da tela.
       const linha = window.innerHeight * 0.35;
@@ -26,6 +30,17 @@ export default function LandingHeader() {
         if (el && el.getBoundingClientRect().top <= linha) atual = `#${id}`;
       });
       setAtivo(atual);
+      // Barrinha de progresso da leitura no pé do cabeçalho.
+      if (barraRef.current) {
+        const total = Math.max(corpo.scrollHeight, document.documentElement.scrollHeight) - window.innerHeight;
+        const p = total > 0 ? Math.min(1, Math.max(0, y / total)) : 0;
+        barraRef.current.style.transform = `scaleX(${p.toFixed(4)})`;
+      }
+    };
+    const atualizar = () => {
+      if (rodando) return;
+      rodando = true;
+      requestAnimationFrame(medir);
     };
     atualizar();
     window.addEventListener('scroll', atualizar, { passive: true });
@@ -112,6 +127,7 @@ export default function LandingHeader() {
             Entrar
           </Link>
         </div>
+        <span ref={barraRef} aria-hidden className="land-progress absolute inset-x-0 bottom-0 h-[2px]" />
       </header>
 
       {montado && menuAberto
