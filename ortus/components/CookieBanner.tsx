@@ -57,10 +57,10 @@ export default function CookieBanner() {
     if (pathname === '/') {
         return (
             <div className="fixed inset-x-0 bottom-3 z-[9999] flex justify-center px-3">
-                <div className="flex w-full max-w-2xl flex-col gap-2 rounded-[1.4rem] border border-[#143049]/15 bg-[#f7f3ec] px-4 py-3 shadow-[0_18px_44px_rgba(20,48,73,0.2)] sm:flex-row sm:items-center sm:gap-4 sm:rounded-full sm:py-2.5 sm:pl-5 sm:pr-2.5">
-                    <p className="flex-1 text-[12px] leading-snug text-[#143049]/75">
+                <div className="flex w-full max-w-2xl flex-col gap-2 rounded-[1.4rem] border border-[#1a2f4a]/15 bg-[#f7f3ec] px-4 py-3 shadow-[0_18px_44px_rgba(26,47,74,0.2)] sm:flex-row sm:items-center sm:gap-4 sm:rounded-full sm:py-2.5 sm:pl-5 sm:pr-2.5">
+                    <p className="flex-1 text-[12px] leading-snug text-[#1a2f4a]/75">
                         Usamos cookies essenciais para o funcionamento do sistema. Saiba mais na nossa{' '}
-                        <a href="/privacidade" target="_blank" className="underline decoration-[#3c82f0] underline-offset-2 hover:text-[#143049]">
+                        <a href="/privacidade" target="_blank" className="underline decoration-[#2563eb] underline-offset-2 hover:text-[#1a2f4a]">
                             Política de Privacidade
                         </a>
                         .
@@ -68,13 +68,13 @@ export default function CookieBanner() {
                     <div className="flex shrink-0 items-center justify-end gap-1">
                         <button
                             onClick={recusarOpcional}
-                            className="h-9 rounded-full px-3 text-[12px] text-[#143049]/70 transition-colors hover:bg-[#143049]/5 hover:text-[#143049]"
+                            className="h-9 rounded-full px-3 text-[12px] text-[#1a2f4a]/70 transition-colors hover:bg-[#1a2f4a]/5 hover:text-[#1a2f4a]"
                         >
                             Apenas essenciais
                         </button>
                         <button
                             onClick={aceitarTodos}
-                            className="h-9 shrink-0 rounded-full bg-[#143049] px-4 text-[12px] uppercase tracking-[0.04em] text-[#efe6d6] transition-colors hover:bg-[#1b4f86]"
+                            className="h-9 shrink-0 rounded-full bg-[#1a2f4a] px-4 text-[12px] uppercase tracking-[0.04em] text-[#efe6d6] transition-colors hover:bg-[#0d4f9a]"
                         >
                             Aceitar todos
                         </button>

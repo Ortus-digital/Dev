@@ -71,10 +71,10 @@ function CabecalhoSecao({
   return (
     <div className="land-reveal mx-auto max-w-[860px] text-center">
       <span className="land-chip">{selo}</span>
-      <h2 className="land-display mt-5 text-[clamp(2rem,5.2vw,4.6rem)] leading-[0.86] text-balance text-[#143049]">
+      <h2 className="land-display mt-5 text-[clamp(2rem,5.2vw,4.6rem)] leading-[0.86] text-balance text-[#1a2f4a]">
         {titulo}
       </h2>
-      <p className="mx-auto mt-5 max-w-[620px] text-[15px] leading-relaxed text-[#143049]/70 md:text-[17px]">
+      <p className="mx-auto mt-5 max-w-[620px] text-[15px] leading-relaxed text-[#1a2f4a]/70 md:text-[17px]">
         {texto}
       </p>
     </div>
@@ -83,12 +83,12 @@ function CabecalhoSecao({
 
 function MiniAgenda() {
   return (
-    <div className="relative w-full shrink-0 rounded-[1.25rem] bg-[#efe6d6] p-3.5 text-[#143049] shadow-[0_22px_46px_rgba(0,0,0,0.3)] md:w-[300px]">
+    <div className="relative w-full shrink-0 rounded-[1.25rem] bg-[#efe6d6] p-3.5 text-[#1a2f4a] shadow-[0_22px_46px_rgba(0,0,0,0.3)] md:w-[300px]">
       <div className="flex items-center justify-between">
-        <span className="land-display text-[10px] tracking-[0.16em] text-[#143049]/55">
+        <span className="land-display text-[10px] tracking-[0.16em] text-[#1a2f4a]/55">
           Agenda · hoje
         </span>
-        <span className="land-display rounded-full bg-[#143049] px-2 py-1 text-[8.5px] tracking-[0.14em] text-[#efe6d6]">
+        <span className="land-display rounded-full bg-[#1a2f4a] px-2 py-1 text-[8.5px] tracking-[0.14em] text-[#efe6d6]">
           Terça, 16
         </span>
       </div>
@@ -99,7 +99,7 @@ function MiniAgenda() {
             <li
               key={linha.hora}
               className={`flex items-center gap-2.5 rounded-xl px-2.5 py-2 ${
-                atual ? 'bg-[#143049] text-[#efe6d6]' : 'bg-white/70'
+                atual ? 'bg-[#1a2f4a] text-[#efe6d6]' : 'bg-white/70'
               }`}
             >
               <span className="land-display w-[2.65rem] shrink-0 text-[13px] leading-none">
@@ -107,13 +107,13 @@ function MiniAgenda() {
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[12px]">{linha.nome}</span>
-                <span className={`block truncate text-[10px] ${atual ? 'text-[#efe6d6]/65' : 'text-[#143049]/55'}`}>
+                <span className={`block truncate text-[10px] ${atual ? 'text-[#efe6d6]/65' : 'text-[#1a2f4a]/55'}`}>
                   {linha.proc}
                 </span>
               </span>
               <span
                 className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] ${
-                  atual ? 'bg-white/15 text-[#dbe9ff]' : 'bg-[#143049]/10 text-[#143049]/60'
+                  atual ? 'bg-white/15 text-[#dbe9ff]' : 'bg-[#1a2f4a]/10 text-[#1a2f4a]/60'
                 }`}
               >
                 {linha.estado}
@@ -122,9 +122,9 @@ function MiniAgenda() {
           );
         })}
       </ul>
-      <div className="mt-3 flex items-center justify-between text-[10px] text-[#143049]/55">
+      <div className="mt-3 flex items-center justify-between text-[10px] text-[#1a2f4a]/55">
         <span>3 consultas · 1 encaixe</span>
-        <span className="land-display tracking-[0.1em] text-[#1b4f86]">+ Novo</span>
+        <span className="land-display tracking-[0.1em] text-[#0d4f9a]">+ Novo</span>
       </div>
     </div>
   );
@@ -152,8 +152,8 @@ function CardRecurso({
         TAMANHOS_RECURSO[chave] ?? 'md:col-span-4'
       } ${
         destaque
-          ? 'border-transparent bg-[#143049] text-[#efe6d6]'
-          : 'border-[rgba(20,48,73,0.14)] bg-[#efe6d6]/55 text-[#143049]'
+          ? 'border-transparent bg-[#1a2f4a] text-[#efe6d6]'
+          : 'border-[rgba(26,47,74,0.14)] bg-[#efe6d6]/55 text-[#1a2f4a]'
       }`}
     >
       {destaque ? (
@@ -190,7 +190,7 @@ function CabecalhoCard({
       <div className="flex items-start justify-between gap-4">
         <span
           className={`land-display text-[13px] tracking-[0.14em] ${
-            destaque ? 'text-[#efe6d6]/45' : 'text-[#143049]/40'
+            destaque ? 'text-[#efe6d6]/45' : 'text-[#1a2f4a]/40'
           }`}
         >
           {numero}
@@ -199,7 +199,7 @@ function CabecalhoCard({
           className={`flex h-9 w-9 items-center justify-center rounded-full border ${
             destaque
               ? 'border-[#efe6d6]/25 text-[#efe6d6]'
-              : 'border-[rgba(20,48,73,0.2)] text-[#143049]'
+              : 'border-[rgba(26,47,74,0.2)] text-[#1a2f4a]'
           }`}
         >
           <Icone className="h-4 w-4" strokeWidth={2} aria-hidden />
@@ -208,7 +208,7 @@ function CabecalhoCard({
       <h3 className="land-display mt-5 text-[clamp(1.5rem,2.3vw,2.1rem)] leading-[0.95]">{titulo}</h3>
       <p
         className={`mt-3 text-[14.5px] leading-relaxed md:text-[15.5px] ${
-          destaque ? 'text-[#efe6d6]/75' : 'text-[#143049]/65'
+          destaque ? 'text-[#efe6d6]/75' : 'text-[#1a2f4a]/65'
         }`}
       >
         {texto}
@@ -220,7 +220,7 @@ function CabecalhoCard({
             className={`rounded-full border px-2.5 py-1 text-[11px] ${
               destaque
                 ? 'border-[#efe6d6]/20 text-[#efe6d6]/80'
-                : 'border-[rgba(20,48,73,0.16)] text-[#143049]/70'
+                : 'border-[rgba(26,47,74,0.16)] text-[#1a2f4a]/70'
             }`}
           >
             {tag}
@@ -254,8 +254,8 @@ function CardPlano({
     <article
       className={`land-reveal relative flex flex-col rounded-[1.8rem] border p-6 md:rounded-[2.2rem] md:p-8 ${
         destaque
-          ? 'border-transparent bg-[#143049] text-[#efe6d6] shadow-[0_26px_60px_rgba(20,48,73,0.25)]'
-          : 'border-[rgba(20,48,73,0.18)] bg-transparent text-[#143049]'
+          ? 'border-transparent bg-[#1a2f4a] text-[#efe6d6] shadow-[0_26px_60px_rgba(26,47,74,0.25)]'
+          : 'border-[rgba(26,47,74,0.18)] bg-transparent text-[#1a2f4a]'
       }`}
     >
       {destaque ? (
@@ -263,14 +263,14 @@ function CardPlano({
           Mais escolhido
         </span>
       ) : null}
-      <p className={`land-display text-[12px] tracking-[0.16em] ${destaque ? 'text-[#efe6d6]/55' : 'text-[#143049]/45'}`}>
+      <p className={`land-display text-[12px] tracking-[0.16em] ${destaque ? 'text-[#efe6d6]/55' : 'text-[#1a2f4a]/45'}`}>
         Plano
       </p>
       <h3 className="land-display mt-2 pr-24 text-[clamp(2rem,3.2vw,2.8rem)] leading-none">
         {plano.nome}
       </h3>
       {plano.descricao ? (
-        <p className={`mt-3 text-[14px] leading-snug ${destaque ? 'text-[#efe6d6]/75' : 'text-[#143049]/60'}`}>
+        <p className={`mt-3 text-[14px] leading-snug ${destaque ? 'text-[#efe6d6]/75' : 'text-[#1a2f4a]/60'}`}>
           {plano.descricao}
         </p>
       ) : null}
@@ -278,23 +278,23 @@ function CardPlano({
         <span className="land-display text-[clamp(2.8rem,4.8vw,4.1rem)] leading-[0.8]">
           R$ {valor}
         </span>
-        <span className={`mb-1 text-[13px] ${destaque ? 'text-[#efe6d6]/60' : 'text-[#143049]/50'}`}>
+        <span className={`mb-1 text-[13px] ${destaque ? 'text-[#efe6d6]/60' : 'text-[#1a2f4a]/50'}`}>
           /mês
         </span>
       </div>
       <ul
         className={`mt-6 flex-1 space-y-3 border-t pt-5 ${
-          destaque ? 'border-[#efe6d6]/15' : 'border-[rgba(20,48,73,0.14)]'
+          destaque ? 'border-[#efe6d6]/15' : 'border-[rgba(26,47,74,0.14)]'
         }`}
       >
         {plano.recursos.map((recurso) => (
           <li key={recurso} className="flex items-start gap-2.5 text-[14px] leading-snug">
             <Check
-              className={`mt-0.5 h-4 w-4 shrink-0 ${destaque ? 'text-[#7fb0ff]' : 'text-[#1b4f86]'}`}
+              className={`mt-0.5 h-4 w-4 shrink-0 ${destaque ? 'text-[#a6c8ff]' : 'text-[#0d4f9a]'}`}
               strokeWidth={2.8}
               aria-hidden
             />
-            <span className={destaque ? 'text-[#efe6d6]/90' : 'text-[#143049]/80'}>{recurso}</span>
+            <span className={destaque ? 'text-[#efe6d6]/90' : 'text-[#1a2f4a]/80'}>{recurso}</span>
           </li>
         ))}
       </ul>
@@ -395,7 +395,7 @@ export default function LandingPagina() {
       <HeroFormaOrtus />
 
       {/* letreiro correndo */}
-      <div className="bg-[#143049] py-4 text-[#efe6d6] md:py-5" aria-hidden>
+      <div className="bg-[#1a2f4a] py-4 text-[#efe6d6] md:py-5" aria-hidden>
         <div className="land-marquee">
           <div className="land-marquee__track">
             {[0, 1].map((copia) => (
@@ -406,7 +406,7 @@ export default function LandingPagina() {
                     className="land-display flex items-center gap-8 whitespace-nowrap text-[clamp(1.3rem,2.6vw,2.2rem)] leading-none"
                   >
                     {item}
-                    <Estrela className="h-[0.55em] w-[0.55em] text-[#7fb0ff]" />
+                    <Estrela className="h-[0.55em] w-[0.55em] text-[#a6c8ff]" />
                   </span>
                 ))}
               </div>
@@ -424,27 +424,27 @@ export default function LandingPagina() {
             texto={problemaCopy.texto}
           />
           <div className="mt-10 grid gap-4 md:mt-14 md:grid-cols-2 md:gap-6">
-            <article className="land-reveal rounded-[1.8rem] border border-[rgba(20,48,73,0.14)] bg-[#f7f3ec]/70 p-6 md:rotate-[-1deg] md:rounded-[2.2rem] md:p-9">
-              <h3 className="land-display text-[1.05rem] tracking-[0.1em] text-[#143049]/45">
+            <article className="land-reveal rounded-[1.8rem] border border-[rgba(26,47,74,0.14)] bg-[#f7f3ec]/70 p-6 md:rotate-[-1deg] md:rounded-[2.2rem] md:p-9">
+              <h3 className="land-display text-[1.05rem] tracking-[0.1em] text-[#1a2f4a]/45">
                 {problemaCopy.antes.titulo}
               </h3>
               <ul className="mt-5 space-y-4">
                 {problemaCopy.antes.itens.map((item) => (
-                  <li key={item} className="flex gap-3 text-[15px] leading-relaxed text-[#143049]/65 md:text-[17px]">
-                    <X className="mt-1 h-4 w-4 shrink-0 text-[#143049]/35" strokeWidth={2.4} aria-hidden />
+                  <li key={item} className="flex gap-3 text-[15px] leading-relaxed text-[#1a2f4a]/65 md:text-[17px]">
+                    <X className="mt-1 h-4 w-4 shrink-0 text-[#1a2f4a]/35" strokeWidth={2.4} aria-hidden />
                     <span>{item}</span>
                   </li>
                 ))}
               </ul>
             </article>
-            <article className="land-reveal rounded-[1.8rem] bg-[#143049] p-6 text-[#efe6d6] md:rotate-[1deg] md:rounded-[2.2rem] md:p-9">
+            <article className="land-reveal rounded-[1.8rem] bg-[#1a2f4a] p-6 text-[#efe6d6] md:rotate-[1deg] md:rounded-[2.2rem] md:p-9">
               <h3 className="land-display text-[1.05rem] tracking-[0.1em] text-[#efe6d6]/55">
                 {problemaCopy.depois.titulo}
               </h3>
               <ul className="mt-5 space-y-4">
                 {problemaCopy.depois.itens.map((item) => (
                   <li key={item} className="flex gap-3 text-[15px] leading-relaxed text-[#efe6d6]/90 md:text-[17px]">
-                    <Check className="mt-1 h-4 w-4 shrink-0 text-[#7fb0ff]" strokeWidth={2.8} aria-hidden />
+                    <Check className="mt-1 h-4 w-4 shrink-0 text-[#a6c8ff]" strokeWidth={2.8} aria-hidden />
                     <span>{item}</span>
                   </li>
                 ))}
@@ -478,7 +478,7 @@ export default function LandingPagina() {
       </section>
 
       {/* missão */}
-      <section className="relative overflow-hidden bg-[#1b4f86] px-5 py-20 text-center text-[#efe6d6] md:px-8 md:py-28">
+      <section className="relative overflow-hidden bg-[#0d4f9a] px-5 py-20 text-center text-[#efe6d6] md:px-8 md:py-28">
         <Estrela className="absolute left-[6%] top-[18%] h-10 w-10 text-[#efe6d6]/20 md:h-16 md:w-16" />
         <Estrela className="absolute bottom-[16%] right-[8%] h-8 w-8 text-[#efe6d6]/20 md:h-12 md:w-12" />
         <div className="land-reveal mx-auto max-w-[1100px]">
@@ -506,15 +506,27 @@ export default function LandingPagina() {
           />
 
           <div className="land-reveal relative mx-auto mt-10 w-full max-w-[1320px] md:mt-14">
-            <div className="land-cena relative aspect-[16/10] w-full overflow-hidden rounded-[1.6rem] border border-[rgba(20,48,73,0.1)] md:rounded-[2.4rem]">
+            <div className="land-cena relative aspect-[16/10] w-full overflow-hidden rounded-[1.6rem] border border-[rgba(26,47,74,0.1)] md:rounded-[2.4rem]">
               <img
                 src="/landing/hero/parque.webp"
+                srcSet="/landing/hero/parque-800.webp 800w, /landing/hero/parque.webp 1600w"
+                sizes="(min-width: 1360px) 1320px, 100vw"
+                width={1600}
+                height={1000}
+                loading="lazy"
+                decoding="async"
                 alt=""
                 aria-hidden
                 className="absolute inset-0 h-full w-full object-cover"
               />
               <img
                 src="/landing/hero/notebook.webp"
+                srcSet="/landing/hero/notebook-800.webp 800w, /landing/hero/notebook.webp 1600w"
+                sizes="(min-width: 1360px) 1320px, 100vw"
+                width={1600}
+                height={1000}
+                loading="lazy"
+                decoding="async"
                 alt="Notebook aberto sobre uma mesa de madeira com o painel do Ortus na tela"
                 className="absolute inset-0 h-full w-full object-cover"
               />
@@ -529,7 +541,7 @@ export default function LandingPagina() {
                 return (
                   <article
                     key={passo.hora}
-                    className={`land-bob absolute z-10 hidden w-[228px] rounded-[1.15rem] border border-[rgba(20,48,73,0.12)] bg-[#f7f3ec] p-4 text-left shadow-[0_20px_46px_rgba(20,48,73,0.24)] lg:block xl:w-[252px] ${posicao}`}
+                    className={`land-bob absolute z-10 hidden w-[228px] rounded-[1.15rem] border border-[rgba(26,47,74,0.12)] bg-[#f7f3ec] p-4 text-left shadow-[0_20px_46px_rgba(26,47,74,0.24)] lg:block xl:w-[252px] ${posicao}`}
                     style={
                       {
                         '--rot': indice % 2 === 0 ? '-2.5deg' : '2.5deg',
@@ -539,15 +551,15 @@ export default function LandingPagina() {
                     }
                   >
                     <div className="flex items-baseline justify-between">
-                      <span className="land-display text-[1.35rem] leading-none text-[#143049]">
+                      <span className="land-display text-[1.35rem] leading-none text-[#1a2f4a]">
                         {passo.hora}
                       </span>
-                      <span className="h-2 w-2 rounded-full bg-[#3c82f0]" aria-hidden />
+                      <span className="h-2 w-2 rounded-full bg-[#2563eb]" aria-hidden />
                     </div>
-                    <p className="land-display mt-2 text-[14px] leading-[1.05] text-[#143049]">
+                    <p className="land-display mt-2 text-[14px] leading-[1.05] text-[#1a2f4a]">
                       {passo.titulo}
                     </p>
-                    <p className="mt-1 text-[11.5px] leading-snug text-[#143049]/65">{passo.texto}</p>
+                    <p className="mt-1 text-[11.5px] leading-snug text-[#1a2f4a]/65">{passo.texto}</p>
                   </article>
                 );
               })}
@@ -557,16 +569,16 @@ export default function LandingPagina() {
               {diaTipicoCopy.passos.map((passo) => (
                 <li
                   key={passo.hora}
-                  className="flex gap-3 rounded-2xl border border-[rgba(20,48,73,0.12)] bg-[#f7f3ec] p-4"
+                  className="flex gap-3 rounded-2xl border border-[rgba(26,47,74,0.12)] bg-[#f7f3ec] p-4"
                 >
-                  <span className="land-display shrink-0 text-[1.15rem] leading-none text-[#1b4f86]">
+                  <span className="land-display shrink-0 text-[1.15rem] leading-none text-[#0d4f9a]">
                     {passo.hora}
                   </span>
                   <div>
-                    <p className="land-display text-[13px] leading-[1.05] text-[#143049]">
+                    <p className="land-display text-[13px] leading-[1.05] text-[#1a2f4a]">
                       {passo.titulo}
                     </p>
-                    <p className="mt-1 text-[12.5px] leading-snug text-[#143049]/65">{passo.texto}</p>
+                    <p className="mt-1 text-[12.5px] leading-snug text-[#1a2f4a]/65">{passo.texto}</p>
                   </div>
                 </li>
               ))}
@@ -590,7 +602,7 @@ export default function LandingPagina() {
               />
             ))}
           </div>
-          <p className="land-reveal mt-6 text-center text-[12.5px] text-[#143049]/55">
+          <p className="land-reveal mt-6 text-center text-[12.5px] text-[#1a2f4a]/55">
             {planosCopy.rodape}
           </p>
         </div>
@@ -608,8 +620,8 @@ export default function LandingPagina() {
                   key={item.pergunta}
                   className={`land-reveal overflow-hidden rounded-[1.2rem] border transition-colors ${
                     aberto
-                      ? 'border-[#143049]/35 bg-[#f7f3ec]'
-                      : 'border-[rgba(20,48,73,0.14)] bg-[#f7f3ec]/50'
+                      ? 'border-[#1a2f4a]/35 bg-[#f7f3ec]'
+                      : 'border-[rgba(26,47,74,0.14)] bg-[#f7f3ec]/50'
                   }`}
                 >
                   <button
@@ -619,14 +631,14 @@ export default function LandingPagina() {
                     onClick={() => setFaqAberto(aberto ? null : indice)}
                     className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left md:px-6 md:py-5"
                   >
-                    <span className="land-display text-[15px] leading-[1.1] text-[#143049] md:text-[19px]">
+                    <span className="land-display text-[15px] leading-[1.1] text-[#1a2f4a] md:text-[19px]">
                       {item.pergunta}
                     </span>
                     <span
                       className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-colors ${
                         aberto
-                          ? 'border-[#143049] bg-[#143049] text-[#efe6d6]'
-                          : 'border-[rgba(20,48,73,0.22)] text-[#143049]'
+                          ? 'border-[#1a2f4a] bg-[#1a2f4a] text-[#efe6d6]'
+                          : 'border-[rgba(26,47,74,0.22)] text-[#1a2f4a]'
                       }`}
                     >
                       {aberto ? (
@@ -639,7 +651,7 @@ export default function LandingPagina() {
                   {aberto ? (
                     <p
                       id={`faq-${indice}`}
-                      className="px-5 pb-5 text-[14px] leading-relaxed text-[#143049]/70 md:px-6 md:pb-6 md:text-[15.5px]"
+                      className="px-5 pb-5 text-[14px] leading-relaxed text-[#1a2f4a]/70 md:px-6 md:pb-6 md:text-[15.5px]"
                     >
                       {item.resposta}
                     </p>
@@ -652,9 +664,9 @@ export default function LandingPagina() {
       </section>
 
       {/* chamada final + rodapé */}
-      <div className="bg-[#143049] px-5 pt-20 text-[#efe6d6] md:px-8 md:pt-28">
+      <div className="bg-[#1a2f4a] px-5 pt-20 text-[#efe6d6] md:px-8 md:pt-28">
         <section id="contato" className="land-reveal relative mx-auto max-w-[1000px] text-center">
-          <Estrela className="absolute -left-2 top-0 hidden h-8 w-8 text-[#7fb0ff]/50 md:block" />
+          <Estrela className="absolute -left-2 top-0 hidden h-8 w-8 text-[#a6c8ff]/50 md:block" />
           <span className="land-chip border-[#efe6d6]/45 text-[#efe6d6]/85">{ctaFinalCopy.selo}</span>
           <h2 className="land-display mt-5 text-[clamp(2.3rem,6.4vw,5.6rem)] leading-[0.86] text-balance">
             {ctaFinalCopy.titulo}

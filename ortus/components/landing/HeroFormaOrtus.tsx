@@ -61,12 +61,12 @@ export default function HeroFormaOrtus() {
   return (
     <section id="inicio" className="relative overflow-hidden">
       <div className="mx-auto max-w-[1200px] px-5 pt-[104px] text-center md:pt-[132px]">
-        <span className="land-chip text-[#143049]/80">{heroCopy.selo}</span>
-        <h1 className="land-display mx-auto mt-5 max-w-[1120px] text-[clamp(2.45rem,7.6vw,7.4rem)] leading-[0.85] text-balance text-[#143049]">
+        <span className="land-chip text-[#1a2f4a]/80">{heroCopy.selo}</span>
+        <h1 className="land-display mx-auto mt-5 max-w-[1120px] text-[clamp(2.15rem,7.4vw,7rem)] leading-[0.9] text-balance text-[#1a2f4a]">
           <span className="block">{heroCopy.tituloLinha1}</span>
           <span className="block">{heroCopy.tituloLinha2}</span>
         </h1>
-        <p className="mx-auto mt-6 max-w-[640px] text-[15px] leading-relaxed text-[#143049]/70 md:mt-7 md:text-[18px]">
+        <p className="mx-auto mt-6 max-w-[640px] text-[15px] leading-relaxed text-[#1a2f4a]/70 md:mt-7 md:text-[18px]">
           {heroCopy.texto}
         </p>
         <div className="mt-7 flex flex-col items-center justify-center gap-2.5 sm:flex-row">
@@ -78,10 +78,10 @@ export default function HeroFormaOrtus() {
             {heroCopy.ctaSecundario.rotulo}
           </a>
         </div>
-        <ul className="mt-6 flex flex-wrap items-center justify-center gap-x-5 gap-y-1.5 text-[12.5px] text-[#143049]/70 md:text-[13px]">
+        <ul className="mt-6 flex flex-wrap items-center justify-center gap-x-5 gap-y-1.5 text-[12.5px] text-[#1a2f4a]/70 md:text-[13px]">
           {heroCopy.micro.map((item) => (
             <li key={item} className="flex items-center gap-1.5">
-              <Check className="h-3.5 w-3.5 text-[#1b4f86]" strokeWidth={2.8} aria-hidden />
+              <Check className="h-3.5 w-3.5 text-[#0d4f9a]" strokeWidth={2.8} aria-hidden />
               {item}
             </li>
           ))}
@@ -98,7 +98,7 @@ export default function HeroFormaOrtus() {
           />
           <div
             aria-hidden
-            className="absolute left-1/2 top-[47%] aspect-square h-[98%] max-w-none -translate-x-1/2 -translate-y-1/2 rounded-full border border-dashed border-[#143049]/15"
+            className="absolute left-1/2 top-[47%] aspect-square h-[98%] max-w-none -translate-x-1/2 -translate-y-1/2 rounded-full border border-dashed border-[#1a2f4a]/15"
           />
 
           {heroAvisos.map((aviso) => {
@@ -107,7 +107,7 @@ export default function HeroFormaOrtus() {
             return (
               <article
                 key={aviso.id}
-                className={`land-bob absolute z-20 w-[168px] rounded-[1.1rem] border border-[rgba(20,48,73,0.12)] bg-[#f7f3ec] p-3 text-left shadow-[0_18px_44px_rgba(20,48,73,0.16)] sm:w-[214px] sm:p-3.5 md:w-[242px] ${pos.classe}`}
+                className={`land-bob absolute z-20 w-[168px] rounded-[1.1rem] border border-[rgba(26,47,74,0.12)] bg-[#f7f3ec] p-3 text-left shadow-[0_18px_44px_rgba(26,47,74,0.16)] sm:w-[214px] sm:p-3.5 md:w-[242px] ${pos.classe}`}
                 style={
                   {
                     '--rot': pos.rot,
@@ -117,20 +117,20 @@ export default function HeroFormaOrtus() {
                 }
               >
                 <div className="flex items-center justify-between">
-                  <span className="land-display text-[9.5px] tracking-[0.18em] text-[#1b4f86]">
+                  <span className="land-display text-[9.5px] tracking-[0.18em] text-[#0d4f9a]">
                     {aviso.selo}
                   </span>
                   <span className="h-2 w-2 rounded-full bg-[#3fa377]" aria-hidden />
                 </div>
                 <div className="mt-2 flex items-start gap-2">
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#143049] text-[#efe6d6] sm:h-8 sm:w-8">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#1a2f4a] text-[#efe6d6] sm:h-8 sm:w-8">
                     <Icone className="h-3.5 w-3.5 sm:h-4 sm:w-4" strokeWidth={2.1} aria-hidden />
                   </span>
                   <div className="min-w-0">
-                    <p className="land-display text-[12.5px] leading-[1.05] text-[#143049] sm:text-[14px]">
+                    <p className="land-display text-[12.5px] leading-[1.05] text-[#1a2f4a] sm:text-[14px]">
                       {aviso.titulo}
                     </p>
-                    <p className="mt-1 text-[10px] leading-snug text-[#143049]/70 sm:text-[11px]">
+                    <p className="mt-1 text-[10px] leading-snug text-[#1a2f4a]/70 sm:text-[11px]">
                       {aviso.detalhe}
                     </p>
                   </div>
@@ -148,7 +148,7 @@ export default function HeroFormaOrtus() {
           <InstrumentosHero />
 
           <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center">
-            <span className="land-chip border-[#143049]/25 bg-[#efe6d6]/70 px-2.5 py-1.5 text-[9.5px] tracking-[0.12em] text-[#143049]/60 backdrop-blur-sm">
+            <span className="land-chip border-[#1a2f4a]/25 bg-[#efe6d6]/70 px-2.5 py-1.5 text-[9.5px] tracking-[0.12em] text-[#1a2f4a]/60 backdrop-blur-sm">
               <MoveHorizontal className="h-3 w-3" aria-hidden />
               {heroCopy.arraste}
             </span>
@@ -156,7 +156,7 @@ export default function HeroFormaOrtus() {
         </div>
 
         <div className="flex items-center justify-center gap-3 pb-8 pt-2 md:pb-12">
-          <span className="land-display text-[10px] tracking-[0.16em] text-[#143049]/50">
+          <span className="land-display text-[10px] tracking-[0.16em] text-[#1a2f4a]/50">
             Cor do fundo
           </span>
           <div role="group" aria-label="Cor do fundo" className="flex items-center gap-1.5">
@@ -171,8 +171,8 @@ export default function HeroFormaOrtus() {
                   aria-pressed={ativo}
                   className={`flex h-7 w-7 items-center justify-center rounded-full border transition-colors ${
                     ativo
-                      ? 'border-[#143049] bg-[#f7f3ec]'
-                      : 'border-transparent hover:border-[#143049]/30'
+                      ? 'border-[#1a2f4a] bg-[#f7f3ec]'
+                      : 'border-transparent hover:border-[#1a2f4a]/30'
                   }`}
                 >
                   <span

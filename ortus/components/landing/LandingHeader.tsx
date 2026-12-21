@@ -52,7 +52,7 @@ export default function LandingHeader() {
       <header
         className={`fixed inset-x-0 top-0 z-50 border-b transition-[background-color,border-color,backdrop-filter] duration-300 ${
           rolou || menuAberto
-            ? 'border-[rgba(20,48,73,0.14)] bg-[#efe6d6]/90 backdrop-blur-md'
+            ? 'border-[rgba(26,47,74,0.14)] bg-[#efe6d6]/90 backdrop-blur-md'
             : 'border-transparent bg-transparent'
         }`}
       >
@@ -71,7 +71,7 @@ export default function LandingHeader() {
                 >
                   {item.rotulo}
                   {selecionado ? (
-                    <span className="absolute -bottom-0.5 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#143049]" />
+                    <span className="absolute -bottom-0.5 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#1a2f4a]" />
                   ) : null}
                 </a>
               );
@@ -83,12 +83,12 @@ export default function LandingHeader() {
             onClick={() => setMenuAberto(true)}
             aria-label="Abrir menu"
             aria-expanded={menuAberto}
-            className="flex h-10 w-10 items-center justify-center justify-self-start rounded-full border border-[rgba(20,48,73,0.18)] text-[#143049] lg:hidden"
+            className="flex h-10 w-10 items-center justify-center justify-self-start rounded-full border border-[rgba(26,47,74,0.18)] text-[#1a2f4a] lg:hidden"
           >
             <Menu className="h-4 w-4" />
           </button>
 
-          <a href="#inicio" aria-label="Ortus — início" className="justify-self-center text-[#143049]">
+          <a href="#inicio" aria-label="Ortus — início" className="justify-self-center text-[#1a2f4a]">
             <span className="land-logo land-logo--header" />
           </a>
 
@@ -120,17 +120,17 @@ export default function LandingHeader() {
               <button
                 type="button"
                 aria-label="Fechar menu"
-                className="absolute inset-0 bg-[#143049]/40"
+                className="absolute inset-0 bg-[#1a2f4a]/40"
                 onClick={() => setMenuAberto(false)}
               />
-              <div className="absolute inset-x-2 top-2 rounded-[1.5rem] border border-[rgba(20,48,73,0.14)] bg-[#efe6d6] px-5 pb-6 pt-4 shadow-2xl">
+              <div className="absolute inset-x-2 top-2 rounded-[1.5rem] border border-[rgba(26,47,74,0.14)] bg-[#efe6d6] px-5 pb-6 pt-4 shadow-2xl">
                 <div className="flex items-center justify-between">
-                  <span className="land-logo land-logo--header text-[#143049]" />
+                  <span className="land-logo land-logo--header text-[#1a2f4a]" />
                   <button
                     type="button"
                     onClick={() => setMenuAberto(false)}
                     aria-label="Fechar menu"
-                    className="flex h-10 w-10 items-center justify-center rounded-full border border-[rgba(20,48,73,0.18)]"
+                    className="flex h-10 w-10 items-center justify-center rounded-full border border-[rgba(26,47,74,0.18)]"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -141,7 +141,7 @@ export default function LandingHeader() {
                       key={item.href}
                       href={item.href}
                       onClick={() => setMenuAberto(false)}
-                      className="land-display border-b border-[rgba(20,48,73,0.12)] py-4 text-[1.7rem] leading-none"
+                      className="land-display border-b border-[rgba(26,47,74,0.12)] py-4 text-[1.7rem] leading-none"
                     >
                       {item.rotulo}
                     </a>
