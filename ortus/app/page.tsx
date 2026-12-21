@@ -16,6 +16,8 @@ const jsonLd = {
 export default function PaginaInicial() {
   return (
     <>
+      {/* imagem grande do hero: começa a baixar antes do HTML terminar */}
+      <link rel="preload" as="image" href="/landing/molar.webp" fetchPriority="high" />
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
