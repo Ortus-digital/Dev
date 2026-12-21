@@ -63,7 +63,7 @@ export default function HeroFormaOrtus() {
   const fundo = heroFundos[indiceFundo];
 
   return (
-    <section id="inicio" className="land-hero relative overflow-hidden">
+    <section id="inicio" className="land-hero relative overflow-clip">
       <div className="land-hero-topo mx-auto max-w-[1200px] px-5 pt-[104px] text-center md:pt-[132px]">
         <span className="land-hero-chip land-chip text-[#1a2f4a]/80">{heroCopy.selo}</span>
         <h1 className="land-display mx-auto mt-5 max-w-[1120px] text-[clamp(2.15rem,7.4vw,7rem)] leading-[0.9] text-balance text-[#1a2f4a]">
@@ -102,8 +102,26 @@ export default function HeroFormaOrtus() {
           />
           <div
             aria-hidden
-            className="absolute left-1/2 top-[47%] aspect-square h-[98%] max-w-none -translate-x-1/2 -translate-y-1/2 rounded-full border border-dashed border-[#1a2f4a]/15"
-          />
+            className="land-orbita pointer-events-none absolute left-1/2 top-[47%] aspect-square h-[98%] max-w-none -translate-x-1/2 -translate-y-1/2"
+          >
+            <svg viewBox="0 0 100 100" className="land-orbita-aro h-full w-full overflow-visible">
+              <circle
+                cx="50"
+                cy="50"
+                r="48.6"
+                fill="none"
+                stroke="rgba(26,47,74,0.16)"
+                strokeWidth="0.35"
+                strokeDasharray="1.1 1.7"
+              />
+              <g transform="translate(50 1.6)">
+                <path
+                  d="M0 -3.6 Q0.45 -0.6 3.6 0 Q0.45 0.6 0 3.6 Q-0.45 0.6 -3.6 0 Q-0.45 -0.6 0 -3.6 Z"
+                  fill="#2563eb"
+                />
+              </g>
+            </svg>
+          </div>
 
           {heroAvisos.map((aviso, indice) => {
             const Icone = ICONES[aviso.id];

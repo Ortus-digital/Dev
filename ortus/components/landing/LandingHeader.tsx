@@ -65,9 +65,9 @@ export default function LandingHeader() {
   return (
     <>
       <header
-        className={`fixed inset-x-0 top-0 z-50 border-b transition-[background-color,border-color,backdrop-filter] duration-300 ${
+        className={`fixed inset-x-0 top-0 z-50 border-b transition-[background-color,border-color] duration-300 ${
           rolou || menuAberto
-            ? 'border-[rgba(26,47,74,0.14)] bg-[#efe6d6]/90 backdrop-blur-md'
+            ? 'border-[rgba(26,47,74,0.14)] bg-[#efe6d6]'
             : 'border-transparent bg-transparent'
         }`}
       >

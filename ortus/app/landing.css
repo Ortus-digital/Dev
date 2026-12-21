@@ -326,17 +326,8 @@
 /* ------------------------- aparecer ao rolar ----------------------- */
 
 .land-reveal {
-  opacity: 0;
-  /* `translate` (e não `transform`) para não apagar rotações do Tailwind. */
-  translate: 0 22px;
-  transition:
-    opacity 0.7s cubic-bezier(0.22, 0.8, 0.3, 1),
-    translate 0.7s cubic-bezier(0.22, 0.8, 0.3, 1);
-}
-
-.land-reveal.is-in {
+  /* Visível por padrão; o fade/translate entra pelo rolo no bloco @supports. */
   opacity: 1;
-  translate: none;
 }
 
 /* ------------------------------- cena ------------------------------ */
@@ -381,11 +372,6 @@
   .land-aviso,
   .land-inst {
     animation: none;
-  }
-  .land-reveal {
-    opacity: 1;
-    translate: none;
-    transition: none;
   }
 }
 
@@ -464,10 +450,10 @@
 
 @keyframes land-acende {
   from {
-    color: rgba(239, 230, 214, 0.2);
+    opacity: 0;
   }
   to {
-    color: var(--land-cream);
+    opacity: 1;
   }
 }
 
@@ -553,7 +539,8 @@
       animation-timeline: --land-hero;
       animation-range: exit 0% exit 100%;
     }
-    .land-hero-circulo {
+    .land-hero-circulo,
+    .land-orbita {
       animation: land-hero-sai-circulo linear both;
       animation-timeline: --land-hero;
       animation-range: exit 0% exit 100%;
@@ -573,13 +560,18 @@
       animation-range: normal, normal, exit 0% exit 100%;
     }
 
-    /* missão e chamada final: as palavras acendem no ritmo do rolo */
-    .land-missao .land-palavra {
+    /* missão e chamada final: as palavras acendem no ritmo do rolo
+       (a cópia brilhante só muda de opacidade — fica no compositor) */
+    .land-missao .land-palavra,
+    .land-cta .land-palavra {
+      color: rgba(239, 230, 214, 0.2);
+    }
+    .land-missao .land-palavra-forte {
       animation: land-acende linear both;
       animation-timeline: --land-missao;
       animation-range: entry calc(36% + var(--i, 0) * 5.5%) entry calc(52% + var(--i, 0) * 5.5%);
     }
-    .land-cta .land-palavra {
+    .land-cta .land-palavra-forte {
       animation: land-acende linear both;
       animation-timeline: --land-cta;
       animation-range: entry calc(36% + var(--i, 0) * 5.5%) entry calc(52% + var(--i, 0) * 5.5%);
@@ -622,4 +614,268 @@
 .land-cartao-hover:hover {
   transform: translateY(-4px);
   box-shadow: 0 22px 50px rgba(26, 47, 74, 0.14);
+}
+
+/* ------------------------------------------------------------------ *
+ *  Rodada 2 do "scroll movie": SVG que se desenha no rolo + detalhes
+ * ------------------------------------------------------------------ */
+
+/* rolagem suave só nesta página (antes era uma classe via JS) */
+html:has(.land) {
+  scroll-behavior: smooth;
+  scroll-padding-bottom: 6.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:has(.land) {
+    scroll-behavior: auto;
+  }
+}
+
+/* palavras que acendem: base + cópia brilhante por cima (só opacidade) */
+.land-palavra {
+  position: relative;
+  display: inline-block;
+}
+.land-palavra-forte {
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: var(--land-cream);
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* rabisco (SVG) que se desenha no rolo */
+.land-rabisco {
+  display: block;
+  width: min(280px, 62%);
+  height: 15px;
+  margin: 0.1rem auto 0;
+  overflow: visible;
+  color: var(--land-cream);
+}
+.land-rabisco path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+
+/* check (SVG) que se desenha */
+.land-check {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin-top: 3px;
+  color: #a6c8ff;
+  overflow: visible;
+}
+.land-check path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+
+/* linha do mini gráfico e dentes do odontograma */
+.land-caixa-linha {
+  fill: none;
+  stroke: var(--land-accent);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+.land-dente {
+  fill: rgba(13, 79, 154, 0.06);
+  stroke: rgba(26, 47, 74, 0.28);
+  stroke-width: 1.2;
+}
+.land-dente-brilho {
+  fill: var(--land-accent);
+  stroke: none;
+  opacity: 0;
+}
+
+/* órbita do hero */
+.land-orbita-aro {
+  animation: land-gira 70s linear infinite;
+  transform-origin: 50% 50%;
+}
+@keyframes land-gira {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* trilha do dia (acompanha o rolo) */
+.land-trilha {
+  margin-top: 0.85rem;
+  border-radius: 1.1rem;
+  border: 1px solid rgba(26, 47, 74, 0.12);
+  background: #f7f3ec;
+  padding: 0.8rem 1.1rem 0.7rem;
+}
+.land-trilha-cabeca {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(26, 47, 74, 0.5);
+}
+.land-trilha-pista {
+  position: relative;
+  margin-top: 0.6rem;
+}
+.land-trilha-svg {
+  position: absolute;
+  left: 12.5%;
+  top: 4px;
+  width: 75%;
+  height: 2px;
+  overflow: visible;
+}
+.land-trilha-base {
+  stroke: rgba(26, 47, 74, 0.14);
+  stroke-width: 2;
+}
+.land-trilha-cheia {
+  stroke: var(--land-accent);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+.land-trilha-pontos {
+  position: relative;
+  display: flex;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.land-trilha-ponto {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.land-trilha-bola {
+  display: block;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 2px solid rgba(26, 47, 74, 0.25);
+  background: #f7f3ec;
+  position: relative;
+  z-index: 1;
+}
+.land-trilha-hora {
+  font-size: 10px;
+  color: rgba(26, 47, 74, 0.55);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes land-aparece {
+  from {
+    opacity: 0;
+    translate: 0 24px;
+  }
+  to {
+    opacity: 1;
+    translate: none;
+  }
+}
+@keyframes land-desenha {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes land-trilha-bola {
+  from {
+    background-color: #f7f3ec;
+    border-color: rgba(26, 47, 74, 0.25);
+    scale: 0.8;
+  }
+  to {
+    background-color: var(--land-accent);
+    border-color: var(--land-accent);
+    scale: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .land-orbita-aro {
+    animation: none;
+  }
+}
+
+@supports (animation-timeline: view()) {
+  .land-dia-grid {
+    timeline-scope: --land-passos;
+  }
+  .land-passos-ol {
+    view-timeline: --land-passos block;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    /* reveal de seções e cartões sem JS */
+    .land-reveal {
+      animation: land-aparece linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 55%;
+    }
+    /* rabiscos desenham depois que as palavras acendem */
+    .land-missao .land-rabisco path {
+      animation: land-desenha linear both;
+      animation-timeline: --land-missao;
+      animation-range: entry 70% entry 88%;
+    }
+    .land-cta .land-rabisco path {
+      animation: land-desenha linear both;
+      animation-timeline: --land-cta;
+      animation-range: entry 78% entry 96%;
+    }
+    /* checks desenham quando passam pelo meio da tela */
+    .land-check path {
+      animation: land-desenha linear both;
+      animation-timeline: view();
+      animation-range: cover calc(36% + var(--i, 0) * 4%) cover calc(46% + var(--i, 0) * 4%);
+    }
+    /* mini gráfico do financeiro */
+    .land-caixa-linha {
+      animation: land-desenha linear both;
+      animation-timeline: view();
+      animation-range: cover 30% cover 52%;
+    }
+    /* dentes acendem em sequência */
+    .land-dente-brilho {
+      animation: land-acende linear both;
+      animation-timeline: view();
+      animation-range: cover calc(40% + var(--i, 0) * 1.8%) cover calc(48% + var(--i, 0) * 1.8%);
+    }
+    /* trilha do dia acompanha os passos */
+    .land-trilha-cheia {
+      animation: land-desenha linear both;
+      animation-timeline: --land-passos;
+      animation-range: cover 28% cover 76%;
+    }
+    .land-trilha-bola {
+      animation: land-trilha-bola linear both;
+      animation-timeline: --land-passos;
+      animation-range: cover calc(28% + var(--i, 0) * 12%) cover calc(36% + var(--i, 0) * 12%);
+    }
+  }
 }
