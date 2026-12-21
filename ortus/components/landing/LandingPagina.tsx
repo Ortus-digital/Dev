@@ -1,361 +1,717 @@
 'use client';
 
-import { FormEvent, useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import Link from 'next/link';
-import { ArrowUp } from 'lucide-react';
+import {
+  ArrowRight,
+  ArrowUpRight,
+  CalendarCheck2,
+  Check,
+  Layers,
+  MessageCircle,
+  Minus,
+  MonitorSmartphone,
+  Plus,
+  Stethoscope,
+  Users,
+  Wallet,
+  FileText,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
+import { PLANOS_VITRINE, type PlanoPublico } from '@/lib/assinaturas';
+import { numerosSuporte } from '@/lib/suporte';
+import { CONTATO_EMAIL, agendaExemplo, ctaFinalCopy, diaTipicoCopy, faqCopy, footerCopy, marqueeItens, missaoCopy, planosCopy, problemaCopy, recursosCopy } from './conteudo';
 import HeroFormaOrtus from './HeroFormaOrtus';
-import LandingNav from './LandingNav';
-import PlaceholderMidia from './PlaceholderMidia';
-import SeloSecao from './SeloSecao';
-import TituloSecao from './TituloSecao';
-import { landingConteudo, landingMenuRodape } from './conteudo';
+import LandingHeader from './LandingHeader';
+
+const ICONES_RECURSO: Record<string, LucideIcon> = {
+  agenda: CalendarCheck2,
+  prontuario: Stethoscope,
+  financeiro: Wallet,
+  orcamentos: FileText,
+  proteses: Layers,
+  whatsapp: MessageCircle,
+  equipe: Users,
+  desktop: MonitorSmartphone,
+};
+
+/** Distribuição do mosaico de recursos (2 colunas no tablet, 12 no desktop largo). */
+const TAMANHOS_RECURSO: Record<string, string> = {
+  agenda: 'md:col-span-2 xl:col-span-7',
+  prontuario: 'xl:col-span-5',
+  financeiro: 'xl:col-span-5',
+  orcamentos: 'xl:col-span-3',
+  proteses: 'xl:col-span-4',
+  whatsapp: 'xl:col-span-5',
+  equipe: 'xl:col-span-4',
+  desktop: 'md:col-span-2 xl:col-span-3',
+};
+
+function Estrela({ className = '' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden className={className}>
+      <path
+        fill="currentColor"
+        d="M12 0c.6 5.4 2.7 8.9 12 12-9.3 3.1-11.4 6.6-12 12-.6-5.4-2.7-8.9-12-12C9.3 8.9 11.4 5.4 12 0Z"
+      />
+    </svg>
+  );
+}
+
+function CabecalhoSecao({
+  selo,
+  titulo,
+  texto,
+}: {
+  selo: string;
+  titulo: string;
+  texto: string;
+}) {
+  return (
+    <div className="land-reveal mx-auto max-w-[860px] text-center">
+      <span className="land-chip">{selo}</span>
+      <h2 className="land-display mt-5 text-[clamp(2rem,5.2vw,4.6rem)] leading-[0.86] text-balance text-[#143049]">
+        {titulo}
+      </h2>
+      <p className="mx-auto mt-5 max-w-[620px] text-[15px] leading-relaxed text-[#143049]/70 md:text-[17px]">
+        {texto}
+      </p>
+    </div>
+  );
+}
+
+function MiniAgenda() {
+  return (
+    <div className="relative w-full shrink-0 rounded-[1.25rem] bg-[#efe6d6] p-3.5 text-[#143049] shadow-[0_22px_46px_rgba(0,0,0,0.3)] md:w-[300px]">
+      <div className="flex items-center justify-between">
+        <span className="land-display text-[10px] tracking-[0.16em] text-[#143049]/55">
+          Agenda · hoje
+        </span>
+        <span className="land-display rounded-full bg-[#143049] px-2 py-1 text-[8.5px] tracking-[0.14em] text-[#efe6d6]">
+          Terça, 16
+        </span>
+      </div>
+      <ul className="mt-3 space-y-2">
+        {agendaExemplo.map((linha, indice) => {
+          const atual = indice === 1;
+          return (
+            <li
+              key={linha.hora}
+              className={`flex items-center gap-2.5 rounded-xl px-2.5 py-2 ${
+                atual ? 'bg-[#143049] text-[#efe6d6]' : 'bg-white/70'
+              }`}
+            >
+              <span className="land-display w-[2.65rem] shrink-0 text-[13px] leading-none">
+                {linha.hora}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[12px]">{linha.nome}</span>
+                <span className={`block truncate text-[10px] ${atual ? 'text-[#efe6d6]/65' : 'text-[#143049]/55'}`}>
+                  {linha.proc}
+                </span>
+              </span>
+              <span
+                className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] ${
+                  atual ? 'bg-white/15 text-[#dbe9ff]' : 'bg-[#143049]/10 text-[#143049]/60'
+                }`}
+              >
+                {linha.estado}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="mt-3 flex items-center justify-between text-[10px] text-[#143049]/55">
+        <span>3 consultas · 1 encaixe</span>
+        <span className="land-display tracking-[0.1em] text-[#1b4f86]">+ Novo</span>
+      </div>
+    </div>
+  );
+}
+
+function CardRecurso({
+  numero,
+  chave,
+  titulo,
+  texto,
+  tags,
+}: {
+  numero: string;
+  chave: string;
+  titulo: string;
+  texto: string;
+  tags: readonly string[];
+}) {
+  const destaque = chave === 'agenda';
+  const Icone = ICONES_RECURSO[chave] ?? CalendarCheck2;
+
+  return (
+    <article
+      className={`land-reveal relative flex flex-col overflow-hidden rounded-[1.6rem] border p-6 md:rounded-[2rem] md:p-8 ${
+        TAMANHOS_RECURSO[chave] ?? 'md:col-span-4'
+      } ${
+        destaque
+          ? 'border-transparent bg-[#143049] text-[#efe6d6]'
+          : 'border-[rgba(20,48,73,0.14)] bg-[#efe6d6]/55 text-[#143049]'
+      }`}
+    >
+      {destaque ? (
+        <div className="flex flex-col gap-6 md:flex-row md:items-center">
+          <div className="md:flex-1">
+            <CabecalhoCard numero={numero} Icone={Icone} destaque titulo={titulo} texto={texto} tags={tags} />
+          </div>
+          <MiniAgenda />
+        </div>
+      ) : (
+        <CabecalhoCard numero={numero} Icone={Icone} titulo={titulo} texto={texto} tags={tags} />
+      )}
+    </article>
+  );
+}
+
+function CabecalhoCard({
+  numero,
+  Icone,
+  titulo,
+  texto,
+  tags,
+  destaque = false,
+}: {
+  numero: string;
+  Icone: LucideIcon;
+  titulo: string;
+  texto: string;
+  tags: readonly string[];
+  destaque?: boolean;
+}) {
+  return (
+    <>
+      <div className="flex items-start justify-between gap-4">
+        <span
+          className={`land-display text-[13px] tracking-[0.14em] ${
+            destaque ? 'text-[#efe6d6]/45' : 'text-[#143049]/40'
+          }`}
+        >
+          {numero}
+        </span>
+        <span
+          className={`flex h-9 w-9 items-center justify-center rounded-full border ${
+            destaque
+              ? 'border-[#efe6d6]/25 text-[#efe6d6]'
+              : 'border-[rgba(20,48,73,0.2)] text-[#143049]'
+          }`}
+        >
+          <Icone className="h-4 w-4" strokeWidth={2} aria-hidden />
+        </span>
+      </div>
+      <h3 className="land-display mt-5 text-[clamp(1.5rem,2.3vw,2.1rem)] leading-[0.95]">{titulo}</h3>
+      <p
+        className={`mt-3 text-[14.5px] leading-relaxed md:text-[15.5px] ${
+          destaque ? 'text-[#efe6d6]/75' : 'text-[#143049]/65'
+        }`}
+      >
+        {texto}
+      </p>
+      <ul className="mt-auto flex flex-wrap gap-1.5 pt-5">
+        {tags.map((tag) => (
+          <li
+            key={tag}
+            className={`rounded-full border px-2.5 py-1 text-[11px] ${
+              destaque
+                ? 'border-[#efe6d6]/20 text-[#efe6d6]/80'
+                : 'border-[rgba(20,48,73,0.16)] text-[#143049]/70'
+            }`}
+          >
+            {tag}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+function CardPlano({
+  plano,
+  disponivel,
+  whatsappHref,
+  temWhatsapp,
+}: {
+  plano: PlanoPublico;
+  disponivel: boolean | null;
+  whatsappHref: string;
+  temWhatsapp: boolean;
+}) {
+  const destaque = plano.destaque;
+  const valor = (plano.valor_centavos / 100).toLocaleString('pt-BR', {
+    minimumFractionDigits: plano.valor_centavos % 100 ? 2 : 0,
+    maximumFractionDigits: 2,
+  });
+  const semPagamento = disponivel === false;
+  const classeBotao = destaque ? 'land-btn--cream' : 'land-btn--navy';
+
+  return (
+    <article
+      className={`land-reveal relative flex flex-col rounded-[1.8rem] border p-6 md:rounded-[2.2rem] md:p-8 ${
+        destaque
+          ? 'border-transparent bg-[#143049] text-[#efe6d6] shadow-[0_26px_60px_rgba(20,48,73,0.25)]'
+          : 'border-[rgba(20,48,73,0.18)] bg-transparent text-[#143049]'
+      }`}
+    >
+      {destaque ? (
+        <span className="land-chip absolute right-5 top-5 border-[#efe6d6]/50 px-2 py-1.5 text-[9.5px] text-[#efe6d6]">
+          Mais escolhido
+        </span>
+      ) : null}
+      <p className={`land-display text-[12px] tracking-[0.16em] ${destaque ? 'text-[#efe6d6]/55' : 'text-[#143049]/45'}`}>
+        Plano
+      </p>
+      <h3 className="land-display mt-2 pr-24 text-[clamp(2rem,3.2vw,2.8rem)] leading-none">
+        {plano.nome}
+      </h3>
+      {plano.descricao ? (
+        <p className={`mt-3 text-[14px] leading-snug ${destaque ? 'text-[#efe6d6]/75' : 'text-[#143049]/60'}`}>
+          {plano.descricao}
+        </p>
+      ) : null}
+      <div className="mt-6 flex items-end gap-1.5">
+        <span className="land-display text-[clamp(2.8rem,4.8vw,4.1rem)] leading-[0.8]">
+          R$ {valor}
+        </span>
+        <span className={`mb-1 text-[13px] ${destaque ? 'text-[#efe6d6]/60' : 'text-[#143049]/50'}`}>
+          /mês
+        </span>
+      </div>
+      <ul
+        className={`mt-6 flex-1 space-y-3 border-t pt-5 ${
+          destaque ? 'border-[#efe6d6]/15' : 'border-[rgba(20,48,73,0.14)]'
+        }`}
+      >
+        {plano.recursos.map((recurso) => (
+          <li key={recurso} className="flex items-start gap-2.5 text-[14px] leading-snug">
+            <Check
+              className={`mt-0.5 h-4 w-4 shrink-0 ${destaque ? 'text-[#7fb0ff]' : 'text-[#1b4f86]'}`}
+              strokeWidth={2.8}
+              aria-hidden
+            />
+            <span className={destaque ? 'text-[#efe6d6]/90' : 'text-[#143049]/80'}>{recurso}</span>
+          </li>
+        ))}
+      </ul>
+      {semPagamento ? (
+        <a
+          href={whatsappHref}
+          target={temWhatsapp ? '_blank' : undefined}
+          rel={temWhatsapp ? 'noopener noreferrer' : undefined}
+          className={`land-btn mt-7 w-full ${classeBotao}`}
+        >
+          Falar com a gente
+        </a>
+      ) : (
+        <Link href={`/checkout?plano=${plano.codigo}`} className={`land-btn mt-7 w-full ${classeBotao}`}>
+          Assinar agora
+          <ArrowUpRight className="h-4 w-4" strokeWidth={2.4} aria-hidden />
+        </Link>
+      )}
+    </article>
+  );
+}
+
+function ItemRodape({ href, children }: { href: string; children: ReactNode }) {
+  const classe = 'text-[13.5px] text-[#efe6d6]/70 transition-colors hover:text-[#efe6d6]';
+  if (href.startsWith('#') || href.startsWith('mailto:')) {
+    return (
+      <a href={href} className={classe}>
+        {children}
+      </a>
+    );
+  }
+  return (
+    <Link href={href} className={classe}>
+      {children}
+    </Link>
+  );
+}
 
 export default function LandingPagina() {
   const [faqAberto, setFaqAberto] = useState<number | null>(0);
-  const [email, setEmail] = useState('');
-  const [aviso, setAviso] = useState<string | null>(null);
-  const c = landingConteudo;
+  const [planos, setPlanos] = useState<PlanoPublico[]>(PLANOS_VITRINE);
+  const [disponivel, setDisponivel] = useState<boolean | null>(null);
+  const contato = numerosSuporte()[0] ?? null;
+  const whatsappHref = contato
+    ? `https://wa.me/${contato.digitos}?text=${encodeURIComponent('Olá! Quero saber mais sobre o Ortus.')}`
+    : `mailto:${CONTATO_EMAIL}`;
 
   useEffect(() => {
     document.documentElement.classList.add('landing-scroll');
     return () => document.documentElement.classList.remove('landing-scroll');
   }, []);
 
-  function enviarContato(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!email.trim()) {
-      setAviso('Informe o e-mail.');
+  // A vitrine pinta na hora e confirma no servidor, que é quem cobra.
+  useEffect(() => {
+    let cancelado = false;
+    fetch('/api/public/assinatura/planos', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { disponivel?: boolean; planos?: PlanoPublico[] } | null) => {
+        if (cancelado) return;
+        if (d?.planos?.length) setPlanos(d.planos);
+        setDisponivel(d ? d.disponivel === true : false);
+      })
+      .catch(() => {
+        if (!cancelado) setDisponivel(false);
+      });
+    return () => {
+      cancelado = true;
+    };
+  }, []);
+
+  // Seções e cartões aparecem suavemente ao rolar (respeita quem pediu menos movimento).
+  useEffect(() => {
+    const elementos = Array.from(document.querySelectorAll<HTMLElement>('.land-reveal'));
+    const semMovimento = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (semMovimento || !('IntersectionObserver' in window)) {
+      elementos.forEach((el) => el.classList.add('is-in'));
       return;
     }
-    setAviso('Recebemos o e-mail. Esta área ainda não envia mensagens.');
-    setEmail('');
-  }
+    const observador = new IntersectionObserver(
+      (entradas) => {
+        entradas.forEach((entrada) => {
+          if (entrada.isIntersecting) {
+            entrada.target.classList.add('is-in');
+            observador.unobserve(entrada.target);
+          }
+        });
+      },
+      { rootMargin: '0px 0px -8% 0px', threshold: 0.06 },
+    );
+    elementos.forEach((el) => observador.observe(el));
+    return () => observador.disconnect();
+  }, []);
 
   return (
-    <div className="min-h-dvh bg-white pb-28 font-poppins text-neutral-900">
+    <div className="land min-h-full">
+      <LandingHeader />
+
       <HeroFormaOrtus />
 
-      <section aria-label={c.marcas.rotulo} className="border-y border-neutral-100 py-8 md:py-10">
-        <p className="mb-4 text-center text-[10px] font-medium uppercase tracking-[0.18em] text-neutral-400 md:text-[11px]">
-          {c.marcas.rotulo}
-        </p>
-        <div className="ortus-marquee w-full overflow-hidden">
-          <div className="ortus-marquee-track">
+      {/* letreiro correndo */}
+      <div className="bg-[#143049] py-4 text-[#efe6d6] md:py-5" aria-hidden>
+        <div className="land-marquee">
+          <div className="land-marquee__track">
             {[0, 1].map((copia) => (
-              <ul key={copia} className="ortus-marquee-group" aria-hidden={copia === 1}>
-                {c.marcas.itens.map((marca, indice) => (
-                  <li key={`${copia}-${indice}`} className="flex shrink-0 items-center gap-2 px-5 text-lg text-neutral-400 md:px-8 md:text-xl">
-                    <span aria-hidden>✳</span>
-                    {marca}
-                  </li>
-                ))}
-              </ul>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <section id="trabalhos" className="px-4 py-16 md:px-8 md:py-24">
-        <SeloSecao>{c.trabalhos.selo}</SeloSecao>
-        <TituloSecao titulo={c.trabalhos.titulo} forte={c.trabalhos.tituloForte} texto={c.trabalhos.texto} />
-        <div className="mx-auto mt-10 grid max-w-6xl grid-cols-1 gap-6 md:mt-14 md:grid-cols-2 md:gap-8">
-          {c.trabalhos.itens.map((item, indice) => (
-            <article key={`trabalho-${indice}`} className="min-w-0">
-              <div className="relative aspect-[4/3] overflow-hidden rounded-[1.6rem] md:rounded-[2rem]">
-                <PlaceholderMidia src={item.imagem} alt={item.titulo} />
-                <span className="absolute left-3 top-3 rounded-full bg-white/90 px-2.5 py-1 text-[11px] font-medium text-neutral-700 md:left-4 md:top-4">
-                  {item.categoria}
-                </span>
-              </div>
-              <div className="mt-3 flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <h3 className="truncate text-base font-medium text-neutral-900 md:text-lg">{item.titulo}</h3>
-                  <p className="text-sm text-neutral-500">{item.cliente}</p>
-                </div>
-                <span className="shrink-0 text-sm text-neutral-400">{item.ano}</span>
-              </div>
-            </article>
-          ))}
-        </div>
-      </section>
-
-      <section id="sobre" className="px-4 py-16 md:px-8 md:py-24">
-        <div className="mx-auto grid max-w-6xl items-center gap-8 md:grid-cols-2 md:gap-12">
-          <div className="aspect-[4/5] overflow-hidden rounded-[1.8rem] md:rounded-[2.2rem]">
-            <PlaceholderMidia src={c.sobre.foto} alt={c.sobre.titulo} rotulo="Foto" />
-          </div>
-          <div>
-            <div className="mb-4 flex items-center gap-2">
-              <span className="text-neutral-400" aria-hidden>
-                ✳
-              </span>
-              <span className="rounded-full border border-neutral-200 px-3 py-1 text-[10px] font-medium uppercase tracking-[0.16em] text-neutral-500">
-                {c.sobre.selo}
-              </span>
-            </div>
-            <h2 className="text-[1.75rem] font-medium leading-tight tracking-tight md:text-5xl">
-              {c.sobre.titulo} <span className="font-semibold">{c.sobre.tituloForte}</span>
-            </h2>
-            <p className="mt-4 text-sm leading-relaxed text-neutral-500 md:text-base">{c.sobre.texto}</p>
-            <p className="mt-6 text-xs font-medium uppercase tracking-[0.16em] text-neutral-400">{c.sobre.ferramentasRotulo}</p>
-            <ul className="mt-3 flex flex-wrap gap-2">
-              {c.sobre.ferramentas.map((item, indice) => (
-                <li key={`ferramenta-${indice}`} className="rounded-full border border-neutral-200 px-3 py-1.5 text-sm text-neutral-700">
-                  {item}
-                </li>
-              ))}
-            </ul>
-            <p className="mt-6 text-xs font-medium uppercase tracking-[0.16em] text-neutral-400">{c.sobre.reconhecimentoRotulo}</p>
-            <ul className="mt-3 space-y-2">
-              {c.sobre.reconhecimentos.map((item, indice) => (
-                <li key={`reconhecimento-${indice}`} className="flex items-center justify-between gap-3 text-sm">
-                  <span className="text-neutral-800">{item.titulo}</span>
-                  <span className="text-neutral-400">{item.ano}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      </section>
-
-      <section id="servicos" className="px-4 py-16 md:px-8 md:py-24">
-        <div className="mx-auto grid max-w-6xl gap-8 md:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] md:gap-12">
-          <div className="md:sticky md:top-10 md:self-start">
-            <div className="mb-4 flex items-center gap-2">
-              <span className="text-neutral-400" aria-hidden>
-                ✳
-              </span>
-              <span className="rounded-full border border-neutral-200 px-3 py-1 text-[10px] font-medium uppercase tracking-[0.16em] text-neutral-500">
-                {c.servicos.selo}
-              </span>
-            </div>
-            <h2 className="text-[1.75rem] font-medium leading-tight tracking-tight md:text-5xl">
-              {c.servicos.titulo} <span className="font-semibold">{c.servicos.tituloForte}</span>
-            </h2>
-            <p className="mt-4 max-w-sm text-sm leading-relaxed text-neutral-500 md:text-base">{c.servicos.texto}</p>
-            <p className="mt-6 text-sm italic text-neutral-400">{c.servicos.dica}</p>
-          </div>
-          <div className="space-y-5 md:space-y-8">
-            {c.servicos.itens.map((item, indice) => (
-              <article
-                key={`servico-${indice}`}
-                className="rounded-[1.6rem] border border-neutral-200 bg-white p-3 shadow-[0_10px_30px_rgba(23,23,23,0.04)] md:sticky md:rounded-[2rem] md:p-4"
-                style={{ top: `${5.5 + indice * 0.75}rem` }}
-              >
-                <div className="aspect-[16/10] overflow-hidden rounded-[1.2rem] md:rounded-[1.5rem]">
-                  <PlaceholderMidia src={item.imagem} alt={item.titulo} />
-                </div>
-                <div className="px-1 pb-2 pt-4 md:px-2">
-                  <h3 className="text-xl font-medium md:text-2xl">
-                    <span className="font-semibold">{item.curto}</span> {item.titulo}
-                  </h3>
-                  <p className="mt-2 text-sm leading-relaxed text-neutral-500">{item.texto}</p>
-                </div>
-              </article>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <section id="diferenciais" className="px-4 py-16 md:px-8 md:py-24">
-        <SeloSecao>{c.diferenciais.selo}</SeloSecao>
-        <TituloSecao titulo={c.diferenciais.titulo} forte={c.diferenciais.tituloForte} texto={c.diferenciais.texto} />
-        <div className="mx-auto mt-10 grid max-w-6xl grid-cols-1 gap-3 md:mt-14 md:grid-cols-3 md:gap-4">
-          {c.diferenciais.itens.map((item, indice) => (
-            <article
-              key={`${item.valor}-${indice}`}
-              className={`relative overflow-hidden rounded-[1.5rem] bg-neutral-100 p-5 md:rounded-[1.8rem] ${
-                indice === 0 || indice === 4 ? 'min-h-[180px] md:min-h-[240px]' : 'min-h-[140px] md:min-h-[180px]'
-              }`}
-            >
-              {item.imagem ? (
-                <PlaceholderMidia src={item.imagem} alt={item.texto} className="absolute inset-0" />
-              ) : null}
-              <div className="relative">
-                <p className="text-3xl font-semibold tracking-tight md:text-4xl">{item.valor}</p>
-                {item.rotulo ? <p className="mt-1 text-sm text-neutral-500">{item.rotulo}</p> : null}
-                <p className="mt-6 text-lg font-medium text-neutral-900">{item.texto}</p>
-              </div>
-            </article>
-          ))}
-        </div>
-      </section>
-
-      <section id="depoimentos" className="px-4 py-16 md:px-8 md:py-24">
-        <SeloSecao>{c.depoimentos.selo}</SeloSecao>
-        <TituloSecao titulo={c.depoimentos.titulo} forte={c.depoimentos.tituloForte} texto={c.depoimentos.texto} />
-        <div className="mx-auto mt-10 grid max-w-6xl gap-4 md:mt-14 md:grid-cols-[1.35fr_1fr]">
-          <article className="flex min-h-[280px] flex-col justify-between rounded-[1.8rem] bg-neutral-900 p-6 text-white md:min-h-[420px] md:rounded-[2.2rem] md:p-8">
-            <p className="text-4xl leading-none text-neutral-500">”</p>
-            <p className="mt-4 text-xl font-medium leading-snug md:text-3xl">{c.depoimentos.destaque.texto}</p>
-            <div className="mt-8 flex items-center gap-3">
-              <div className="h-11 w-11 overflow-hidden rounded-full">
-                <PlaceholderMidia src={c.depoimentos.destaque.foto} alt={c.depoimentos.destaque.nome} rotulo="" />
-              </div>
-              <div>
-                <p className="text-sm font-medium">{c.depoimentos.destaque.nome}</p>
-                <p className="text-xs text-neutral-400">{c.depoimentos.destaque.cargo}</p>
-              </div>
-            </div>
-          </article>
-          <div className="grid gap-4">
-            {c.depoimentos.itens.map((item, indice) => (
-              <article key={`depoimento-${indice}`} className="rounded-[1.5rem] bg-neutral-100 p-5 md:rounded-[1.8rem] md:p-6">
-                <p className="text-sm leading-relaxed text-neutral-700 md:text-base">{item.texto}</p>
-                <div className="mt-5 flex items-center gap-3">
-                  <div className="h-10 w-10 overflow-hidden rounded-full">
-                    <PlaceholderMidia src={item.foto} alt={item.nome} rotulo="" />
-                  </div>
-                  <div>
-                    <p className="text-sm font-medium text-neutral-900">{item.nome}</p>
-                    <p className="text-xs text-neutral-500">{item.cargo}</p>
-                  </div>
-                </div>
-              </article>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <section id="precos" className="px-4 py-16 md:px-8 md:py-24">
-        <SeloSecao>{c.precos.selo}</SeloSecao>
-        <TituloSecao titulo={c.precos.titulo} forte={c.precos.tituloForte} texto={c.precos.texto} />
-        <div className="mx-auto mt-10 grid max-w-6xl grid-cols-1 gap-4 md:mt-14 lg:grid-cols-3">
-          {c.precos.itens.map((item, indice) => (
-            <article key={`preco-${indice}`} className="flex flex-col rounded-[1.6rem] border border-neutral-200 p-5 md:rounded-[2rem] md:p-6">
-              <p className="text-sm text-neutral-500">{item.periodo}</p>
-              <p className="mt-3 text-3xl font-semibold tracking-tight md:text-4xl">
-                {item.preco} <span className="text-base font-medium text-neutral-400">{item.ciclo}</span>
-              </p>
-              <p className="mt-4 flex-1 text-sm leading-relaxed text-neutral-500">{item.texto}</p>
-              <Link
-                href="/checkout"
-                className="mt-6 inline-flex h-10 items-center justify-center rounded-full border border-neutral-200 px-4 text-sm font-medium text-neutral-900 hover:bg-neutral-50"
-              >
-                {item.acao}
-              </Link>
-            </article>
-          ))}
-        </div>
-      </section>
-
-      <section id="faq" className="px-4 py-16 md:px-8 md:py-24">
-        <SeloSecao>{c.faq.selo}</SeloSecao>
-        <TituloSecao titulo={c.faq.titulo} forte={c.faq.tituloForte} texto={c.faq.texto} />
-        <div className="mx-auto mt-10 max-w-3xl space-y-3 md:mt-14">
-          {c.faq.itens.map((item, indice) => {
-            const aberto = faqAberto === indice;
-            return (
-              <div key={`faq-${indice}`} className="rounded-[1.3rem] bg-neutral-100 md:rounded-[1.6rem]">
-                <button
-                  type="button"
-                  aria-expanded={aberto}
-                  onClick={() => setFaqAberto(aberto ? null : indice)}
-                  className="flex w-full items-center justify-between gap-3 px-4 py-4 text-left md:px-5"
-                >
-                  <span className="text-sm font-medium text-neutral-900 md:text-base">{item.pergunta}</span>
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-lg text-neutral-700">
-                    {aberto ? '–' : '+'}
+              <div key={copia} className="land-marquee__grupo">
+                {marqueeItens.map((item) => (
+                  <span
+                    key={`${copia}-${item}`}
+                    className="land-display flex items-center gap-8 whitespace-nowrap text-[clamp(1.3rem,2.6vw,2.2rem)] leading-none"
+                  >
+                    {item}
+                    <Estrela className="h-[0.55em] w-[0.55em] text-[#7fb0ff]" />
                   </span>
-                </button>
-                {aberto ? <p className="px-4 pb-4 text-sm leading-relaxed text-neutral-500 md:px-5">{item.resposta}</p> : null}
+                ))}
               </div>
-            );
-          })}
+            ))}
+          </div>
         </div>
-      </section>
+      </div>
 
-      <section id="contato" className="px-4 py-16 md:px-8 md:py-24">
-        <SeloSecao>{c.contato.selo}</SeloSecao>
-        <TituloSecao titulo={c.contato.titulo} forte={c.contato.tituloForte} texto={c.contato.texto} />
-        <form onSubmit={enviarContato} className="mx-auto mt-10 max-w-3xl md:mt-14">
-          <label htmlFor="landing-email" className="mb-1.5 block text-xs font-medium text-neutral-500">
-            E-mail <span className="text-red-500">*</span>
-          </label>
-          <div className="flex flex-col gap-2 rounded-[1.6rem] border border-neutral-200 bg-neutral-50 p-2 sm:flex-row sm:items-center sm:rounded-full">
-            <input
-              id="landing-email"
-              type="email"
-              required
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              placeholder={c.contato.campo}
-              className="h-10 min-w-0 flex-1 rounded-full bg-transparent px-4 text-sm text-neutral-900 outline-none"
-            />
-            <button
-              type="submit"
-              className="h-10 shrink-0 rounded-full bg-neutral-900 px-5 text-sm font-medium text-white hover:bg-neutral-800"
-            >
-              {c.contato.enviar}
-            </button>
-          </div>
-          {aviso ? <p className="mt-3 text-sm text-neutral-600">{aviso}</p> : null}
-        </form>
-        <div className="mx-auto mt-10 grid max-w-3xl grid-cols-1 gap-5 text-center sm:grid-cols-3">
-          <div>
-            <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-neutral-400">{c.contato.emailRotulo}</p>
-            <p className="mt-1 text-sm text-neutral-800">{c.contato.email}</p>
-          </div>
-          <div>
-            <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-neutral-400">{c.contato.localRotulo}</p>
-            <p className="mt-1 text-sm text-neutral-800">{c.contato.local}</p>
-          </div>
-          <div>
-            <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-neutral-400">{c.contato.statusRotulo}</p>
-            <p className="mt-1 text-sm text-neutral-800">{c.contato.status}</p>
+      {/* o problema */}
+      <section id="problema" className="px-5 py-20 md:px-8 md:py-28">
+        <div className="mx-auto max-w-[1200px]">
+          <CabecalhoSecao
+            selo={problemaCopy.selo}
+            titulo={problemaCopy.titulo}
+            texto={problemaCopy.texto}
+          />
+          <div className="mt-10 grid gap-4 md:mt-14 md:grid-cols-2 md:gap-6">
+            <article className="land-reveal rounded-[1.8rem] border border-[rgba(20,48,73,0.14)] bg-[#f7f3ec]/70 p-6 md:rotate-[-1deg] md:rounded-[2.2rem] md:p-9">
+              <h3 className="land-display text-[1.05rem] tracking-[0.1em] text-[#143049]/45">
+                {problemaCopy.antes.titulo}
+              </h3>
+              <ul className="mt-5 space-y-4">
+                {problemaCopy.antes.itens.map((item) => (
+                  <li key={item} className="flex gap-3 text-[15px] leading-relaxed text-[#143049]/65 md:text-[17px]">
+                    <X className="mt-1 h-4 w-4 shrink-0 text-[#143049]/35" strokeWidth={2.4} aria-hidden />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </article>
+            <article className="land-reveal rounded-[1.8rem] bg-[#143049] p-6 text-[#efe6d6] md:rotate-[1deg] md:rounded-[2.2rem] md:p-9">
+              <h3 className="land-display text-[1.05rem] tracking-[0.1em] text-[#efe6d6]/55">
+                {problemaCopy.depois.titulo}
+              </h3>
+              <ul className="mt-5 space-y-4">
+                {problemaCopy.depois.itens.map((item) => (
+                  <li key={item} className="flex gap-3 text-[15px] leading-relaxed text-[#efe6d6]/90 md:text-[17px]">
+                    <Check className="mt-1 h-4 w-4 shrink-0 text-[#7fb0ff]" strokeWidth={2.8} aria-hidden />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </article>
           </div>
         </div>
       </section>
 
-      <footer className="px-3 pb-6 md:px-5">
-        <div className="rounded-[1.8rem] bg-neutral-900 px-5 py-8 text-white md:rounded-[2.4rem] md:px-10 md:py-12">
-          <div className="grid gap-8 md:grid-cols-[1.4fr_0.8fr_0.6fr]">
-            <div>
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-sm font-semibold text-neutral-900">
-                N
-              </div>
-              <p className="mt-4 max-w-sm text-sm leading-relaxed text-neutral-400">{c.rodape.texto}</p>
-              <p className="mt-5 text-xl font-medium md:text-2xl">{c.rodape.email}</p>
-            </div>
-            <div>
-              <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-neutral-500">Menu</p>
-              <ul className="mt-3 space-y-2">
-                {landingMenuRodape.map((item) => (
-                  <li key={item.href}>
-                    <a href={item.href} className="text-sm text-neutral-200 hover:text-white">
-                      {item.rotulo}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <div>
-              <p className="text-[10px] font-medium uppercase tracking-[0.16em] text-neutral-500">Redes</p>
-              <ul className="mt-3 space-y-2">
-                {c.rodape.redes.map((item) => (
-                  <li key={item.rotulo}>
-                    <a href={item.href} className="text-sm text-neutral-200 hover:text-white">
-                      {item.rotulo}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </div>
+      {/* recursos */}
+      <section id="recursos" className="bg-[#f7f3ec] px-5 py-20 md:px-8 md:py-28">
+        <div className="mx-auto max-w-[1200px]">
+          <CabecalhoSecao
+            selo={recursosCopy.selo}
+            titulo={recursosCopy.titulo}
+            texto={recursosCopy.texto}
+          />
+          <div className="mt-10 grid grid-cols-1 gap-4 md:mt-14 md:grid-cols-2 xl:grid-cols-12 xl:gap-5">
+            {recursosCopy.itens.map((item) => (
+              <CardRecurso
+                key={item.chave}
+                numero={item.numero}
+                chave={item.chave}
+                titulo={item.titulo}
+                texto={item.texto}
+                tags={item.tags}
+              />
+            ))}
           </div>
-          <p className="mt-10 text-[2.4rem] font-medium leading-none tracking-tight md:text-7xl">
-            {c.rodape.nome} {c.rodape.sobrenome}
+        </div>
+      </section>
+
+      {/* missão */}
+      <section className="relative overflow-hidden bg-[#1b4f86] px-5 py-20 text-center text-[#efe6d6] md:px-8 md:py-28">
+        <Estrela className="absolute left-[6%] top-[18%] h-10 w-10 text-[#efe6d6]/20 md:h-16 md:w-16" />
+        <Estrela className="absolute bottom-[16%] right-[8%] h-8 w-8 text-[#efe6d6]/20 md:h-12 md:w-12" />
+        <div className="land-reveal mx-auto max-w-[1100px]">
+          <span className="land-chip border-[#efe6d6]/60 text-[#efe6d6]/90">{missaoCopy.selo}</span>
+          <h2 className="land-display mt-6 text-[clamp(2.5rem,7.4vw,6.6rem)] leading-[0.86] text-balance">
+            {missaoCopy.titulo}
+          </h2>
+          <p className="mx-auto mt-6 max-w-[560px] text-[15px] leading-relaxed text-[#efe6d6]/80 md:text-[18px]">
+            {missaoCopy.texto}
           </p>
-          <div className="mt-8 flex flex-col gap-3 border-t border-white/10 pt-5 text-sm text-neutral-400 sm:flex-row sm:items-center sm:justify-between">
-            <p>{c.rodape.copia}</p>
-            <a href="#inicio" className="inline-flex items-center gap-2 text-neutral-200 hover:text-white">
-              Topo
-              <ArrowUp size={16} />
+          <a href={missaoCopy.botao.href} className="land-btn land-btn--cream mt-8">
+            {missaoCopy.botao.rotulo}
+            <ArrowRight className="h-4 w-4" strokeWidth={2.4} aria-hidden />
+          </a>
+        </div>
+      </section>
+
+      {/* um dia típico */}
+      <section id="como-funciona" className="relative overflow-hidden px-5 py-20 md:px-8 md:py-28">
+        <div className="mx-auto max-w-[1200px]">
+          <CabecalhoSecao
+            selo={diaTipicoCopy.selo}
+            titulo={diaTipicoCopy.titulo}
+            texto={diaTipicoCopy.texto}
+          />
+
+          <div className="land-reveal relative mx-auto mt-10 w-full max-w-[1320px] md:mt-14">
+            <div className="land-cena relative aspect-[16/10] w-full overflow-hidden rounded-[1.6rem] border border-[rgba(20,48,73,0.1)] md:rounded-[2.4rem]">
+              <img
+                src="/landing/hero/parque.webp"
+                alt=""
+                aria-hidden
+                className="absolute inset-0 h-full w-full object-cover"
+              />
+              <img
+                src="/landing/hero/notebook.webp"
+                alt="Notebook aberto sobre uma mesa de madeira com o painel do Ortus na tela"
+                className="absolute inset-0 h-full w-full object-cover"
+              />
+
+              {diaTipicoCopy.passos.map((passo, indice) => {
+                const posicao = [
+                  'left-[3%] top-[7%]',
+                  'right-[3%] top-[12%]',
+                  'left-[6%] bottom-[13%]',
+                  'right-[5%] bottom-[16%]',
+                ][indice];
+                return (
+                  <article
+                    key={passo.hora}
+                    className={`land-bob absolute z-10 hidden w-[228px] rounded-[1.15rem] border border-[rgba(20,48,73,0.12)] bg-[#f7f3ec] p-4 text-left shadow-[0_20px_46px_rgba(20,48,73,0.24)] lg:block xl:w-[252px] ${posicao}`}
+                    style={
+                      {
+                        '--rot': indice % 2 === 0 ? '-2.5deg' : '2.5deg',
+                        '--bob-dur': `${6 + indice * 0.4}s`,
+                        '--bob-delay': `${-1.2 * indice}s`,
+                      } as CSSProperties
+                    }
+                  >
+                    <div className="flex items-baseline justify-between">
+                      <span className="land-display text-[1.35rem] leading-none text-[#143049]">
+                        {passo.hora}
+                      </span>
+                      <span className="h-2 w-2 rounded-full bg-[#3c82f0]" aria-hidden />
+                    </div>
+                    <p className="land-display mt-2 text-[14px] leading-[1.05] text-[#143049]">
+                      {passo.titulo}
+                    </p>
+                    <p className="mt-1 text-[11.5px] leading-snug text-[#143049]/65">{passo.texto}</p>
+                  </article>
+                );
+              })}
+            </div>
+
+            <ol className="mt-4 grid gap-3 sm:grid-cols-2 lg:hidden">
+              {diaTipicoCopy.passos.map((passo) => (
+                <li
+                  key={passo.hora}
+                  className="flex gap-3 rounded-2xl border border-[rgba(20,48,73,0.12)] bg-[#f7f3ec] p-4"
+                >
+                  <span className="land-display shrink-0 text-[1.15rem] leading-none text-[#1b4f86]">
+                    {passo.hora}
+                  </span>
+                  <div>
+                    <p className="land-display text-[13px] leading-[1.05] text-[#143049]">
+                      {passo.titulo}
+                    </p>
+                    <p className="mt-1 text-[12.5px] leading-snug text-[#143049]/65">{passo.texto}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      {/* planos */}
+      <section id="planos" className="bg-[#f7f3ec] px-5 py-20 md:px-8 md:py-28">
+        <div className="mx-auto max-w-[1200px]">
+          <CabecalhoSecao selo={planosCopy.selo} titulo={planosCopy.titulo} texto={planosCopy.texto} />
+          <div className="mt-10 grid gap-4 md:mt-14 lg:grid-cols-3 lg:gap-5">
+            {planos.map((plano) => (
+              <CardPlano
+                key={plano.codigo}
+                plano={plano}
+                disponivel={disponivel}
+                whatsappHref={whatsappHref}
+                temWhatsapp={Boolean(contato)}
+              />
+            ))}
+          </div>
+          <p className="land-reveal mt-6 text-center text-[12.5px] text-[#143049]/55">
+            {planosCopy.rodape}
+          </p>
+        </div>
+      </section>
+
+      {/* dúvidas */}
+      <section id="duvidas" className="px-5 py-20 md:px-8 md:py-28">
+        <div className="mx-auto max-w-[1000px]">
+          <CabecalhoSecao selo={faqCopy.selo} titulo={faqCopy.titulo} texto={faqCopy.texto} />
+          <div className="mt-10 space-y-2.5 md:mt-14">
+            {faqCopy.itens.map((item, indice) => {
+              const aberto = faqAberto === indice;
+              return (
+                <div
+                  key={item.pergunta}
+                  className={`land-reveal overflow-hidden rounded-[1.2rem] border transition-colors ${
+                    aberto
+                      ? 'border-[#143049]/35 bg-[#f7f3ec]'
+                      : 'border-[rgba(20,48,73,0.14)] bg-[#f7f3ec]/50'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    aria-expanded={aberto}
+                    aria-controls={`faq-${indice}`}
+                    onClick={() => setFaqAberto(aberto ? null : indice)}
+                    className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left md:px-6 md:py-5"
+                  >
+                    <span className="land-display text-[15px] leading-[1.1] text-[#143049] md:text-[19px]">
+                      {item.pergunta}
+                    </span>
+                    <span
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                        aberto
+                          ? 'border-[#143049] bg-[#143049] text-[#efe6d6]'
+                          : 'border-[rgba(20,48,73,0.22)] text-[#143049]'
+                      }`}
+                    >
+                      {aberto ? (
+                        <Minus className="h-4 w-4" strokeWidth={2.4} aria-hidden />
+                      ) : (
+                        <Plus className="h-4 w-4" strokeWidth={2.4} aria-hidden />
+                      )}
+                    </span>
+                  </button>
+                  {aberto ? (
+                    <p
+                      id={`faq-${indice}`}
+                      className="px-5 pb-5 text-[14px] leading-relaxed text-[#143049]/70 md:px-6 md:pb-6 md:text-[15.5px]"
+                    >
+                      {item.resposta}
+                    </p>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* chamada final + rodapé */}
+      <div className="bg-[#143049] px-5 pt-20 text-[#efe6d6] md:px-8 md:pt-28">
+        <section id="contato" className="land-reveal relative mx-auto max-w-[1000px] text-center">
+          <Estrela className="absolute -left-2 top-0 hidden h-8 w-8 text-[#7fb0ff]/50 md:block" />
+          <span className="land-chip border-[#efe6d6]/45 text-[#efe6d6]/85">{ctaFinalCopy.selo}</span>
+          <h2 className="land-display mt-5 text-[clamp(2.3rem,6.4vw,5.6rem)] leading-[0.86] text-balance">
+            {ctaFinalCopy.titulo}
+          </h2>
+          <p className="mx-auto mt-5 max-w-[560px] text-[15px] leading-relaxed text-[#efe6d6]/75 md:text-[17px]">
+            {ctaFinalCopy.texto}
+          </p>
+          <div className="mt-8 flex flex-col items-center justify-center gap-2.5 sm:flex-row">
+            <Link href={ctaFinalCopy.primario.href} className="land-btn land-btn--cream w-full sm:w-auto">
+              {ctaFinalCopy.primario.rotulo}
+              <ArrowRight className="h-4 w-4" strokeWidth={2.4} aria-hidden />
+            </Link>
+            <a
+              href={whatsappHref}
+              target={contato ? '_blank' : undefined}
+              rel={contato ? 'noopener noreferrer' : undefined}
+              className="land-btn land-btn--ghost-cream w-full sm:w-auto"
+            >
+              {ctaFinalCopy.secundario.rotulo}
             </a>
           </div>
-        </div>
-      </footer>
+        </section>
 
-      <LandingNav />
+        <footer className="mx-auto mt-20 max-w-[1240px] md:mt-28">
+          <div className="grid gap-8 border-t border-[#efe6d6]/15 pt-10 md:grid-cols-[1.4fr_repeat(4,minmax(0,1fr))] md:gap-6">
+            <div>
+              <span className="land-logo land-logo--header text-[#efe6d6]" />
+              <p className="mt-4 max-w-[300px] text-[13.5px] leading-relaxed text-[#efe6d6]/60">
+                {footerCopy.texto}
+              </p>
+            </div>
+            {footerCopy.colunas.map((coluna) => (
+              <div key={coluna.titulo}>
+                <p className="land-display text-[11px] tracking-[0.16em] text-[#efe6d6]/45">
+                  {coluna.titulo}
+                </p>
+                <ul className="mt-3 space-y-2">
+                  {coluna.itens.map((item) => (
+                    <li key={item.rotulo}>
+                      <ItemRodape href={item.href}>{item.rotulo}</ItemRodape>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+
+          <div className="mt-12 text-[#efe6d6]/90 md:mt-16" aria-hidden>
+            <span className="land-wordmark-gigante" />
+          </div>
+
+          <div className="mt-4 flex flex-col gap-2 border-t border-[#efe6d6]/15 py-6 text-[12.5px] text-[#efe6d6]/55 sm:flex-row sm:items-center sm:justify-between">
+            <p>{footerCopy.copia}</p>
+            <p>{footerCopy.assinatura}</p>
+          </div>
+        </footer>
+      </div>
     </div>
   );
 }

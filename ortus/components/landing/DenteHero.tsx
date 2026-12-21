@@ -30,7 +30,7 @@ export default function DenteHero() {
   return (
     <figure
       aria-label="Molar 3D com esmalte branco e raízes bem definidas"
-      className="relative mx-auto h-[clamp(190px,29dvh,260px)] w-full max-w-[25rem] sm:h-[clamp(218px,34dvh,290px)] lg:h-[min(100cqh,calc(100cqw/1.3))] lg:w-[min(100cqw,calc(100cqh*1.3))] lg:max-w-full"
+      className="relative mx-auto h-full w-full"
       data-molar-hero
       data-molar-pronto={pronto}
     >

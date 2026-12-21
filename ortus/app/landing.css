@@ -1,0 +1,484 @@
+/* ------------------------------------------------------------------ *
+ *  Site institucional do Ortus — estilo editorial inspirado no site
+ *  da Carnilove (creme + azul-marinho + tipografia condensada).
+ * ------------------------------------------------------------------ */
+
+@font-face {
+  font-family: 'Bluescreens';
+  src: url('/landing/fonts/TTBluescreens-ExtraBold.woff2') format('woff2'),
+    url('/landing/fonts/TTBluescreens-ExtraBold.woff') format('woff');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Matter';
+  src: url('/landing/fonts/Matter-Regular.woff2') format('woff2'),
+    url('/landing/fonts/Matter-Regular.woff') format('woff');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+.land {
+  --land-cream: #efe6d6;
+  --land-cream-light: #f7f3ec;
+  --land-cream-deep: #e4d8c1;
+  --land-navy: #143049;
+  --land-blue: #1b4f86;
+  --land-accent: #3c82f0;
+  --land-line: rgba(20, 48, 73, 0.16);
+  --land-muted: rgba(20, 48, 73, 0.68);
+  background-color: var(--land-cream);
+  color: var(--land-navy);
+  font-family: 'Matter', 'Inter', ui-sans-serif, system-ui, sans-serif;
+  overflow-x: clip;
+}
+
+.land ::selection {
+  background: var(--land-accent);
+  color: #fff;
+}
+
+.land [id] {
+  scroll-margin-top: 88px;
+}
+
+.land a:focus-visible,
+.land button:focus-visible {
+  outline: 2px solid var(--land-accent);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+.land-display {
+  font-family: 'Bluescreens', 'Arial Narrow', Impact, sans-serif;
+  font-weight: 400;
+  text-transform: uppercase;
+  line-height: 0.85;
+  letter-spacing: -0.008em;
+}
+
+.land-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  padding: 0.42rem 0.72rem 0.32rem;
+  font-family: 'Bluescreens', 'Arial Narrow', sans-serif;
+  font-size: 0.7rem;
+  line-height: 1;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  opacity: 0.86;
+}
+
+/* ------------------------------ botões ------------------------------ */
+
+.land-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  height: 3.25rem;
+  padding: 0 1.5rem;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-family: 'Bluescreens', 'Arial Narrow', sans-serif;
+  font-size: 0.98rem;
+  line-height: 1;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  transition: transform 0.18s ease, background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+
+.land-btn:hover {
+  transform: translateY(-1px);
+}
+
+.land-btn:active {
+  transform: translateY(0);
+}
+
+.land-btn--sm {
+  height: 2.6rem;
+  padding: 0 1.05rem;
+  font-size: 0.8rem;
+}
+
+.land-btn--navy {
+  background: var(--land-navy);
+  color: var(--land-cream);
+}
+
+.land-btn--navy:hover {
+  background: var(--land-blue);
+}
+
+.land-btn--outline {
+  border-color: rgba(20, 48, 73, 0.32);
+  color: var(--land-navy);
+}
+
+.land-btn--outline:hover {
+  background: rgba(20, 48, 73, 0.07);
+}
+
+.land-btn--cream {
+  background: var(--land-cream);
+  color: var(--land-navy);
+}
+
+.land-btn--cream:hover {
+  background: #fff;
+}
+
+.land-btn--ghost-cream {
+  border-color: rgba(239, 230, 214, 0.42);
+  color: var(--land-cream);
+}
+
+.land-btn--ghost-cream:hover {
+  background: rgba(239, 230, 214, 0.12);
+}
+
+/* ------------------------------ marca ------------------------------- */
+
+.land-logo {
+  display: inline-block;
+  background-color: currentColor;
+  -webkit-mask: url('/landing/ortus-wordmark.svg') center / contain no-repeat;
+  mask: url('/landing/ortus-wordmark.svg') center / contain no-repeat;
+}
+
+.land-logo--header {
+  height: 30px;
+  width: 81px;
+}
+
+.land-wordmark-gigante {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1400 / 520;
+  background-color: currentColor;
+  -webkit-mask: url('/landing/ortus-wordmark.svg') center / contain no-repeat;
+  mask: url('/landing/ortus-wordmark.svg') center / contain no-repeat;
+}
+
+/* --------------------------- letreiro correndo --------------------- */
+
+.land-marquee {
+  overflow: hidden;
+}
+
+.land-marquee__track {
+  display: flex;
+  width: max-content;
+  animation: land-marquee 46s linear infinite;
+}
+
+.land-marquee:hover .land-marquee__track {
+  animation-play-state: paused;
+}
+
+.land-marquee__grupo {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2.2rem;
+  padding-right: 2.2rem;
+}
+
+@keyframes land-marquee {
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+/* ------------------------ cartões que flutuam ---------------------- */
+
+.land-bob {
+  animation: land-bob var(--bob-dur, 6s) ease-in-out infinite alternate;
+  animation-delay: var(--bob-delay, 0s);
+}
+
+@keyframes land-bob {
+  from {
+    transform: translate3d(0, -5px, 0) rotate(var(--rot, 0deg));
+  }
+  to {
+    transform: translate3d(0, 6px, 0) rotate(var(--rot, 0deg));
+  }
+}
+
+/* ---------------------- instrumentos (a "grama") -------------------- */
+
+.land-instrumentos {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.land-inst-lado {
+  position: absolute;
+  bottom: -5%;
+  width: 26%;
+  height: 68%;
+}
+
+.land-inst-esq {
+  left: 0;
+}
+
+.land-inst-dir {
+  right: 0;
+}
+
+.land-inst {
+  position: absolute;
+  bottom: 0;
+  width: 72px;
+  transform-origin: 50% 100%;
+  animation: land-sway 5.6s ease-in-out infinite alternate;
+}
+
+.land-inst .cabo {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 9px;
+  border-radius: 6px;
+  background: var(--land-navy);
+  transform: translateX(-50%);
+}
+
+.land-inst .ponta {
+  position: absolute;
+  left: 50%;
+  width: 8px;
+  border-radius: 6px;
+  background: #c5ced6;
+  transform: translateX(-50%);
+}
+
+.land-inst--espelho .cabeca {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 62px;
+  height: 62px;
+  margin-left: -31px;
+  border: 7px solid var(--land-navy);
+  border-radius: 50%;
+  background: #e7eef4;
+  box-shadow: inset 10px 8px 0 rgba(255, 255, 255, 0.7);
+}
+
+.land-inst--espelho .cabo {
+  height: 68%;
+}
+
+.land-inst--sonda .cabo {
+  height: 78%;
+}
+
+.land-inst--sonda .ponta {
+  top: 0;
+  height: 28%;
+  width: 7px;
+  border-radius: 8px 8px 2px 2px;
+  transform: translateX(-50%) rotate(28deg);
+  transform-origin: bottom center;
+}
+
+.land-inst--explorador .cabo {
+  height: 70%;
+  background: #1b4f86;
+}
+
+.land-inst--explorador .ponta {
+  top: 2%;
+  height: 26%;
+  width: 6px;
+  transform: translateX(-40%) rotate(-32deg);
+  transform-origin: bottom center;
+}
+
+.land-inst--cureta .cabo {
+  height: 62%;
+}
+
+.land-inst--cureta .ponta {
+  top: 4%;
+  width: 22px;
+  height: 22px;
+  border: 5px solid #c5ced6;
+  border-left-color: transparent;
+  border-bottom-color: transparent;
+  border-radius: 50%;
+  background: transparent;
+  transform: translateX(-20%) rotate(20deg);
+}
+
+.land-inst--pinca .cabo,
+.land-inst--pinca .cabo-b {
+  position: absolute;
+  bottom: 0;
+  width: 8px;
+  height: 74%;
+  border-radius: 6px;
+  background: var(--land-navy);
+}
+
+.land-inst--pinca .cabo {
+  left: 22px;
+  transform: rotate(-4deg);
+  transform-origin: bottom center;
+}
+
+.land-inst--pinca .cabo-b {
+  left: 40px;
+  transform: rotate(4deg);
+  transform-origin: bottom center;
+}
+
+.land-inst--pinca .ponta,
+.land-inst--pinca .ponta-b {
+  position: absolute;
+  top: 8%;
+  width: 7px;
+  height: 22%;
+  border-radius: 6px;
+  background: #c5ced6;
+}
+
+.land-inst--pinca .ponta {
+  left: 18px;
+  transform: rotate(-16deg);
+}
+
+.land-inst--pinca .ponta-b {
+  left: 44px;
+  transform: rotate(16deg);
+}
+
+.land-inst-esq .i1 { left: 4%; height: 72%; animation-duration: 5.2s; }
+.land-inst-esq .i2 { left: 22%; height: 92%; animation-duration: 6.4s; animation-delay: -1.4s; }
+.land-inst-esq .i3 { left: 42%; height: 80%; animation-duration: 4.8s; animation-delay: -2.2s; }
+.land-inst-esq .i4 { left: 60%; height: 68%; animation-duration: 7s; animation-delay: -0.8s; }
+.land-inst-esq .i5 { left: 76%; height: 86%; animation-duration: 5.8s; animation-delay: -3s; }
+
+.land-inst-dir .i1 { right: 4%; height: 74%; animation-duration: 5.4s; }
+.land-inst-dir .i2 { right: 22%; height: 90%; animation-duration: 6.6s; animation-delay: -1.1s; }
+.land-inst-dir .i3 { right: 42%; height: 78%; animation-duration: 5s; animation-delay: -2.6s; }
+.land-inst-dir .i4 { right: 60%; height: 70%; animation-duration: 6.8s; animation-delay: -0.4s; }
+.land-inst-dir .i5 { right: 76%; height: 84%; animation-duration: 5.6s; animation-delay: -2s; }
+
+.land-inst-dir .land-inst {
+  animation-direction: alternate-reverse;
+}
+
+@keyframes land-sway {
+  from {
+    transform: rotate(-2.6deg);
+  }
+  to {
+    transform: rotate(2.8deg);
+  }
+}
+
+/* ------------------------- aparecer ao rolar ----------------------- */
+
+.land-reveal {
+  opacity: 0;
+  /* `translate` (e não `transform`) para não apagar rotações do Tailwind. */
+  translate: 0 22px;
+  transition:
+    opacity 0.7s cubic-bezier(0.22, 0.8, 0.3, 1),
+    translate 0.7s cubic-bezier(0.22, 0.8, 0.3, 1);
+}
+
+.land-reveal.is-in {
+  opacity: 1;
+  translate: none;
+}
+
+/* ------------------------------- cena ------------------------------ */
+
+.land-cena {
+  background:
+    radial-gradient(ellipse 80% 60% at 50% 0%, #fdf8ee 0%, rgba(253, 248, 238, 0) 70%),
+    linear-gradient(180deg, #efe6d6 0%, #efe6d6 100%);
+}
+
+/* --------------------------- acessibilidade ------------------------ */
+
+@media (max-width: 64.49rem) {
+  .land-inst-lado {
+    width: 22%;
+    height: 54%;
+  }
+  .land-inst-esq {
+    left: 18%;
+  }
+  .land-inst-dir {
+    right: 18%;
+  }
+  .land-inst--espelho .cabeca {
+    width: 46px;
+    height: 46px;
+    margin-left: -23px;
+    border-width: 5px;
+  }
+}
+
+@media (max-width: 47.99rem) {
+  .land-inst-lado {
+    height: 44%;
+    width: 30%;
+  }
+  .land-inst-esq {
+    left: 0;
+  }
+  .land-inst-dir {
+    right: 0;
+  }
+  .land-inst {
+    width: 48px;
+  }
+  .land-inst--pinca .cabo {
+    left: 12px;
+  }
+  .land-inst--pinca .cabo-b {
+    left: 24px;
+  }
+  .land-inst--pinca .ponta {
+    left: 9px;
+  }
+  .land-inst--pinca .ponta-b {
+    left: 28px;
+  }
+  .land-inst--espelho .cabeca {
+    width: 34px;
+    height: 34px;
+    margin-left: -17px;
+    border-width: 4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .land-marquee__track,
+  .land-bob,
+  .land-inst {
+    animation: none;
+  }
+  .land-reveal {
+    opacity: 1;
+    translate: none;
+    transition: none;
+  }
+}
