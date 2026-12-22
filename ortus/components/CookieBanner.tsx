@@ -1,6 +1,5 @@
 'use client';
 import { useState, useEffect } from 'react';
-import { usePathname } from 'next/navigation';
 import { Shield, X } from 'lucide-react';
 
 const COOKIE_CONSENT_KEY = 'ortus_cookie_consent';
@@ -18,7 +17,6 @@ interface ConsentState {
  * Caixas NÃO pré-marcadas (exigência legal).
  */
 export default function CookieBanner() {
-    const pathname = usePathname();
     const [visible, setVisible] = useState(false);
     const [expanded, setExpanded] = useState(false);
     const [analytics, setAnalytics] = useState(false);
@@ -52,37 +50,6 @@ export default function CookieBanner() {
     }
 
     if (!visible) return null;
-
-    // Na landing page o aviso é uma faixa discreta, para não tapar o hero.
-    if (pathname === '/') {
-        return (
-            <div className="fixed inset-x-0 bottom-3 z-[9999] flex justify-center px-3">
-                <div className="flex w-full max-w-2xl flex-col gap-2 rounded-[1.4rem] border border-[#1a2f4a]/15 bg-[#f7f3ec] px-4 py-3 shadow-[0_18px_44px_rgba(26,47,74,0.2)] sm:flex-row sm:items-center sm:gap-4 sm:rounded-full sm:py-2.5 sm:pl-5 sm:pr-2.5">
-                    <p className="flex-1 text-[12px] leading-snug text-[#1a2f4a]/75">
-                        Usamos cookies essenciais para o funcionamento do sistema. Saiba mais na nossa{' '}
-                        <a href="/privacidade" target="_blank" className="underline decoration-[#2563eb] underline-offset-2 hover:text-[#1a2f4a]">
-                            Política de Privacidade
-                        </a>
-                        .
-                    </p>
-                    <div className="flex shrink-0 items-center justify-end gap-1">
-                        <button
-                            onClick={recusarOpcional}
-                            className="h-9 rounded-full px-3 text-[12px] text-[#1a2f4a]/70 transition-colors hover:bg-[#1a2f4a]/5 hover:text-[#1a2f4a]"
-                        >
-                            Apenas essenciais
-                        </button>
-                        <button
-                            onClick={aceitarTodos}
-                            className="h-9 shrink-0 rounded-full bg-[#1a2f4a] px-4 text-[12px] uppercase tracking-[0.04em] text-[#efe6d6] transition-colors hover:bg-[#0d4f9a]"
-                        >
-                            Aceitar todos
-                        </button>
-                    </div>
-                </div>
-            </div>
-        );
-    }
 
     return (
         <div className="fixed bottom-0 inset-x-0 z-[9999] p-4 animate-in slide-in-from-bottom-4 duration-500">

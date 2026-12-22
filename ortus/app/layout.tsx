@@ -20,22 +20,8 @@ const poppins = Poppins({
 });
 
 export const metadata: Metadata = {
-  title: 'ORTUS — Sistema de Gestão Odontológica',
-  description:
-    'Agenda, prontuário, orçamentos, financeiro e WhatsApp para clínicas odontológicas. A clínica inteira num só lugar.',
-  applicationName: 'Ortus',
-  openGraph: {
-    title: 'ORTUS — A clínica inteira num só lugar',
-    description: 'Agenda, prontuário, orçamentos, financeiro e WhatsApp para clínicas odontológicas.',
-    locale: 'pt_BR',
-    type: 'website',
-    siteName: 'Ortus',
-  },
-  twitter: {
-    card: 'summary',
-    title: 'ORTUS — A clínica inteira num só lugar',
-    description: 'Agenda, prontuário, orçamentos, financeiro e WhatsApp para clínicas odontológicas.',
-  },
+  title: 'ORTUS - Sistema de Gestão Odontológica',
+  description: 'Gestão completa para clínicas odontológicas. Agenda, prontuário e financeiro.',
   icons: {
     icon: [
       { url: '/favicon-16.png', type: 'image/png', sizes: '16x16' },
@@ -49,7 +35,7 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   colorScheme: 'only light',
-  themeColor: '#efe6d6',
+  themeColor: '#f3f4f1',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
