@@ -10,6 +10,7 @@
     "lint": "eslint",
     "db:audit": "node scripts/audit-db.mjs",
     "db:migrate": "node scripts/apply-migration.mjs",
+    "db:pendentes": "node scripts/migrations-pendentes.mjs",
     "storage:r2": "node scripts/migrar-r2.mjs",
     "db:types": "node scripts/gen-types.mjs",
     "db:inventory": "node scripts/inventory-db.mjs",

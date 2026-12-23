@@ -73,10 +73,12 @@ npm run build          # build de produção
 npm run start          # servir o build
 npm run lint           # ESLint
 
-npm run db:migrate -- 20261114_seguranca_total.sql   # aplica uma migration
+npm run db:pendentes   # migrations que faltam no banco (com `-- --aplicar`, aplica na ordem)
+npm run db:migrate -- 20261114_seguranca_total.sql   # aplica uma migration avulsa
 npm run db:audit       # inventário de tabelas, policies e buckets
 npm run db:inventory   # inventário detalhado (e-mails mascarados)
 npm test               # suíte de segurança do banco (roda em transação e desfaz tudo)
+npm run test:regras    # regras puras (dinheiro, datas, horário…), sem banco nem servidor
 npm run db:types       # regenera tipos do Supabase (requer CLI)
 npm run db:clean       # limpeza para o lançamento: sem parâmetros só mostra o inventário
 node scripts/limpar-orfaos.mjs    # arquivos órfãos no R2/Storage: sem parâmetros só lista
@@ -114,12 +116,16 @@ docs/                guias e documentação de segurança
 
 ## Banco de dados
 
-As migrations em `supabase/migrations/` são a fonte de verdade. Aplique em
-ordem cronológica:
+As migrations em `supabase/migrations/` são a fonte de verdade. Para ver o que
+falta no banco e aplicar na ordem certa:
 
 ```bash
-node scripts/apply-migration.mjs <arquivo>.sql
+npm run db:pendentes
+npm run db:pendentes -- --aplicar
 ```
+
+Os testes de ponta a ponta e de tela ficam em [`../_ambiente-teste`](../_ambiente-teste/README.md)
+e rodam sozinhos a cada envio ao `main` (`.github/workflows/testes.yml`).
 
 Principais tabelas: `redes` → `clinicas` → `profissionais_clinicas` →
 `profissionais`; dados clínicos em `pacientes`, `agendamentos`,
