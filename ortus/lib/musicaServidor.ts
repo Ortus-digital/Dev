@@ -97,11 +97,6 @@ export function verifierDaPendencia(provedor: ProvedorMusica, estado: string) {
   return pendencias.get(chavePendencia(provedor, estado))?.verifier;
 }
 
-/** Esquece a pendência (o código já foi trocado ou o fluxo terminou). */
-export function esquecerPendencia(provedor: ProvedorMusica, estado: string) {
-  pendencias.delete(chavePendencia(provedor, estado));
-}
-
 export function guardarRefreshPendente(provedor: ProvedorMusica, estado: string, refresh: string) {
   const item = pendencias.get(chavePendencia(provedor, estado));
   if (item) item.refresh = refresh;

@@ -106,8 +106,8 @@ function motivoDe(codigo: string | null) {
   if (codigo === 'spotify') return 'O Spotify ainda não está ligado neste servidor.';
   if (codigo === 'youtube') return 'O YouTube Music ainda não está ligado neste servidor.';
   if (codigo === 'recusado') return 'A conexão foi cancelada.';
-  if (codigo === 'sessao') return 'Abra o painel em 127.0.0.1:3000 e conecte de novo, sem mudar de endereço.';
-  if (codigo === 'troca') return 'A conta autorizou, mas o servidor não conseguiu guardá-la. Conecte de novo em 127.0.0.1:3000.';
+  if (codigo === 'sessao') return 'A conexão demorou ou começou em outra janela. Conecte de novo.';
+  if (codigo === 'troca') return 'A conta autorizou, mas não foi possível guardar a conexão. Conecte de novo.';
   if (codigo === 'sem-refresh') return 'Aceite todas as permissões na próxima conexão.';
   if (codigo === 'token') return 'Não foi possível guardar a conta. Tente de novo.';
   return null;

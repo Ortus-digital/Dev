@@ -1,4 +1,3 @@
-import { appendFile } from 'node:fs/promises';
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import {
@@ -6,7 +5,6 @@ import {
   biscoitosSaida,
   comecarConexao,
   concluirConexao,
-  esquecerPendencia,
   guardarPendencia,
   guardarRefreshPendente,
   lerEstado,
@@ -77,10 +75,8 @@ function cookieDoPedido(req: Request, nome: string) {
   return undefined;
 }
 
-async function anotarFalha(provedor: string, motivo: string, detalhe: string) {
-  const linha = `${new Date().toISOString()} ${provedor} ${motivo} ${detalhe}\n`;
-  console.error('[musica]', linha.trim());
-  await appendFile('/tmp/ortus-musica.log', linha).catch(() => undefined);
+function anotarFalha(provedor: string, motivo: string, detalhe: string) {
+  console.error('[musica]', provedor, motivo, detalhe);
 }
 
 export async function GET(req: Request, ctx: { params: Promise<{ provedor: string; acao: string }> }) {
@@ -89,6 +85,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ provedor: strin
   if (!provedor) return NextResponse.json({ error: 'Não encontrado.' }, { status: 404 });
   const origem = origemDaRequisicao(req);
   const jar = await cookies();
+  // O aplicativo atende uma pessoa só, na própria máquina. É lá que a volta chega sem os
+  // cookies da janela e o servidor precisa lembrar o que começou; o site usa só os cookies.
+  const noAplicativo = process.env.ORTUS_DESKTOP === '1';
 
   if (acao === 'iniciar') {
     const inicio = comecarConexao(provedor, origem);
@@ -97,12 +96,12 @@ export async function GET(req: Request, ctx: { params: Promise<{ provedor: strin
       if (formato === 'json') return NextResponse.json({ erro: 'nao-configurado' }, { status: 400 });
       return painel(origem, `som=erro&motivo=${provedor}`);
     }
-    guardarPendencia(provedor, inicio.estado, inicio.verifier);
+    if (noAplicativo) guardarPendencia(provedor, inicio.estado, inicio.verifier);
     if (formato === 'json') return aplicar(NextResponse.json({ url: inicio.url }), inicio.biscoitos);
     return aplicar(NextResponse.redirect(inicio.url), inicio.biscoitos);
   }
 
-  if (acao === 'recolher') {
+  if (acao === 'recolher' && noAplicativo) {
     const refresh = recolherRefresh(provedor);
     if (!refresh) return NextResponse.json({ ok: false });
     const conectado = {
@@ -121,7 +120,6 @@ export async function GET(req: Request, ctx: { params: Promise<{ provedor: strin
     const erro = url.searchParams.get('error');
     const estado = url.searchParams.get('state') || '';
     const codigo = url.searchParams.get('code') || '';
-    const noAplicativo = process.env.ORTUS_DESKTOP === '1';
     const nome = provedor === 'spotify' ? 'Spotify' : 'YouTube Music';
     if (erro || !codigo) {
       if (noAplicativo) return paginaNoNavegador('Conexão cancelada', 'Feche esta aba e tente de novo na janela do Ortus.');
@@ -141,7 +139,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ provedor: strin
     if (!('biscoitos' in resultado) || !resultado.biscoitos) {
       const motivo = 'motivo' in resultado ? resultado.motivo : 'token';
       const detalhe = 'detalhe' in resultado ? resultado.detalhe : motivo;
-      await anotarFalha(provedor, motivo, detalhe);
+      anotarFalha(provedor, motivo, detalhe);
       if (noAplicativo) return paginaNoNavegador('Não foi possível conectar', 'Feche esta aba e tente de novo na janela do Ortus.');
       return painel(origem, `som=erro&motivo=${motivo}`);
     }
@@ -153,7 +151,6 @@ export async function GET(req: Request, ctx: { params: Promise<{ provedor: strin
         resultado.biscoitos,
       );
     }
-    if (!noAplicativo) esquecerPendencia(provedor, estado);
     return painel(origem, `som=ok&provedor=${provedor}`, resultado.biscoitos);
   }
 
