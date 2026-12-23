@@ -49,7 +49,10 @@ do `node dev.mjs`.
 | `node e2e-musica.mjs` | Música (Spotify/YouTube): rotas protegidas, PKCE/state em cookie httpOnly e volta sem cookie não conclui |
 | `node paginas.mjs` | todas as páginas abrem, para visitante e para quem está logado |
 | `node fumaca.mjs` | fumaça do ambiente com o supabase-js do projeto |
+| `node telas.mjs` | abre um navegador de verdade e faz o que a pessoa faz: ficha com internet lenta, busca, acesso por módulo, dinheiro, celular |
+| `node bateria.mjs` | todas as de ponta a ponta, `paginas.mjs` e `telas.mjs`, uma por vez, com placar no fim |
 | `node build.mjs` | `next build` de produção com variáveis de mentira |
+| `cd ortus && npm run test:regras` | regras puras (dinheiro, datas, horário…), sem banco nem servidor |
 
 **Atenção:** o PGlite atende uma conexão só, dividida entre o app e os testes.
 Uma tela aberta que consulta o banco de tempos em tempos (conversas, suporte,
@@ -57,11 +60,27 @@ TV, contadores do menu) encerra a transação do `npm test` ("ROLLBACK TO
 SAVEPOINT can only be used in transaction blocks"). Antes de rodar a suíte,
 deixe o navegador fora do app, por exemplo em http://127.0.0.1:54321/_teste/emails.
 
+## Testar o que vai ao ar
+
+`dev.mjs` compila página por página. Para testar o build de produção contra
+estes serviços falsos:
+
+```bash
+node producao.mjs build
+node producao.mjs start      # http://localhost:3000
+```
+
+É assim que a conferência automática do GitHub roda
+(`.github/workflows/testes.yml`): tipos, lint, regras, banco, aplicativo e telas
+a cada envio ao `main`. Os testes de tela usam o Chrome ou o Edge do
+computador; se ele estiver em outro lugar, informe em `NAVEGADOR`.
+
 ## Controles de teste
 
 - `http://127.0.0.1:54321/_teste/emails`: e-mails enviados (DELETE limpa).
 - `POST /_teste/sql`: SQL direto no banco (usado pelos testes, por `q.mjs` e por `psql.mjs`).
 - `/_teste/resend-falha?ligar=1`: a Resend falsa passa a falhar.
+- `/_teste/atraso?ms=1500`: internet lenta, toda leitura e gravação de dados espera esse tempo (`ms=0` desliga).
 - `/google/_teste/estado` (`DELETE` limpa contas, tokens e eventos), `/google/_teste/falha?ligar=1` e `POST /google/_teste/externo`: o Google falso.
 
 No Google falso, só Client ID que começa com `teste-` funciona; o seed já liga a

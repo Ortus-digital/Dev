@@ -1,0 +1,116 @@
+name: Testes
+
+# Confere todo envio ao main e todo pull request. Nada aqui fala com serviço de
+# verdade: o banco, o login, o e-mail, o pagamento e o Google são os falsos de
+# _ambiente-teste, e não há segredo nenhum neste arquivo.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testes-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+
+jobs:
+  codigo:
+    name: Tipos, lint e regras
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ortus
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: ortus/package-lock.json
+      - run: npm ci --ignore-scripts
+      - name: Tipos
+        run: ./node_modules/.bin/tsc --noEmit --pretty false
+      - name: Lint (erro reprova, aviso não)
+        run: ./node_modules/.bin/eslint . --quiet
+      - name: Regras de negócio
+        run: npm run test:regras
+
+  banco:
+    name: Permissões e regras do banco
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            ortus/package-lock.json
+            _ambiente-teste/package-lock.json
+      - run: npm --prefix ortus ci --ignore-scripts
+      - run: npm --prefix _ambiente-teste ci
+      - name: Banco do zero com todas as migrations
+        run: bash _ambiente-teste/reiniciar.sh
+      - name: Suítes do banco
+        working-directory: ortus
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+        run: npm test
+
+  aplicativo:
+    name: Aplicativo de Windows (sincronização)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ortus
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: ortus/package-lock.json
+      - run: npm ci --ignore-scripts
+      # O módulo nativo do SQLite é o único que precisa do passo de instalação.
+      - run: npm rebuild better-sqlite3
+      - run: npm run desktop:teste
+
+  telas:
+    name: Build, rotas e telas
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            ortus/package-lock.json
+            _ambiente-teste/package-lock.json
+      - run: npm --prefix ortus ci --ignore-scripts
+      - run: npm --prefix _ambiente-teste ci
+      - name: Serviços falsos
+        run: bash _ambiente-teste/reiniciar.sh
+      - name: Build de produção
+        run: node _ambiente-teste/producao.mjs build
+      - name: App no ar
+        run: |
+          (node _ambiente-teste/producao.mjs start 3000 > app.log 2>&1 &)
+          for i in $(seq 1 60); do curl -fsS -o /dev/null http://localhost:3000/login && exit 0; sleep 1; done
+          tail -40 app.log; exit 1
+      - name: Ponta a ponta e telas
+        working-directory: _ambiente-teste
+        run: node bateria.mjs
+      - name: Registro do app, se algo falhou
+        if: failure()
+        run: tail -80 app.log

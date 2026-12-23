@@ -55,3 +55,6 @@ next-env.d.ts
 /build/chromium/
 /services/whatsapp/node_modules/
 .next/standalone/
+
+# rascunho da ferramenta de linha de comando do Supabase
+/supabase/.temp/
