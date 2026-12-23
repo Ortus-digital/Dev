@@ -535,6 +535,11 @@ async function utilitarios(req, res, url, corpo) {
     return json(res, 200, { ok: true });
   }
   if (caminho === '/requisicoes') return json(res, 200, estado.requisicoes.slice(-200));
+  // Imita internet lenta: toda leitura e gravação de dados espera `ms` (0 desliga).
+  if (caminho === '/atraso') {
+    estado.atrasoMs = Math.max(0, Math.min(15000, Number(url.searchParams.get('ms')) || 0));
+    return json(res, 200, { atraso: estado.atrasoMs });
+  }
   return json(res, 404, { erro: 'utilitário desconhecido' });
 }
 
@@ -644,6 +649,7 @@ const servidor = http.createServer(async (req, res) => {
       const dados = corpo.length ? JSON.parse(corpo.toString('utf8')) : null;
       estado.requisicoes.push(`${payload.role} ${req.method} ${url.pathname}${url.search}`.slice(0, 300));
       if (estado.requisicoes.length > 1000) estado.requisicoes.splice(0, estado.requisicoes.length - 1000);
+      if (estado.atrasoMs) await new Promise((seguir) => setTimeout(seguir, estado.atrasoMs));
       const r = await rest.tratar({
         metodo: req.method,
         caminho: url.pathname.replace(/^\/rest\/v1/, ''),
