@@ -1,6 +1,7 @@
 /**
  * Impressão ORTUS — preview dedicado (não imprime a tela do app), layout Bento A4.
  */
+import type { CabecalhoDaClinica } from '@/lib/cabecalhoClinica';
 
 export type PrintMetaItem = { label: string; value: string };
 export type PrintKpiVariant = 'entrada' | 'saida' | 'saldo' | 'andamento' | 'neutral' | 'info' | 'resultado';
@@ -73,6 +74,8 @@ export const PRINT_STYLES = `
   }
   .ortus-brand { flex: 1; min-width: 0; }
   .ortus-brand-logo { height: 22px; width: auto; display: block; margin-bottom: 10px; }
+  .ortus-clinic-logo { max-height: 56px; max-width: 220px; width: auto; height: auto; display: block; margin-bottom: 10px; }
+  [hidden] { display: none !important; }
   .ortus-brand-kicker {
     font-size: 9px; font-weight: 600; letter-spacing: 0.14em;
     text-transform: uppercase; color: #a3a3a3; margin-bottom: 6px;
@@ -82,6 +85,9 @@ export const PRINT_STYLES = `
     letter-spacing: -0.03em; line-height: 1.25;
   }
   .ortus-brand-sub { margin: 6px 0 0; font-size: 11px; color: #737373; font-weight: 400; }
+  .ortus-brand-line { margin: 2px 0 0; font-size: 10px; color: #525252; }
+  .ortus-cancelado { border: 1px solid #b91c1c; color: #b91c1c; border-radius: 10px; padding: 8px 12px; margin-bottom: 16px; font-size: 11px; font-weight: 600; }
+  .ortus-riscado { text-decoration: line-through; color: #737373; }
 
   .ortus-meta-box {
     text-align: right; font-size: 10px; color: #737373; line-height: 1.65; flex-shrink: 0;
@@ -272,8 +278,18 @@ export const PRINT_STYLES = `
 export type BuildPrintDocumentOptions = {
   title: string;
   documentTitle?: string;
+  /** Nome, linhas, logo e rodapé da clínica, como vêm de `montarCabecalho`. O rodapé dela vem antes do `footerNote`. */
+  cabecalho?: CabecalhoDaClinica;
   clinicName?: string;
   clinicSubtitle?: string;
+  /** Linhas abaixo do nome: CNPJ, telefone, endereço (lib/cabecalhoClinica). */
+  clinicLines?: string[];
+  /** Logo no lugar da marca do Ortus (já vem em `cabecalho`). Se ela não carregar, sai a marca. */
+  clinicLogo?: string | null;
+  /** Quando o documento foi emitido. Sem isto vale agora; a segunda via traz a data da primeira. */
+  emitidoEm?: Date;
+  /** Tarja no alto, para documento ou registro cancelado. */
+  tarja?: string;
   subtitle?: string;
   period?: string;
   accentColor?: string;
@@ -293,11 +309,41 @@ function kpiVariantClass(v?: PrintKpiVariant): string {
   return v;
 }
 
+/** Quanto a impressão espera a logo da clínica, contado da abertura da janela. Passou disso, sai a marca do Ortus. */
+const ESPERA_DA_LOGO_MS = 2000;
+
+/**
+ * Roda dentro da janela de impressão. A logo é buscada por fora da página: imagem ainda carregando no documento faz o
+ * navegador segurar o `print()` até ela responder, e com a internet ruim o papel não sairia.
+ */
+const SCRIPT_DA_LOGO = `<script>(function () {
+  var logo = document.getElementById('logo-da-clinica');
+  var marca = document.getElementById('marca-ortus');
+  var prazo = Date.now() + ${ESPERA_DA_LOGO_MS};
+  function escolher() { var tem = logo.naturalWidth > 0; logo.hidden = !tem; marca.hidden = tem; }
+  var chegada = fetch(logo.getAttribute('data-src')).then(function (r) {
+    if (!r.ok) throw new Error('sem logo');
+    return r.blob();
+  }).then(function (arquivo) {
+    return new Promise(function (ok, falhou) { logo.onload = ok; logo.onerror = falhou; logo.src = URL.createObjectURL(arquivo); });
+  }).then(escolher, escolher);
+  setTimeout(escolher, ${ESPERA_DA_LOGO_MS});
+  window.addEventListener('beforeprint', escolher);
+  window.ortusImprimir = function () {
+    var limite = new Promise(function (ok) { setTimeout(ok, Math.max(0, prazo - Date.now())); });
+    Promise.race([chegada, limite]).then(function () { window.print(); });
+  };
+})();</script>`;
+
 export function buildPrintDocument(opts: BuildPrintDocumentOptions): string {
   const accent = opts.accentColor || '#171717';
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const logoUrl = origin ? `${origin}/landing/ortus-wordmark.svg` : '';
-  const now = new Date();
+  const clinica = opts.clinicName || opts.cabecalho?.nome || 'Clínica';
+  const linhasDaClinica = opts.clinicLines ?? opts.cabecalho?.linhas ?? [];
+  const logoDaClinica = opts.clinicLogo ?? opts.cabecalho?.logo ?? null;
+  const imprimir = logoDaClinica ? 'ortusImprimir()' : 'window.print()';
+  const now = opts.emitidoEm && !Number.isNaN(opts.emitidoEm.getTime()) ? opts.emitidoEm : new Date();
   const emitted = `${now.toLocaleDateString('pt-BR')} · ${now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
   const kicker = opts.brandKicker || 'Documento · Sistema ORTUS';
 
@@ -328,18 +374,22 @@ export function buildPrintDocument(opts: BuildPrintDocumentOptions): string {
         </div>
         <div class="ortus-print-actions">
           <button type="button" class="ortus-print-btn-ghost" onclick="window.close()">Fechar</button>
-          <button type="button" class="ortus-print-btn" onclick="window.print()">Imprimir / Salvar PDF</button>
+          <button type="button" class="ortus-print-btn" onclick="${imprimir}">Imprimir / Salvar PDF</button>
         </div>
       </div>`
       : '';
 
   const autoPrintScript = opts.autoPrint
-    ? `<script>window.onload=function(){setTimeout(function(){window.print();},400);};</script>`
+    ? `<script>window.onload=function(){setTimeout(function(){${imprimir};},400);};</script>`
     : '';
 
-  const logoBlock = logoUrl
-    ? `<img class="ortus-brand-logo" src="${escapePrintHtml(logoUrl)}" alt="ORTUS" />`
-    : `<div class="ortus-brand-kicker">ORTUS</div>`;
+  const escondida = logoDaClinica ? ' id="marca-ortus" hidden' : '';
+  const marca = logoUrl
+    ? `<img class="ortus-brand-logo"${escondida} src="${escapePrintHtml(logoUrl)}" alt="ORTUS" />`
+    : `<div class="ortus-brand-kicker"${escondida}>ORTUS</div>`;
+  const logoBlock = logoDaClinica
+    ? `<img class="ortus-clinic-logo" id="logo-da-clinica" hidden data-src="${escapePrintHtml(logoDaClinica.startsWith('/') ? origin + logoDaClinica : logoDaClinica)}" alt="${escapePrintHtml(clinica)}" />${marca}`
+    : marca;
 
   return `<!DOCTYPE html>
 <html lang="pt-BR">
@@ -357,12 +407,13 @@ export function buildPrintDocument(opts: BuildPrintDocumentOptions): string {
         <div class="ortus-brand">
           ${logoBlock}
           <div class="ortus-brand-kicker">${escapePrintHtml(kicker)}</div>
-          <h1>${escapePrintHtml(opts.clinicName || 'Clínica')}</h1>
+          <h1>${escapePrintHtml(clinica)}</h1>
           ${
             opts.clinicSubtitle
               ? `<p class="ortus-brand-sub">${escapePrintHtml(opts.clinicSubtitle)}</p>`
-              : '<p class="ortus-brand-sub">Emitido pelo Sistema ORTUS</p>'
+              : linhasDaClinica.length ? '' : '<p class="ortus-brand-sub">Emitido pelo Sistema ORTUS</p>'
           }
+          ${linhasDaClinica.map((l) => `<p class="ortus-brand-line">${escapePrintHtml(l)}</p>`).join('')}
         </div>
         <div class="ortus-meta-box">
           <div><strong>Emissão</strong><br/>${emitted}</div>
@@ -376,29 +427,44 @@ export function buildPrintDocument(opts: BuildPrintDocumentOptions): string {
         <span class="ortus-doc-accent">Confidencial · uso clínico</span>
       </div>
 
+      ${opts.tarja ? `<div class="ortus-cancelado">${escapePrintHtml(opts.tarja)}</div>` : ''}
       ${metaHtml}
       ${kpiHtml}
       ${opts.bodyHtml}
 
       <div class="ortus-footer">
         ${escapePrintHtml(
-          opts.footerNote ||
+          [opts.cabecalho?.rodape, opts.footerNote].filter(Boolean).join(' · ') ||
             'Documento gerado eletronicamente pelo Sistema ORTUS. Válido sem assinatura quando emitido pelo profissional responsável.',
         )}
       </div>
     </div>
   </div>
+  ${logoDaClinica ? SCRIPT_DA_LOGO : ''}
   ${autoPrintScript}
 </body>
 </html>`;
 }
 
-export function openPrintDocument(html: string, features = 'width=960,height=820'): Window | null {
+/**
+ * Abre a janela no mesmo toque da pessoa. Depois de uma espera (gravar a cópia, por exemplo) o
+ * navegador trata a janela como pop-up e bloqueia. `null` = bloqueada.
+ */
+export function abrirJanelaDeImpressao(features = 'width=960,height=820'): Window | null {
   const w = window.open('', '_blank', features);
-  if (!w) return null;
+  if (w) w.document.body.textContent = 'Preparando o documento…';
+  return w;
+}
+
+export function escreverNaJanela(w: Window, html: string) {
   w.document.open();
   w.document.write(html);
   w.document.close();
+}
+
+export function openPrintDocument(html: string, features?: string): Window | null {
+  const w = abrirJanelaDeImpressao(features);
+  if (w) escreverNaJanela(w, html);
   return w;
 }
 

@@ -10,8 +10,7 @@ Title: Permanent Dentition
 'use client';
 
 import * as THREE from 'three';
-import React, { useCallback, useEffect, useMemo } from 'react';
-import { ThreeEvent } from '@react-three/fiber';
+import React, { useEffect, useMemo } from 'react';
 import { useGLTF } from '@react-three/drei';
 import { GLTF } from 'three-stdlib';
 import { getToothDisplayColor } from '@/lib/odontogram/colors';
@@ -103,14 +102,12 @@ interface ToothMeshProps {
   scale?: number | [number, number, number];
 }
 
+/** Só mostra as marcações, para explicar ao paciente. Marcar é no desenho: girar a arcada nunca muda a ficha. */
 function ToothMesh(props: ToothMeshProps) {
   const { name, geometry, sourceMaterial, position, rotation, scale } = props;
-  const config = getTooth3DConfig(name);
-  const fdi = config?.fdi ?? 0;
-  const interactive = fdi > 0;
+  const fdi = getTooth3DConfig(name)?.fdi ?? 0;
 
   const tooth = useOdontogramStore((state) => (fdi ? state.teeth[fdi] : undefined));
-  const applyTool = useOdontogramStore((state) => state.applyTool);
 
   const meshMaterial = useMemo(
     () => prepareToothMaterial(sourceMaterial),
@@ -123,29 +120,6 @@ function ToothMesh(props: ToothMeshProps) {
     meshMaterial.color.set(displayColor);
   }, [tooth, meshMaterial, originalHex]);
 
-  const handleClick = useCallback(
-    (e: ThreeEvent<MouseEvent>) => {
-      if (!interactive || !fdi) return;
-      e.stopPropagation();
-      applyTool(fdi, null);
-    },
-    [applyTool, fdi, interactive],
-  );
-
-  const handlePointerOver = useCallback(
-    (e: ThreeEvent<PointerEvent>) => {
-      if (!interactive) return;
-      e.stopPropagation();
-      document.body.style.cursor = 'pointer';
-    },
-    [interactive],
-  );
-
-  const handlePointerOut = useCallback(() => {
-    if (!interactive) return;
-    document.body.style.cursor = 'auto';
-  }, [interactive]);
-
   return (
     <mesh
       name={name}
@@ -156,9 +130,6 @@ function ToothMesh(props: ToothMeshProps) {
       scale={scale}
       castShadow={false}
       receiveShadow={false}
-      onClick={handleClick}
-      onPointerOver={handlePointerOver}
-      onPointerOut={handlePointerOut}
     />
   );
 }

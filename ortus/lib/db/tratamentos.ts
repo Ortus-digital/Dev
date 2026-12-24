@@ -1,6 +1,8 @@
 import { dados as tabelas } from '@/lib/local/consulta';
+import { jaEstaAssim, MudouEmOutraTela } from '@/lib/db/cancelamento';
+import { incluir } from '@/lib/db/inclusao';
 import { rowToTratamento, type TratamentoPaciente } from '@/lib/db/types';
-import { atualizar, inserir, listar, modoDados, remover } from '@/lib/local/cliente';
+import { inserir, listar, modoDados, remover } from '@/lib/local/cliente';
 
 export async function listarTratamentos(pacienteId: string): Promise<TratamentoPaciente[]> {
   const modo = await modoDados();
@@ -28,72 +30,59 @@ export async function listarTratamentos(pacienteId: string): Promise<TratamentoP
 export async function criarTratamento(
   pacienteId: string,
   clinicaId: number | string | null | undefined,
-  input: Omit<TratamentoPaciente, 'id' | 'paciente_id' | 'criado_em'>,
+  input: Omit<TratamentoPaciente, 'id' | 'paciente_id' | 'clinica_id' | 'criado_em' | 'orcamento_id'>,
 ): Promise<TratamentoPaciente> {
-  const legacyId = Date.now().toString();
   const payload = {
     paciente_id: pacienteId,
     clinica_id: clinicaId ? Number(clinicaId) : null,
-    legacy_id: legacyId,
     procedimento: input.procedimento,
     dente: input.dente || null,
     valor: input.valor ?? 0,
     status: input.status || 'planejado',
     data: input.data || null,
     observacoes: input.observacoes || null,
+    profissional_id: input.profissional_id ?? null,
   };
 
   const modo = await modoDados();
   if (modo === 'local') {
-    const salvo = await inserir<Record<string, unknown>>('paciente_tratamentos', payload);
+    const salvo = await inserir<Record<string, unknown>>('paciente_tratamentos', { ...payload, legacy_id: Date.now().toString() });
     return rowToTratamento(salvo);
   }
-
-  const { data, error } = await tabelas.from('paciente_tratamentos')
-    .insert(payload)
-    .select('*')
-    .single();
-
-  if (error) throw error;
-  return rowToTratamento(data);
+  return rowToTratamento(await incluir('paciente_tratamentos', payload));
 }
 
+/**
+ * Muda o tratamento. `statusLido` é o status que a pessoa via: se outra pessoa já concluiu ou reabriu,
+ * a gravação não entra por cima (concluir duas vezes lançaria a comissão duas vezes).
+ */
 export async function atualizarTratamento(
   id: string,
-  input: Partial<Omit<TratamentoPaciente, 'id' | 'paciente_id' | 'criado_em'>>,
+  input: Partial<Omit<TratamentoPaciente, 'id' | 'paciente_id' | 'clinica_id' | 'criado_em' | 'orcamento_id'>>,
+  statusLido: string,
 ): Promise<TratamentoPaciente> {
-  const payload: Record<string, unknown> = { updated_at: new Date().toISOString() };
-  if (input.procedimento !== undefined) payload.procedimento = input.procedimento;
-  if (input.dente !== undefined) payload.dente = input.dente;
-  if (input.valor !== undefined) payload.valor = input.valor;
-  if (input.status !== undefined) payload.status = input.status;
-  if (input.data !== undefined) payload.data = input.data;
-  if (input.observacoes !== undefined) payload.observacoes = input.observacoes;
-
-  const modo = await modoDados();
-  if (modo === 'local') {
-    const salvo = await atualizar<Record<string, unknown>>('paciente_tratamentos', id, payload);
-    if (!salvo) throw new Error('Tratamento não encontrado no banco local.');
-    return rowToTratamento(salvo);
+  const mudancas: Record<string, unknown> = {};
+  for (const campo of ['procedimento', 'dente', 'valor', 'status', 'data', 'observacoes', 'profissional_id'] as const) {
+    if (input[campo] !== undefined) mudancas[campo] = input[campo];
   }
-
   const { data, error } = await tabelas.from('paciente_tratamentos')
-    .update(payload)
+    .update(mudancas)
     .eq('id', id)
-    .select('*')
-    .single();
-
+    .eq('status', statusLido)
+    .select('*');
   if (error) throw error;
-  return rowToTratamento(data);
+  const linha = (data as Record<string, unknown>[] | null)?.[0] ?? await jaEstaAssim('paciente_tratamentos', id, mudancas);
+  if (!linha) throw new MudouEmOutraTela('Outra pessoa mudou este tratamento, e a sua mudança não foi salva. Feche, abra de novo e confira.');
+  return rowToTratamento(linha);
 }
 
+/** Exclusão que a regra de acesso barra não dá erro, só não apaga: sem a linha de volta, não excluiu. */
 export async function excluirTratamento(id: string): Promise<void> {
-  const modo = await modoDados();
-  if (modo === 'local') {
+  if ((await modoDados()) === 'local') {
     await remover('paciente_tratamentos', id);
     return;
   }
-
-  const { error } = await tabelas.from('paciente_tratamentos').delete().eq('id', id);
+  const { data, error } = await tabelas.from('paciente_tratamentos').delete().eq('id', id).select('id');
   if (error) throw error;
+  if (!(data as unknown[] | null)?.length) throw new MudouEmOutraTela('Você não pode excluir este tratamento, ou ele já foi excluído por outra pessoa.');
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { ClipboardList, Loader2, CheckCircle, AlertCircle } from 'lucide-react';
 import { respostaInicial, type ModeloAnamnese, type RespostaAnamnese, type RespostaSimNaoTexto } from '@/lib/anamnese';
@@ -41,15 +41,20 @@ export default function AnamnesePublicaPage() {
   const [respostas, setRespostas] = useState<Record<string, RespostaAnamnese>>({});
   const [enviando, setEnviando] = useState(false);
   const [enviado, setEnviado] = useState(false);
+  /** Já foi avisado de que há pergunta sem resposta: o próximo toque envia assim mesmo. */
+  const [avisado, setAvisado] = useState(false);
+  /** Envio que saiu sem a resposta chegar: ele pode ter entrado. */
+  const semResposta = useRef('');
 
   useEffect(() => {
     if (!token) return;
     (async () => {
       setLoading(true);
       try {
-        const res = await fetch(`/api/public/anamnese/${token}`);
-        const body = await res.json();
-        if (!res.ok) throw new Error(body.error || 'Link inválido.');
+        const res = await fetch(`/api/public/anamnese/${token}`).catch(() => null);
+        if (!res) throw new Error('Sem conexão. Confira a internet e abra o link de novo.');
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || !body.modelo) throw new Error(body.error || 'O formulário não abriu. Tente de novo em instantes.');
         setFormData(body);
         const iniciais: Record<string, RespostaAnamnese> = {};
         body.modelo.perguntas.forEach((p: { id: string; tipo: string }) => {
@@ -63,20 +68,43 @@ export default function AnamnesePublicaPage() {
     })();
   }, [token]);
 
+  const respondidas = (formData?.modelo.perguntas || []).filter((p) => {
+    const v = respostas[p.id];
+    if (typeof v === 'string') return v.trim() !== '';
+    if (v && typeof v === 'object') return Boolean((v as RespostaSimNaoTexto).sim_nao);
+    return false;
+  }).length;
+
   async function enviar() {
-    if (!token) return;
+    if (!token || !formData) return;
+    const faltam = formData.modelo.perguntas.length - respondidas;
+    if (respondidas === 0) { setErro('Responda às perguntas antes de enviar.'); return; }
+    if (faltam > 0 && !avisado) {
+      setAvisado(true);
+      setErro(`${faltam === 1 ? 'Falta 1 pergunta' : `Faltam ${faltam} perguntas`} sem resposta. Volte e responda, ou toque em Enviar assim mesmo.`);
+      return;
+    }
+    setErro('');
     setEnviando(true);
     try {
+      const envio = JSON.stringify({ respostas });
       const res = await fetch(`/api/public/anamnese/${token}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ respostas }),
-      });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body.error || 'Erro ao enviar.');
+        body: envio,
+      }).catch(() => null);
+      const body = await res?.json().catch(() => null);
+      if (!res || !body) {
+        semResposta.current = envio;
+        throw new Error('Sem conexão. Suas respostas continuam aqui: confira a internet e toque em Enviar de novo.');
+      }
+      // O envio de antes tinha chegado, só a resposta dele se perdeu.
+      const jaTinhaChegado = body.ja_preenchido && semResposta.current;
+      if (jaTinhaChegado && semResposta.current !== envio) throw new Error('O envio anterior já tinha chegado à clínica. Para mudar uma resposta, fale com ela.');
+      if (!res.ok && !jaTinhaChegado) throw new Error(body.error || 'As respostas não foram enviadas. Tente de novo em instantes.');
       setEnviado(true);
     } catch (e: any) {
-      setErro(e.message || 'Erro ao enviar formulário.');
+      setErro(e.message);
     }
     setEnviando(false);
   }
@@ -121,12 +149,6 @@ export default function AnamnesePublicaPage() {
   if (!formData) return null;
 
   const perguntas = formData.modelo.perguntas;
-  const respondidas = perguntas.filter((p) => {
-    const v = respostas[p.id];
-    if (typeof v === 'string') return v.trim() !== '';
-    if (v && typeof v === 'object') return Boolean((v as RespostaSimNaoTexto).sim_nao);
-    return false;
-  }).length;
 
   return (
     <div className="min-h-screen bg-[#f3f4f1] pb-12 pt-5 font-poppins text-neutral-900 sm:pt-8">
@@ -270,7 +292,7 @@ export default function AnamnesePublicaPage() {
             className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-neutral-900 text-sm font-semibold text-white transition-colors hover:bg-neutral-800 disabled:opacity-50"
           >
             {enviando ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle size={16} />}
-            {enviando ? 'Enviando...' : 'Enviar anamnese'}
+            {enviando ? 'Enviando...' : avisado && respondidas < perguntas.length ? 'Enviar assim mesmo' : 'Enviar anamnese'}
           </button>
           <p className="mt-3 text-center text-[11px] text-neutral-400">
             Link válido até {new Date(formData.expires_at).toLocaleString('pt-BR')}

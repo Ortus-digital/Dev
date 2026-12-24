@@ -2,10 +2,15 @@
 
 import Link from 'next/link';
 import { flushSync } from 'react-dom';
-import { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { ExternalLink, X } from 'lucide-react';
 import Modal from '@/components/ui/Modal';
+import { textoDeAlergia, type AnamneseParaAlerta } from '@/lib/alertasClinicos';
+import { listarAReceber, resumoAReceber } from '@/lib/aReceber';
+import { fraseDeErro } from '@/lib/fraseDeErro';
+import { hojeNoFuso } from '@/lib/fuso';
+import { useModulos } from '@/lib/useModulos';
 
 type PatientSlideOverContextValue = {
   openPatient: (patientId: string | number | null | undefined) => void;
@@ -29,16 +34,17 @@ type PatientData = {
   telefone?: string | null;
   email?: string | null;
   data_nascimento?: string | null;
-  ficha_medica?: any;
+  ficha_medica?: unknown;
+  paciente_anamneses?: AnamneseParaAlerta[] | null;
   clinicas?: { nome?: string | null } | { nome?: string | null }[] | null;
   planos?: { nome?: string | null; tipo?: string | null } | { nome?: string | null; tipo?: string | null }[] | null;
   agendamentos?: Appointment[] | null;
 };
 
 type ProsthesisItem = {
-  id?: string | number;
+  id: string | number;
   tipo_protese?: string | null;
-  etapa?: string | null;
+  coluna_id?: string | number | null;
 };
 
 const PatientSlideOverContext = createContext<PatientSlideOverContextValue | null>(null);
@@ -76,30 +82,33 @@ function idade(nasc?: string | null) {
   return n >= 0 ? n : null;
 }
 
-function alergiasDe(ficha: any) {
-  if (!ficha) return 'Não informado';
-  if (typeof ficha.alergia === 'string' && ficha.alergia.trim()) return ficha.alergia;
-  if (typeof ficha.alergias === 'string' && ficha.alergias.trim()) return ficha.alergias;
-  if (Array.isArray(ficha.alergias) && ficha.alergias.length) return ficha.alergias.join(', ');
-  if (ficha['Alergia Antibiótico']) return 'Alergia a antibiótico';
-  if (ficha['Alergia Anestésico']) return 'Alergia a anestésico';
-  return 'Nenhuma registrada';
-}
-
 const STATUS: Record<string, string> = {
   agendado: 'Agendado',
   concluido: 'Concluído',
   cancelado: 'Cancelado',
   fiado: 'Em aberto',
+  faltou: 'Faltou',
 };
+
+/** Saldo do paciente: `null` = ainda lendo; `erro` = não deu para conferir (nunca vira R$ 0,00). */
+type Saldo = { total: number; quantidade: number } | { erro: string } | null;
+
+/** Quem lê débitos, pela regra do banco. */
+const LEEM_DEBITOS = ['ficha_paciente', 'financeiro', 'orcamentos', 'inteligencia', 'agenda'] as const;
 
 export function PatientSlideOverProvider({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [openedAt, setOpenedAt] = useState(0);
   const [patient, setPatient] = useState<PatientData | null>(null);
-  const [kanbanProstheses, setKanbanProstheses] = useState<ProsthesisItem[]>([]);
+  /** `null` = não deu para ler: não é o mesmo que nenhuma. */
+  const [proteses, setProteses] = useState<ProsthesisItem[] | null>([]);
+  const [etapas, setEtapas] = useState<Record<string, string>>({});
+  const [saldo, setSaldo] = useState<Saldo>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Só a resposta do último paciente aberto vale: a de um anterior, mais lenta, não pode aparecer no lugar. */
+  const pedido = useRef(0);
+  const { pronto, pode } = useModulos();
 
   const closePatient = useCallback(() => {
     setOpen(false);
@@ -107,51 +116,53 @@ export function PatientSlideOverProvider({ children }: { children: React.ReactNo
 
   const openPatient = useCallback(async (patientId: string | number | null | undefined) => {
     if (!patientId) return;
+    pedido.current += 1;
+    const meu = pedido.current;
+    const vale = () => pedido.current === meu;
     flushSync(() => {
       setOpen(true);
       setLoading(true);
       setOpenedAt(Date.now());
       setError(null);
       setPatient(null);
-      setKanbanProstheses([]);
+      setSaldo(null);
+      setProteses([]);
+      setEtapas({});
+    });
+
+    listarAReceber({ clinicaIds: [], pacienteId: String(patientId) }).then((contas) => {
+      if (vale()) setSaldo({ total: resumoAReceber(contas, hojeNoFuso()).total, quantidade: contas.length });
+    }).catch((e) => {
+      if (vale()) setSaldo({ erro: fraseDeErro(e, 'Não foi possível conferir agora.') });
     });
 
     const ficha = tabelas.from('pacientes')
-      .select('id, nome, telefone, email, data_nascimento, clinica_id, ficha_medica, clinicas(nome), planos(nome, tipo), agendamentos(id, data_hora, procedimento, status, valor, valor_final, profissional_id)')
+      .select('id, nome, telefone, email, data_nascimento, clinica_id, ficha_medica, clinicas(nome), planos(nome, tipo), paciente_anamneses(*), agendamentos(id, data_hora, procedimento, status, valor, valor_final, profissional_id)')
       .eq('id', patientId)
-      .single();
+      .maybeSingle();
     const cartoes = tabelas.from('kanban_cartoes')
       .select('id, tipo_protese, coluna_id')
       .eq('paciente_id', String(patientId))
       .limit(4);
-    const [{ data, error: fetchError }, { data: cards }] = await Promise.all([ficha, cartoes]);
+    const [{ data, error: fetchError }, { data: cards, error: erroCartoes }] = await Promise.all([ficha, cartoes]);
+    if (!vale()) return;
 
-    if (fetchError) {
-      setError('Não foi possível abrir a ficha.');
-      setPatient(null);
+    if (fetchError || !data) {
+      setError(fetchError ? fraseDeErro(fetchError, 'Não foi possível abrir a ficha. Tente de novo.') : 'Paciente não encontrado, ou você não tem acesso a esta ficha.');
       setLoading(false);
       return;
     }
 
+    const itens = erroCartoes ? null : (cards || []) as ProsthesisItem[];
     setPatient(data as PatientData);
+    setProteses(itens);
     setLoading(false);
 
-    if (cards?.length) {
-      const colunaIds = [...new Set(cards.map((card: { coluna_id?: string | number | null }) => card.coluna_id).filter(Boolean))];
-      let columnMap: Record<string, string> = {};
-      if (colunaIds.length) {
-        const { data: columns } = await tabelas.from('kanban_colunas').select('id, titulo').in('id', colunaIds);
-        columnMap = (columns || []).reduce((acc: Record<string, string>, column: { id: string | number; titulo?: string }) => {
-          acc[String(column.id)] = column.titulo || '';
-          return acc;
-        }, {});
-      }
-      setKanbanProstheses(cards.map((card: { id: string | number; tipo_protese?: string | null; coluna_id?: string | number | null }) => ({
-        id: card.id,
-        tipo_protese: card.tipo_protese,
-        etapa: columnMap[String(card.coluna_id)] || 'Em produção',
-      })));
-    }
+    const colunas = [...new Set((itens || []).map((item) => item.coluna_id).filter(Boolean))];
+    if (!colunas.length) return;
+    // Sem o nome da etapa a linha fica só com o tipo: adivinhar a etapa diria algo que não se sabe.
+    const { data: titulos } = await tabelas.from('kanban_colunas').select('id, titulo').in('id', colunas);
+    if (vale()) setEtapas(Object.fromEntries(((titulos || []) as { id: string | number; titulo?: string | null }[]).map((c) => [String(c.id), c.titulo || ''])));
   }, []);
 
   const value = useMemo(() => ({ openPatient, closePatient }), [openPatient, closePatient]);
@@ -161,9 +172,12 @@ export function PatientSlideOverProvider({ children }: { children: React.ReactNo
     return list.sort((a, b) => new Date(a.data_hora).getTime() - new Date(b.data_hora).getTime());
   }, [patient]);
 
-  const nextAppointment = appointments.find((item) => new Date(item.data_hora).getTime() >= openedAt && item.status !== 'cancelado' && item.status !== 'concluido');
-  const debtAppointments = appointments.filter((item) => item.status === 'fiado');
-  const openBalance = debtAppointments.reduce((sum, item) => sum + Number(item.valor_final || item.valor || 0), 0);
+  const nextAppointment = appointments.find((item) => new Date(item.data_hora).getTime() >= openedAt && !['cancelado', 'concluido', 'fiado', 'faltou'].includes(item.status || ''));
+  const alergia = textoDeAlergia(patient?.ficha_medica, patient?.paciente_anamneses);
+  // Sem o módulo o banco devolve vazio, e não erro: "nenhuma" só vale para quem pode ler.
+  const leAnamneses = pronto && pode('ficha_paciente', patient?.clinica_id) && Array.isArray(patient?.paciente_anamneses);
+  const leDebitos = pronto && pode([...LEEM_DEBITOS], patient?.clinica_id);
+  const abreFicha = !pronto || pode('ficha_paciente', patient?.clinica_id);
   const anos = idade(patient?.data_nascimento);
   const subtitulo = [getClinicName(patient), anos != null ? `${anos} anos` : '', patient ? planoNome(patient.planos) : ''].filter(Boolean).join(' · ');
 
@@ -217,24 +231,38 @@ export function PatientSlideOverProvider({ children }: { children: React.ReactNo
                 </div>
                 <div className="sm:col-span-2">
                   <p className="mb-1.5 text-xs font-medium text-neutral-500">Alergias</p>
-                  <p className="text-sm text-neutral-900">{alergiasDe(patient.ficha_medica)}</p>
+                  {alergia
+                    ? <p className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-sm font-medium text-amber-800">{alergia}</p>
+                    : <p className="text-sm text-neutral-900">{leAnamneses ? 'Nenhuma registrada' : '—'}</p>}
                 </div>
               </div>
               <div className="grid grid-cols-1 gap-3 rounded-md border border-neutral-200 p-3 sm:grid-cols-2">
                 <div>
                   <p className="mb-1.5 text-xs font-medium text-neutral-500">Saldo em aberto</p>
-                  <p className={`text-sm font-medium ${openBalance > 0 ? 'text-rose-600' : 'text-neutral-900'}`}>{currency(openBalance)}</p>
-                  <p className="mt-0.5 text-xs text-neutral-400">
-                    {debtAppointments.length > 0 ? `${debtAppointments.length} débito(s)` : 'Nenhum débito'}
-                  </p>
-                  <Link
-                    href={`/pacientes/${patient.id}?tab=debitos`}
-                    onClick={closePatient}
-                    className="mt-2 inline-flex h-10 items-center gap-1 rounded-md border border-neutral-200 px-3 text-sm font-medium text-neutral-900 underline-offset-2 hover:underline sm:mt-1.5 sm:h-auto sm:border-0 sm:px-0"
-                  >
-                    Débitos
-                    <ExternalLink size={13} />
-                  </Link>
+                  {saldo === null ? (
+                    <div className="h-9 w-24 animate-pulse rounded-md bg-neutral-100" />
+                  ) : 'erro' in saldo ? (
+                    <p className="text-sm text-neutral-600">{saldo.erro}</p>
+                  ) : saldo.quantidade === 0 && !leDebitos ? (
+                    <p className="text-sm text-neutral-900">—</p>
+                  ) : (
+                    <>
+                      <p className={`text-sm font-medium ${saldo.total > 0 ? 'text-rose-600' : 'text-neutral-900'}`}>{currency(saldo.total)}</p>
+                      <p className="mt-0.5 text-xs text-neutral-400">
+                        {saldo.quantidade === 0 ? 'Nenhum débito' : saldo.quantidade === 1 ? '1 débito' : `${saldo.quantidade} débitos`}
+                      </p>
+                    </>
+                  )}
+                  {abreFicha && (
+                    <Link
+                      href={`/pacientes/${patient.id}?tab=debitos`}
+                      onClick={closePatient}
+                      className="mt-2 inline-flex h-10 items-center gap-1 rounded-md border border-neutral-200 px-3 text-sm font-medium text-neutral-900 underline-offset-2 hover:underline sm:mt-1.5 sm:h-auto sm:border-0 sm:px-0"
+                    >
+                      Débitos
+                      <ExternalLink size={13} />
+                    </Link>
+                  )}
                 </div>
                 <div>
                   <p className="mb-1.5 text-xs font-medium text-neutral-500">Próxima consulta</p>
@@ -252,12 +280,14 @@ export function PatientSlideOverProvider({ children }: { children: React.ReactNo
               </div>
               <div className="rounded-md border border-neutral-200 p-3">
                 <p className="mb-1.5 text-xs font-medium text-neutral-500">Próteses</p>
-                {kanbanProstheses.length > 0 ? (
+                {proteses === null ? (
+                  <p className="text-sm text-neutral-600">Não foi possível conferir agora.</p>
+                ) : proteses.length > 0 ? (
                   <ul className="divide-y divide-black/5 rounded-md border border-neutral-200">
-                    {kanbanProstheses.map((item) => (
+                    {proteses.map((item) => (
                       <li key={String(item.id)} className="flex items-center justify-between gap-3 px-3 py-2">
                         <p className="min-w-0 break-words text-sm text-neutral-900 sm:truncate">{item.tipo_protese || 'Prótese'}</p>
-                        <p className="shrink-0 text-xs text-neutral-500">{item.etapa}</p>
+                        <p className="shrink-0 text-xs text-neutral-500">{etapas[String(item.coluna_id)]}</p>
                       </li>
                     ))}
                   </ul>
@@ -265,12 +295,11 @@ export function PatientSlideOverProvider({ children }: { children: React.ReactNo
                   <p className="text-sm text-neutral-500">Nenhuma prótese em andamento</p>
                 )}
               </div>
-              {error && <p className="text-sm text-rose-600">{error}</p>}
             </div>
           )}
         </div>
 
-        {patient && (
+        {patient && abreFicha && (
           <div className="flex shrink-0 justify-end border-t border-black/5 px-5 pb-[max(1rem,env(safe-area-inset-bottom))] pt-4 sm:px-6 sm:pb-4">
             <Link
               href={`/pacientes/${patient.id}`}

@@ -1,62 +1,72 @@
 'use client';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import type { MouseEvent } from 'react';
-import { supabase } from '@/lib/supabase';
-import { dados as tabelas, usuarioDaSessao } from '@/lib/local/consulta';
+import type { ChangeEvent, MouseEvent } from 'react';
+import { dados as tabelas } from '@/lib/local/consulta';
 import { useParams, useSearchParams } from 'next/navigation';
-import { User, Edit, ArrowLeft, Save, Loader2, FileText, Clock, Trash2, Calendar, CalendarPlus, X, Check, Printer, Smile, Plus, Eraser, CheckCircle, ClipboardList, FolderOpen, Upload, Download, DollarSign, Settings, Sparkles, Camera, ShieldCheck, Zap, Link2, Copy, ChevronDown, ChevronLeft, ChevronRight, LayoutGrid, List, ArrowUpDown, Search, AlertTriangle } from 'lucide-react';
+import { User, Edit, ArrowLeft, Save, Loader2, FileText, Clock, Trash2, Calendar, X, Check, Printer, Smile, Plus, Eraser, ClipboardList, FolderOpen, Upload, Download, DollarSign, Sparkles, Camera, ShieldCheck, Zap, ChevronDown, ChevronLeft, ChevronRight, LayoutGrid, List, ArrowUpDown, Search, AlertTriangle } from 'lucide-react';
 import Link from 'next/link';
-import { carregarModelos, carregarModelosAsync, formatarRespostaAnamnese, respostaInicial, type ModeloAnamnese, type RespostaAnamnese, type RespostaSimNaoTexto } from '@/lib/anamnese';
-import { fetchUserClinicas } from '@/lib/clinicScoped';
+import { MODELOS_PADRAO, type ModeloAnamnese } from '@/lib/anamnese';
 import { useClinica } from '@/app/context/ClinicaContext';
 import { registrarAudit } from '@/lib/auditLog';
 import { fraseDeErro } from '@/lib/fraseDeErro';
+import AbaAnamnese, { temAnamnesePorSalvar } from './AbaAnamnese';
+import { fraseDoArquivo } from './fraseDoArquivo';
+import { comprimirImagem, imagemParaGuardar, miniatura } from './imagemDoDocumento';
+import ModalEmitirDocumento, { temDocumentoPorEmitir, type ConferenciaDasAlergias } from './ModalEmitirDocumento';
+import ModalPontoHof from './ModalPontoHof';
+import ModalTratamento, { tratamentoPorSalvar, type ResultadoDoTratamento, type TratamentoAberto } from './ModalTratamento';
 import TabEvolucao from './TabEvolucao';
+import { useFichaClinica, type HofMarcacao } from './useFichaClinica';
 import EsqueletoFicha from './loading';
+import Aviso from '@/components/ui/Aviso';
 import CustomSelect from '@/components/ui/CustomSelect';
 import SegmentedControl from '@/components/ui/SegmentedControl';
-import TagInput from '@/components/ui/TagInput';
 import Modal from '@/components/ui/Modal';
-import Switch from '@/components/ui/Switch';
 import MenuPontos from '@/components/ui/MenuPontos';
-import { MEDICAMENTOS_CATALOGO } from '@/lib/medicamentosCatalogo';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
+import { opcoesDeClinica } from '@/components/ui/opcoesDeClinica';
 import { validarPaciente, isMenorDeIdade } from '@/lib/pacienteValidation';
 import { cpfValido, mascaraCep, mascaraCpf, mascaraNumero, mascaraTelefone, variantesCpf } from '@/lib/mascaras';
 import { prepararFotoPaciente } from '@/lib/prepararFotoPaciente';
-import { apagarArquivosClinica, baixarArquivoClinica, enviarArquivoClinica, enviarFotoPaciente, extrairCaminhoArquivo } from '@/lib/armazenamento';
+import { apagarArquivosClinica, baixarArquivoClinica, enviarArquivoClinica, enviarFotoPaciente } from '@/lib/armazenamento';
 import { tipoPorExtensao } from '@/lib/assinaturaArquivo';
 import { origemDoDocumento, tipoSeguroParaServir, vistaDoDocumento, type VistaDocumento } from '@/lib/caminhosArquivo';
 import { guardarFotoPaciente, useFotoPaciente } from '@/hooks/useFotoPaciente';
 import CampoData from '@/components/ui/CampoData';
 import HofPreviewRosto from '@/components/clinico/HofPreviewRosto';
-import { carregarConfig } from '@/lib/configClinica';
-import { buildDocumentoContexto, aplicarVariaveisDocumento } from '@/lib/documentVariables';
-import { printDocument, printQaBlock, printSignatureBlock, printTable, escapePrintHtml } from '@/lib/printDocument';
+import { CONFIG_KEYS } from '@/lib/configKeys';
+import { buildDocumentoContexto } from '@/lib/documentVariables';
+import { buildPrintDocument, openPrintDocument, printSignatureBlock, printTable, escapePrintHtml, type BuildPrintDocumentOptions } from '@/lib/printDocument';
 import PatientContactButtons from '@/components/PatientContactButtons';
-import { carregarTaxasAtivas, type ParteRecebimento } from '@/lib/recebimentoAgendamento';
-import { criarDebitoManual, listarDebitosPaciente, listarOpcoesMarcarNaoPago, marcarAgendamentoNaoPago, receberDebito, type DebitoPaciente } from '@/lib/debitosPaciente';
-import { calcularValorLiquido, normalizarTaxasMaquininha, TAXAS_MAQUININHA_PADRAO, type TaxaMaquininha } from '@/lib/configDefaults';
-import { registrarComissaoDebitoRecebido, registrarComissaoTratamentoFinalizado } from '@/lib/comissao';
-import { carregarProntuario } from '@/lib/fichaPaciente';
-import { criarAnamnese, listarAnamneses, atualizarAnamnese, excluirAnamnese as excluirAnamneseDb, gerarLinkAnamnesePaciente as gerarLinkAnamnesePacienteApi } from '@/lib/db/anamneses';
-import { criarDocumento, listarDocumentos, excluirDocumento as excluirDocumentoDb } from '@/lib/db/documentos';
-import { carregarFichaClinica, salvarFichaClinica } from '@/lib/db/fichaClinica';
-import { listarEvolucoes } from '@/lib/db/evolucoes';
+import ContasDoPaciente from '@/components/financeiro/ContasDoPaciente';
+import ModalConcluirAtendimento from '@/components/financeiro/ModalConcluirAtendimento';
+import ModalMotivo from '@/components/financeiro/ModalMotivo';
 import ModalNovoAgendamento from '@/components/agenda/ModalNovoAgendamento';
-import { atualizarTratamento, criarTratamento, listarTratamentos, excluirTratamento as excluirTratamentoDb } from '@/lib/db/tratamentos';
 import OrcamentosDoPaciente from '@/components/orcamentos/OrcamentosDoPaciente';
-import { legacyJsonToProntuario, type ProntuarioPaciente, type TratamentoPaciente } from '@/lib/db/types';
-import { atualizar, inserir, listar, modoDados } from '@/lib/local/cliente';
+import { alergiasNegadas, alertasDoPaciente, mencoesDeAlergia } from '@/lib/alertasClinicos';
+import { enderecoDaClinica, montarCabecalho } from '@/lib/cabecalhoClinica';
+import { mudancasDoCadastro } from '@/lib/cadastroPaciente';
+import { MudouEmOutraTela } from '@/lib/db/cancelamento';
+import { caminhoDaMiniatura, cancelarDocumento, criarDocumento, excluirDocumento as excluirDocumentoDb, type DocumentoEmitido, type DocumentoPacienteUI } from '@/lib/db/documentos';
+import { mesclarFicha } from '@/lib/db/fichaClinica';
+import { excluirTratamento as excluirTratamentoDb, listarTratamentos } from '@/lib/db/tratamentos';
+import { maisNovoPrimeiro, type AnamnesePaciente, type EvolucaoPaciente, type TratamentoPaciente } from '@/lib/db/types';
+import { montarContasAReceber, type ConsultaDinheiro, type DebitoDinheiro } from '@/lib/dinheiro';
+import { impressaoDoEmitido } from '@/lib/documentoEmitido';
+import { diferencas, type FichaJson } from '@/lib/fichaMescla';
+import { carregarConsultasEDebitos, carregarFicha, contasDaUnidade, levarContasEmAberto, passarConsultasParaDebito, salvarCadastro, totalDosTratamentos, type FichaCarregada } from '@/lib/fichaPaciente';
+import { hojeNoFuso } from '@/lib/fuso';
+import { pacienteDaLista } from '@/lib/listaPacientes';
+import { arquivosPendentesUI, atualizar, listar, modoDados, modoDadosSincrono, tentarArquivoUI } from '@/lib/local/cliente';
+import { meuProfissionalId } from '@/lib/meuProfissional';
+import { modelosDaClinica, type ModeloDocumento } from '@/lib/modelosDocumento';
+import { formatarDia } from '@/lib/orcamentos';
+import { emBlocos } from '@/lib/paginar';
+import { acompanharGravacao, gravacoesDoPaciente, guardarRascunho, lerRascunho } from '@/lib/rascunhos';
+import { useModulos } from '@/lib/useModulos';
 import { FACE_COLORS, FACE_LABELS, ODONTO_TOOLS } from '@/lib/odontogram/constants';
 import type { LegacyToothState, OdontoFace, OdontoFaceStatus, OdontoToothStatus } from '@/lib/odontogram/types';
-import {
-    aplicarTratamentoNoSnapshot,
-    listarMarcacoesOdontograma,
-    mesclarObservacaoOdontograma,
-    parseDentesCampo,
-    sugestaoUnica,
-} from '@/lib/odontogram/marcacoes';
+import { aplicarTratamentoNoSnapshot, condicaoQueSeFaz, facesMarcadas, jaFeito, labelCondicao, listarMarcacoesOdontograma } from '@/lib/odontogram/marcacoes';
 import { FDI_MISSING_IN_3D } from '@/lib/odontogram/meshToFdi';
 import { selectLegacyOdontogram, useOdontogramStore } from '@/store/useOdontogramStore';
 import dynamic from 'next/dynamic';
@@ -71,9 +81,7 @@ const OdontogramaContainer = dynamic(() => import('@/components/OdontogramaConta
 
 // =============== ODONTOGRAMA - Padrão Codental (Vista Lateral + Oclusal) ===============
 type Face = OdontoFace;
-type FaceStatus = OdontoFaceStatus;
-type ToothCondition = OdontoToothStatus;
-interface ToothState { faces: Partial<Record<Face, FaceStatus>>; cond: ToothCondition }
+type ToothState = LegacyToothState;
 
 const TOOLS = ODONTO_TOOLS;
 
@@ -89,6 +97,12 @@ function semConexao(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
+/** Sem como mandar nem buscar arquivo: só no site sem internet. No aplicativo ele fica no computador e sobe depois. */
+function semArquivos(): boolean {
+  return semConexao() && modoDadosSincrono() !== 'local';
+}
+const SEM_ARQUIVO = 'Sem internet: este arquivo não está neste computador. Abra de novo quando a conexão voltar.';
+
 // Alvo de toque: 40px no celular, tamanho de antes a partir de sm.
 const botaoFecharModal = '-mr-2 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-100 sm:mr-0 sm:h-8 sm:w-8';
 const botaoIconeLinha = 'inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-100 sm:h-auto sm:w-auto sm:p-1.5';
@@ -97,6 +111,8 @@ const ROTULO_STATUS_TRATAMENTO: Record<string, string> = {
   planejado: 'Planejado',
   andamento: 'Em andamento',
   concluido: 'Concluído',
+  // Aprovação do orçamento desfeita antes de começar.
+  cancelado: 'Cancelado',
 };
 
 /** Quem rola a ficha de fato. No celular é a casca de /pacientes; no computador a ficha cabe na tela e ninguém rola. */
@@ -118,64 +134,19 @@ const PATIENT_NAV_SECTIONS = [
   { key: 'hof', label: 'HOF', icon: Sparkles },
   { key: 'historico', label: 'Histórico', icon: Clock },
 ];
+/** A aba pedida no endereço (`?tab=`). Nome que não existe abre em Dados, e não numa tela vazia. */
+const abaDoLink = (tab: string | null): string => (tab === 'evolucao' ? 'tratamentos' : PATIENT_NAV_SECTIONS.find((s) => s.key === tab)?.key ?? 'dados');
 
-type FormaRecebimento = 'credito_visa' | 'credito_elo' | 'debito_visa' | 'debito_elo' | 'pix' | 'dinheiro';
+type DocumentoNaTela = DocumentoPacienteUI & { previewUrl?: string; previewVista?: VistaDocumento };
 
-const FORMAS_RECEBIMENTO: { value: FormaRecebimento; label: string }[] = [
-  { value: 'credito_visa', label: 'Crédito Visa/Master' },
-  { value: 'credito_elo', label: 'Crédito Elo/outros' },
-  { value: 'debito_visa', label: 'Débito Visa/Master' },
-  { value: 'debito_elo', label: 'Débito Elo/outros' },
-  { value: 'pix', label: 'PIX' },
-  { value: 'dinheiro', label: 'Dinheiro' },
-];
-
-function formaEhCredito(forma: string) {
-  return forma === 'credito_visa' || forma === 'credito_elo';
-}
-
-function taxaDaForma(taxas: TaxaMaquininha[], forma: string, parcelas: number): TaxaMaquininha | undefined {
-  if (forma === 'dinheiro') return undefined;
-  const fontes = [taxas, TAXAS_MAQUININHA_PADRAO];
-  if (forma === 'pix') {
-    return fontes.map((lista) => lista.find((t) => t.tipo === 'pix')).find(Boolean);
-  }
-  const bandeira = forma.endsWith('_visa') ? 'Visa/Master' : 'Elo';
-  if (forma.startsWith('debito')) {
-    return fontes.map((lista) => (
-      lista.find((t) => t.tipo === 'debito' && t.bandeira === bandeira)
-      || (forma === 'debito_elo' ? lista.find((t) => t.tipo === 'debito' && t.bandeira !== 'Visa/Master') : undefined)
-    )).find(Boolean);
-  }
-  return fontes.map((lista) => {
-    const daBandeira = lista.filter((t) => t.bandeira === bandeira && t.parcela != null);
-    const opcoes = daBandeira.length
-      ? daBandeira
-      : forma === 'credito_elo'
-        ? lista.filter((t) => t.parcela != null && t.bandeira !== 'Visa/Master' && t.tipo !== 'pix' && t.tipo !== 'debito')
-        : [];
-    return opcoes.find((t) => t.parcela === parcelas) || opcoes.find((t) => t.parcela === 1);
-  }).find(Boolean);
-}
-
-const LEGACY_CONDICOES = [
-  'Diabetes', 'Hipertensão', 'Cardiopatia', 'Asma/Bronquite',
-  'Alergia Antibiótico', 'Alergia Anestésico', 'Gestante', 'Fumante', 'Uso de Anticoagulante',
-];
-
-function getCondicoesFromFicha(ficha: Record<string, unknown>): string[] {
-  if (Array.isArray(ficha.condicoes)) return ficha.condicoes as string[];
-  return LEGACY_CONDICOES.filter((k) => Boolean(ficha[k]));
-}
-
-function documentoEhImagem(d: { isImg?: boolean; tipo?: string; nome?: string }) {
+function documentoEhImagem(d: { isImg?: boolean; isPdf?: boolean; tipo?: string | null; nome?: string }) {
   if (documentoEhPdf(d)) return false;
   if (d?.isImg) return true;
   if (String(d?.tipo || '').startsWith('image/') && !String(d?.tipo || '').includes('svg')) return true;
   return /\.(jpe?g|png|webp|gif)$/i.test(String(d?.nome || ''));
 }
 
-function documentoEhPdf(d: { isPdf?: boolean; tipo?: string; nome?: string }) {
+function documentoEhPdf(d: { isPdf?: boolean; tipo?: string | null; nome?: string }) {
   if (d?.isPdf) return true;
   if (d?.tipo === 'application/pdf') return true;
   return /\.pdf$/i.test(String(d?.nome || ''));
@@ -203,17 +174,6 @@ function validarArquivoDocumento(file: File): string | null {
   return null;
 }
 
-function gruposDeFaces(faces: Array<{ face: OdontoFace; status: OdontoFaceStatus }>) {
-  const mapa = new Map<string, string[]>();
-  const rotulo: Record<string, string> = { carie: 'cárie', restaurado: 'restauração', tratado: 'tratado', higido: 'hígido' };
-  for (const face of faces) {
-    const status = rotulo[face.status] || face.status;
-    const nome = FACE_LABELS[face.face] || face.face;
-    mapa.set(status, [...(mapa.get(status) || []), nome]);
-  }
-  return [...mapa.entries()];
-}
-
 /** Faces agrupadas por situação, com o nome da face no dente certo (palatal/lingual, oclusal/incisal). */
 function facesPorStatus(num: number, faces: Array<{ face: OdontoFace; status: OdontoFaceStatus }>) {
   const ordem: OdontoFaceStatus[] = ['carie', 'restaurado', 'tratado'];
@@ -226,28 +186,6 @@ function facesPorStatus(num: number, faces: Array<{ face: OdontoFace; status: Od
       nomes: ordemFaces.filter((f) => faces.some((x) => x.face === f && x.status === status)).map((f) => nomeDaFace(f, num)),
     }))
     .filter((g) => g.nomes.length > 0);
-}
-
-function textoMarcacao(cond: string, faces: Array<{ face: OdontoFace; status: OdontoFaceStatus }>) {
-  const nomeCond = cond && cond !== 'normal' ? (ODONTO_TOOLS.find((tool) => tool.key === cond)?.label || cond) : '';
-  const facesTexto = gruposDeFaces(faces).map(([status, nomes]) => `${nomes.join(', ')} · ${status}`).join(' · ');
-  return [nomeCond, facesTexto].filter(Boolean).join(' · ') || 'Marcado';
-}
-
-function getMedicamentosFromFicha(ficha: Record<string, unknown>): string[] {
-  if (Array.isArray(ficha.medicamentos)) return ficha.medicamentos as string[];
-  if (typeof ficha.medicamentos === 'string' && ficha.medicamentos.trim()) {
-    return ficha.medicamentos.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
-  }
-  return [];
-}
-
-function normalizarFichaMedica(ficha: Record<string, unknown>): Record<string, unknown> {
-  return {
-    ...ficha,
-    condicoes: getCondicoesFromFicha(ficha),
-    medicamentos: getMedicamentosFromFicha(ficha),
-  };
 }
 
 const QUAD_PERM = {
@@ -307,6 +245,17 @@ const LINHA_FACE = '#cbd5e1';    // slate-300 (divisões internas)
 
 const IMG_W = 52;
 const IMG_H = 76;
+
+/** Visto no canto do quadrado: a coroa ou o implante já está na boca. */
+function SeloFeito({ cor }: { cor: string }) {
+  const { x, y, w } = OCC_BOX.outer;
+  return (
+    <g transform={`translate(${x + w - 1.5} ${y + 1.5})`} pointerEvents="none">
+      <circle r="4.2" fill={cor} stroke="#ffffff" strokeWidth="1" />
+      <path d="M -1.9 0.1 L -0.6 1.5 L 2 -1.4" fill="none" stroke="#ffffff" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+    </g>
+  );
+}
 
 // Vista lateral - imagem PNG realista com sinalização visual por condição
 function ToothLateral({ num, state }: { num: number; state: ToothState; isUpper: boolean }) {
@@ -410,6 +359,7 @@ function ToothOcclusal({ num, state, ferramenta, onApply, amplo }: { num: number
         <rect x={o.x} y={o.y} width={o.w} height={o.h} rx="4" ry="4" fill="none" stroke={corContorno}
           strokeWidth={cond === 'coroa' || cond === 'implante' ? 1.8 : 1} strokeDasharray={isAusente ? '3 2' : undefined} style={{pointerEvents:'none'}}/>
 
+        {jaFeito(state) && <SeloFeito cor={corContorno} />}
         {cond === 'extracao' && <g stroke="#dc2626" strokeWidth="2.5" strokeLinecap="round" style={{pointerEvents:'none'}}><line x1={o.x+2} y1={o.y+2} x2={o.x+o.w-2} y2={o.y+o.h-2}/><line x1={o.x+o.w-2} y1={o.y+2} x2={o.x+2} y2={o.y+o.h-2}/></g>}
       </svg>
       {hoverFace && (
@@ -490,13 +440,25 @@ const FERRAMENTAS_DENTE = ODONTO_TOOLS.filter((t) => t.tipo === 'cond');
 // Centro de cada zona no desenho de 60×60, para a letra da face.
 const CENTRO_FACE: Record<Face, [number, number]> = { V: [30, 18.6], D: [41.4, 30], L: [30, 41.4], M: [18.6, 30], O: [30, 30] };
 
+/** Coroa e implante nascem "para tratar". Aqui se diz que já estão na boca: a marcação fica, e o dente sai da lista. */
+function JaTem({ num, cond, feito, onMudar, className = '' }: { num: number; cond: string; feito: boolean; onMudar: (feito: boolean) => void; className?: string }) {
+  return (
+    <button type="button" role="checkbox" aria-checked={feito} aria-label={`O paciente já tem ${cond === 'coroa' ? 'a coroa' : 'o implante'} do dente ${num}`} onClick={() => onMudar(!feito)}
+      className={`inline-flex shrink-0 items-center gap-1.5 font-medium text-neutral-700 hover:bg-neutral-50 ${className}`}>
+      <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${feito ? 'border-neutral-900 bg-neutral-900 text-white' : 'border-neutral-300 bg-white'}`}>{feito && <Check size={11} strokeWidth={3} />}</span>
+      O paciente já tem
+    </button>
+  );
+}
+
 /**
  * Painel do dente (celular). Mesma lógica do desktop — escolhe a ferramenta, toca na face —, só que com o dente
  * grande: faces de dedo, nome de cada face, condições do dente inteiro e setas para seguir para o próximo dente.
  */
-function PainelDente({ num, sequencia, state, ferramenta, onFerramenta, onFace, onTodasFaces, onCondicao, onLimpar, onTratar, onTrocar, onFechar }: {
+function PainelDente({ num, sequencia, state, ferramenta, onFerramenta, onFace, onTodasFaces, onCondicao, onFeito, onLimpar, onTratar, onTrocar, onFechar }: {
   num: number; sequencia: number[]; state: ToothState; ferramenta: string;
   onFerramenta: (key: string) => void; onFace: (face: Face) => void; onTodasFaces: () => void; onCondicao: (key: string) => void;
+  onFeito: (feito: boolean) => void;
   onLimpar: () => void; onTratar: () => void; onTrocar: (num: number) => void; onFechar: () => void;
 }) {
   const indice = sequencia.indexOf(num);
@@ -569,6 +531,7 @@ function PainelDente({ num, sequencia, state, ferramenta, onFerramenta, onFace, 
                 </text>
               );
             })}
+            {jaFeito(state) && <SeloFeito cor={cond === 'coroa' ? '#f59e0b' : '#0ea5e9'} />}
             {cond === 'extracao' && (
               <g stroke="#dc2626" strokeWidth="1.4" strokeLinecap="round" pointerEvents="none">
                 <line x1={o.x + 1} y1={o.y + 1} x2={o.x + o.w - 1} y2={o.y + o.h - 1} />
@@ -585,7 +548,7 @@ function PainelDente({ num, sequencia, state, ferramenta, onFerramenta, onFace, 
       <div className="mt-2 flex min-h-[1.75rem] flex-wrap items-center justify-center gap-1.5" aria-live="polite">
         {!temMarcacao && <span className="text-xs text-neutral-400">{ultimaFace ? `${nomeDaFace(ultimaFace, num)} limpa.` : 'Sem marcação. Toque numa face para marcar.'}</span>}
         {cond !== 'normal' && (
-          <span className="rounded-md bg-neutral-900 px-2 py-0.5 text-xs font-medium text-white">{ODONTO_TOOLS.find((t) => t.key === cond)?.label}</span>
+          <span className="rounded-md bg-neutral-900 px-2 py-0.5 text-xs font-medium text-white">{labelCondicao(cond, jaFeito(state))}</span>
         )}
         {facesMarcadas.map((f) => (
           <span key={f} className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium ${ultimaFace === f ? 'bg-neutral-200 text-neutral-900' : 'bg-neutral-100 text-neutral-700'}`}>
@@ -626,6 +589,7 @@ function PainelDente({ num, sequencia, state, ferramenta, onFerramenta, onFace, 
           );
         })}
       </div>
+      {condicaoQueSeFaz(cond) && <JaTem num={num} cond={cond} feito={jaFeito(state)} onMudar={onFeito} className="mt-2 h-11 w-full rounded-lg border border-neutral-200 px-3 text-sm" />}
 
       <div className="mt-4 grid grid-cols-[auto_minmax(0,1fr)_minmax(0,1fr)] gap-2">
         <button type="button" onClick={onLimpar} disabled={!temMarcacao} aria-label={`Limpar dente ${num}`}
@@ -645,32 +609,69 @@ function PainelDente({ num, sequencia, state, ferramenta, onFerramenta, onFace, 
   );
 }
 
-/** Lê dados básicos do paciente do cache da lista (sessionStorage) para pintar a casca instantaneamente. */
-function readPacienteCache(id: string): any | null {
-  if (!id || typeof window === 'undefined') return null;
-  try {
-    const raw = sessionStorage.getItem('ortus:pacientes-lista');
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { items: any[] };
-    return (parsed.items || []).find((p) => String(p.id) === String(id)) || null;
-  } catch { return null; }
-}
+/** Linha do cadastro na tela: as colunas de `pacientes`. */
+type FormPaciente = Record<string, any>;
+type Plano = { id: string | number; nome: string; ativo?: boolean | null };
+/** O que os impressos e os modelos usam da unidade do paciente. */
+type DadosDaClinica = {
+  linha: Record<string, unknown>;
+  preferencias: Record<string, unknown> | null;
+  modelosDocumentos: ModeloDocumento[];
+  modelosAnamnese: ModeloAnamnese[];
+};
 
 export default function PacienteDetalhe() {
   const params = useParams();
   const id = typeof params.id === 'string' ? params.id : Array.isArray(params.id) ? (params.id[0] ?? '') : '';
+  // `key`: outro paciente monta a ficha de novo. Texto, popup e marcação de um nunca passam para o outro.
+  return <FichaDoPaciente key={id} id={id} />;
+}
+
+function FichaDoPaciente({ id }: { id: string }) {
   const searchParams = useSearchParams();
-  const rawTab = searchParams?.get('tab') || 'dados';
-  const initialTab = rawTab === 'evolucao' ? 'tratamentos' : rawTab;
+  const tabDoLink = searchParams?.get('tab') ?? null;
   const { clinics: clinicasContexto } = useClinica();
-  // Bootstrap síncrono: se já temos o paciente em cache (veio da lista), pinta a casca já
-  const pacienteCache = useRef(readPacienteCache(id));
-  const [loading, setLoading] = useState(pacienteCache.current === null);
+  const { pronto: acessoPronto, pode, administra } = useModulos();
   const { showAlert, showConfirm } = useCustomAlert();
-  
-  const [abaAtiva, setAbaAtiva] = useState(initialTab === 'evolucao' ? 'tratamentos' : initialTab);
-  const [anamnesePreview, setAnamnesePreview] = useState<any>(null);
-  const [modalAnamnese, setModalAnamnese] = useState(false);
+
+  // ===== Carga =====
+  // Nada da ficha aparece nem pode ser gravado antes de `pronta`: ausência de dado não é "nenhum registro".
+  // Nome e foto vindos da lista de pacientes: o cabeçalho aparece na hora, enquanto a ficha chega do banco.
+  const [daLista] = useState(() => (id ? pacienteDaLista(id) : null));
+  const [carga, setCarga] = useState<{ estado: 'carregando' | 'pronta' | 'erro'; frase: string }>({ estado: 'carregando', frase: '' });
+  const [tentativa, setTentativa] = useState(0);
+  /** O cadastro como está no banco; `form` é o que está sendo editado. */
+  const [cadastro, setCadastro] = useState<FormPaciente | null>(null);
+  const [form, setForm] = useState<FormPaciente>(() => daLista || {});
+
+  // ===== Ficha clínica (odontograma, texto livre, condições, medicamentos, observações, HOF) =====
+  // Preenchida só quando a ficha DESTE paciente chega do banco. Todas essas partes gravam por aqui, e só por aqui.
+  const [fichaInicial, setFichaInicial] = useState<{ pacienteId: string; ficha: FichaJson } | null>(null);
+  const fichaClinica = useFichaClinica(fichaInicial, {
+      aoConflitar: (frase, jaSaiu) => {
+          void showAlert(jaSaiu ? `Na ficha de ${form.nome || 'um paciente'}: ${frase}` : frase, { type: 'warning', title: 'A ficha mudou em outro lugar' });
+      },
+      aoPerderNaSaida: (erro, guardadas) => {
+          const frase = `As últimas mudanças na ficha de ${form.nome || 'um paciente'} não foram salvas. ${fraseDeErro(erro, 'Confira a internet.')}`;
+          void showAlert(guardadas ? `${frase}\n\nElas estão guardadas nesta janela: antes de fechar, abra a ficha de novo e confira se salvou.` : frase, { type: 'warning', title: 'A ficha não salvou' });
+      },
+      reler,
+  });
+  const {
+      marcacoesHof, fotosHof: hofFotos, textoLivre: textoOdontogramaLivre, situacao,
+      salvarAgora, mudarMarcacoesHof, mudarTextoLivre, acrescentarFoto, tirarFoto, mostrarPrevia,
+  } = fichaClinica;
+  // A ficha só conta como carregada quando a parte clínica também está na tela.
+  const loading = carga.estado !== 'pronta' || !fichaClinica.pronta;
+
+  // Anamnese preenchida e não salva de uma saída sem querer: a ficha volta direto para ela.
+  const [abaAtiva, setAbaAtiva] = useState(() => (!tabDoLink && temAnamnesePorSalvar(id) ? 'anamnese' : abaDoLink(tabDoLink)));
+  // Link para uma aba com esta mesma ficha já aberta ("Débitos", no cartão do paciente) também leva a ela.
+  const [tabSeguida, setTabSeguida] = useState(tabDoLink);
+  if (tabDoLink !== tabSeguida) {
+      setTabSeguida(tabDoLink);
+      if (tabDoLink) setAbaAtiva(abaDoLink(tabDoLink));
+  }
   const [visualDocs, setVisualDocs] = useState<'bloco' | 'lista'>('bloco');
   const [ordemDocs, setOrdemDocs] = useState<{ campo: 'nome' | 'data' | 'tamanho'; dir: 'asc' | 'desc' }>({ campo: 'data', dir: 'desc' });
   const [docAberto, setDocAberto] = useState<{ nome: string; url: string; isImg: boolean; isPdf: boolean } | null>(null);
@@ -731,46 +732,191 @@ export default function PacienteDetalhe() {
   const [denteAberto, setDenteAberto] = useState<number | null>(null);
   useEffect(() => { if (!telaCelular) setDenteAberto(null); }, [telaCelular]);
 
-  const previewsDocumento = useRef<string[]>([]);
-  const odontogramaFromServer = useRef(true);
-  const fichaFromServer = useRef(true);
-  const prontuarioIdCarregado = useRef<string | null>(null);
-
-  // Revalida quando o Action Hub registrar tratamento in-place neste paciente
+  const montado = useRef(true);
   useEffect(() => {
-      function handle(event: Event) {
-          const detail = (event as CustomEvent<{ pacienteId?: string | number }>).detail;
-          if (!detail || String(detail.pacienteId) === String(id)) {
-              carregar({ silent: true });
+      montado.current = true;
+      return () => { montado.current = false; };
+  }, []);
+
+  const [modoEdicao, setModoEdicao] = useState(false);
+  /** O que há de errado no nascimento digitado. Sem isto, data errada seria gravada como "sem data". */
+  const [erroNascimento, setErroNascimento] = useState<string | null>(null);
+  const [salvandoCadastro, setSalvandoCadastro] = useState(false);
+  const [exportando, setExportando] = useState(false);
+  const [historico, setHistorico] = useState<Record<string, unknown>[]>([]);
+  const [debitos, setDebitos] = useState<Record<string, unknown>[]>([]);
+  const [evolucoes, setEvolucoes] = useState<EvolucaoPaciente[]>([]);
+  const [anamneses, setAnamneses] = useState<AnamnesePaciente[]>([]);
+  const [tratamentos, setTratamentos] = useState<TratamentoPaciente[]>([]);
+  const [documentos, setDocumentos] = useState<DocumentoNaTela[]>([]);
+  const clinicaId = cadastro?.clinica_id == null || cadastro.clinica_id === '' ? null : Number(cadastro.clinica_id);
+
+  useEffect(() => {
+      if (!id) return;
+      let vivo = true;
+      carregarFicha(id).then((r) => {
+          if (!vivo) return;
+          const porSalvar = lerRascunho<FormPaciente>(`cadastro:${id}`);
+          setCadastro(r.cadastro);
+          setForm({ ...r.cadastro, ...porSalvar });
+          setModoEdicao(Boolean(porSalvar));
+          setHistorico(r.consultas);
+          setDebitos(r.debitos);
+          setEvolucoes(r.evolucoes);
+          setAnamneses(r.anamneses);
+          setTratamentos(r.tratamentos);
+          setDocumentos(r.documentos);
+          setFichaInicial({ pacienteId: id, ficha: r.ficha });
+          setCarga({ estado: 'pronta', frase: '' });
+          registrarAudit({ acao: 'visualizou', entidade: 'paciente', entidade_id: id });
+      }).catch((e) => {
+          if (vivo) setCarga({ estado: 'erro', frase: fraseDeErro(e, 'Não foi possível carregar a ficha. Confira a internet e tente de novo.') });
+      });
+      return () => { vivo = false; };
+  }, [id, tentativa]);
+
+  // O que foi mudado em Dados e não foi salvo volta, em edição, quando a pessoa sai da ficha e abre de novo.
+  useEffect(() => {
+      if (!cadastro) return;
+      const mudancas = modoEdicao ? mudancasDoCadastro(cadastro, form) : {};
+      // Data errada chega aqui como vazia, e vazia apagaria o nascimento.
+      if (erroNascimento !== null) delete mudancas.data_nascimento;
+      guardarRascunho(`cadastro:${id}`, Object.keys(mudancas).length ? mudancas : null);
+  }, [id, cadastro, form, modoEdicao, erroNascimento]);
+
+  const naTela = { modoEdicao, cadastro, historico, debitos, evolucoes, anamneses, tratamentos, documentos };
+  const telaAgora = useRef(naTela);
+  useEffect(() => { telaAgora.current = naTela; });
+
+  // Com a ficha aberta, o paciente responde pelo link e outra pessoa registra alergia. Antes de prescrever (e ao fechar
+  // a janela do link) a ficha é lida de novo, e a tela diz enquanto a leitura não volta e quando ela não deu.
+  const [conferencia, setConferencia] = useState<ConferenciaDasAlergias>(() => (temDocumentoPorEmitir(id) ? 'conferindo' : 'feita'));
+  const lida = useRef<FichaCarregada | null>(null);
+
+  /**
+   * De volta à ficha depois de um tempo: traz o que outras pessoas registraram, e o que o paciente respondeu pelo link.
+   * Lista em que a pessoa mexeu enquanto a leitura ia fica como está: o que ela acabou de registrar sumiria da tela.
+   */
+  async function reler(): Promise<FichaJson> {
+      const antes = telaAgora.current;
+      const r = await carregarFicha(id);
+      lida.current = r;
+      if (montado.current) {
+          const agora = telaAgora.current;
+          // No aplicativo esta leitura é só deste computador.
+          setConferencia((como) => (como !== 'falhou' ? como : modoDadosSincrono() === 'local' ? 'semNuvem' : 'feita'));
+          // Cadastro aberto para edição não muda debaixo da pessoa.
+          if (!agora.modoEdicao && agora.cadastro === antes.cadastro) { setCadastro(r.cadastro); setForm(r.cadastro); }
+          if (agora.historico === antes.historico) setHistorico(r.consultas);
+          if (agora.debitos === antes.debitos) setDebitos(r.debitos);
+          if (agora.evolucoes === antes.evolucoes) setEvolucoes(r.evolucoes);
+          // Numa anamnese pode haver uma alergia: o que chegou entra mesmo que a pessoa tenha salvado outra enquanto a leitura ia.
+          setAnamneses((atuais) => (atuais === antes.anamneses ? r.anamneses : maisNovoPrimeiro([
+              ...atuais.map((a) => (antes.anamneses.includes(a) && r.anamneses.find((x) => x.id === a.id)) || a),
+              ...r.anamneses.filter((a) => !atuais.some((x) => x.id === a.id)),
+          ])));
+          if (agora.tratamentos === antes.tratamentos) setTratamentos(r.tratamentos);
+          if (agora.documentos === antes.documentos) {
+              setDocumentos(r.documentos.map((d) => {
+                  const previa = agora.documentos.find((x) => x.id === d.id);
+                  return { ...d, previewUrl: previa?.previewUrl, previewVista: previa?.previewVista };
+              }));
           }
       }
-      window.addEventListener('ortus:tratamento-changed', handle as EventListener);
-      return () => window.removeEventListener('ortus:tratamento-changed', handle as EventListener);
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]); 
-  const [modoEdicao, setModoEdicao] = useState(false); 
-  const [modalDoc, setModalDoc] = useState(false); 
-  const [tipoDoc, setTipoDoc] = useState<'receita' | 'atestado' | 'contrato'>('receita'); 
-  const [textoDoc, setTextoDoc] = useState('');
-  const [modelosDocumentos, setModelosDocumentos] = useState<{ id: string; tipo: string; nome: string; conteudo: string }[]>([]);
-  const [modeloDocId, setModeloDocId] = useState('');
+      return r.ficha;
+  }
 
-  const [modalReceber, setModalReceber] = useState<any>(null);
-  const [modalDebitoManual, setModalDebitoManual] = useState(false);
-  const [formDebito, setFormDebito] = useState({ descricao: '', valor: '', agendamentosMarcados: [] as number[], tratamentosMarcados: [] as string[] });
-  const [debitoOpcoes, setDebitoOpcoes] = useState<{ agendamentos: any[]; tratamentos: any[] }>({ agendamentos: [], tratamentos: [] });
-  const [salvandoDebito, setSalvandoDebito] = useState(false);
-  const [partesPagamento, setPartesPagamento] = useState<Array<{ key: string; forma: FormaRecebimento; parcelas: number; valor: string }>>([]);
-  const [taxasRecebimento, setTaxasRecebimento] = useState<TaxaMaquininha[]>([]);
-  const [repassarTaxas, setRepassarTaxas] = useState(false);
-  const [recebendo, setRecebendo] = useState(false);
-  
-  const [form, setForm] = useState<any>(() => pacienteCache.current || {});
-  const [ficha, setFicha] = useState<any>({}); 
-  const [historico, setHistorico] = useState<any[]>([]);
-  const [evolucoes, setEvolucoes] = useState<any[]>([]);
-  const [clinicas, setClinicas] = useState<any[]>([]);
-  const [planos, setPlanos] = useState<any[]>([]);
+  /** Um registro mudou em outra tela enquanto a pessoa mexia nele: a ficha passa a mostrar como ficou. */
+  function relerListas() {
+      void fichaClinica.conferirAgora().catch(() => undefined);
+  }
+
+  const vezDaConferencia = useRef(0);
+  /** Termina quando a leitura volta, ou desiste aos 10 s. */
+  function conferirAlergias(): Promise<void> {
+      const vez = (vezDaConferencia.current += 1);
+      setConferencia('conferindo');
+      return new Promise((seguir) => {
+          const terminar = (como: ConferenciaDasAlergias) => {
+              if (montado.current && vez === vezDaConferencia.current) setConferencia(como);
+              seguir();
+          };
+          const relogio = window.setTimeout(() => terminar('falhou'), 10_000);
+          fichaClinica.conferirAgora()
+              .then((comNuvem) => terminar(comNuvem ? 'feita' : 'semNuvem'), () => terminar('falhou'))
+              .finally(() => window.clearTimeout(relogio));
+      });
+  }
+
+  /** Na hora de imprimir a receita: as alergias que chegaram enquanto ela era escrita (o paciente respondeu pelo link). */
+  async function alergiasQueChegaram(): Promise<string[]> {
+      const vistas = new Set(alertas.alergias);
+      lida.current = null;
+      await conferirAlergias();
+      const agora = lida.current as FichaCarregada | null;
+      return agora ? alertasDoPaciente(agora.ficha, agora.anamneses).alergias.filter((a) => !vistas.has(a)) : [];
+  }
+
+  // A receita que volta sozinha (saída sem querer com ela aberta) também confere, como quem toca em Emitir.
+  const [porConferir, setPorConferir] = useState(conferencia === 'conferindo');
+  const conferirNaVolta = useRef(conferirAlergias);
+  useEffect(() => { conferirNaVolta.current = conferirAlergias; });
+  useEffect(() => {
+      if (loading || !porConferir) return;
+      setPorConferir(false);
+      void conferirNaVolta.current();
+  }, [loading, porConferir]);
+
+  function tentarDeNovo() {
+      setCarga({ estado: 'carregando', frase: '' });
+      setTentativa((n) => n + 1);
+  }
+
+  // Nome de quem está na conta: assina o que é cancelado ou corrigido no aplicativo (no site quem assina é o banco).
+  const [meuNome, setMeuNome] = useState<string | null>(null);
+  useEffect(() => {
+      let vivo = true;
+      (async () => {
+          const meuId = await meuProfissionalId();
+          if (!meuId) return;
+          const { data } = await tabelas.from('profissionais').select('nome').eq('id', meuId).maybeSingle();
+          if (vivo) setMeuNome((data as { nome?: string | null } | null)?.nome || null);
+      })().catch(() => undefined);
+      return () => { vivo = false; };
+  }, []);
+
+  // Cabeçalho dos impressos e modelos: sempre da unidade do paciente e sempre do banco. A cópia do navegador pode ser de outra unidade.
+  const [daClinica, setDaClinica] = useState<DadosDaClinica | null>(null);
+  const [tentativaClinica, setTentativaClinica] = useState(0);
+  useEffect(() => {
+      if (!clinicaId) return;
+      let vivo = true;
+      Promise.all([
+          tabelas.from('clinicas').select('*').eq('id', clinicaId).maybeSingle(),
+          tabelas.from('configuracoes_clinica').select('chave, valor').eq('clinica_id', clinicaId).in('chave', [CONFIG_KEYS.modelos_documentos, CONFIG_KEYS.anamnese_modelos, CONFIG_KEYS.preferencias]),
+      ]).then(([clinica, config]) => {
+          if (clinica.error || config.error) throw clinica.error || config.error;
+          if (!vivo) return;
+          const valores = new Map(((config.data || []) as { chave: string; valor: unknown }[]).map((c) => [c.chave, c.valor]));
+          const modelosAnamnese = valores.get(CONFIG_KEYS.anamnese_modelos);
+          setDaClinica({
+              linha: (clinica.data as Record<string, unknown> | null) || {},
+              preferencias: (valores.get(CONFIG_KEYS.preferencias) as Record<string, unknown> | undefined) ?? null,
+              modelosDocumentos: modelosDaClinica(valores.get(CONFIG_KEYS.modelos_documentos)),
+              modelosAnamnese: Array.isArray(modelosAnamnese) && modelosAnamnese.length ? (modelosAnamnese as ModeloAnamnese[]) : MODELOS_PADRAO,
+          });
+      }).catch((e) => { if (vivo) console.error('[Ficha] dados da clínica:', e); });
+      return () => { vivo = false; };
+  }, [clinicaId, tentativaClinica]);
+  const minhaClinica = clinicasContexto.find((c) => String(c.id) === String(clinicaId));
+  const cabecalho = useMemo(
+      () => montarCabecalho(daClinica?.linha ?? { nome: minhaClinica?.nome }, daClinica?.preferencias),
+      [daClinica, minhaClinica?.nome],
+  );
+  // No aplicativo a logo fica neste computador depois da primeira vez que abre: assim ela sai no papel também sem internet.
+  useEffect(() => {
+      if (cabecalho.logo && modoDadosSincrono() === 'local') new window.Image().src = cabecalho.logo;
+  }, [cabecalho.logo]);
 
   // Odontograma + Tratamentos (estado unificado via Zustand — 2D + 3D)
   const teeth = useOdontogramStore((s) => s.teeth);
@@ -782,16 +928,30 @@ export default function PacienteDetalhe() {
   const resetOdontogramTooth = useOdontogramStore((s) => s.resetTooth);
   const resetOdontogramAll = useOdontogramStore((s) => s.resetAll);
   const setOdontogramToothStatus = useOdontogramStore((s) => s.setToothStatus);
+  const setOdontogramFeito = useOdontogramStore((s) => s.setFeito);
   const normalizeOdontogramStorage = useOdontogramStore((s) => s.normalizeStorage);
   const odontograma = useMemo(() => selectLegacyOdontogram(teeth), [teeth]);
-  const [tratamentos, setTratamentos] = useState<any[]>([]);
   const [tipoArcada, setTipoArcada] = useState<'permanente' | 'leite'>('permanente');
-  const [savingOdo, setSavingOdo] = useState(false);
   const [visaoOdonto, setVisaoOdonto] = useState<'anatomica' | 'esquematica' | 'livre'>('anatomica');
-  const [textoOdontogramaLivre, setTextoOdontogramaLivre] = useState('');
-  const [modalTrat, setModalTrat] = useState(false);
-  const [salvandoTrat, setSalvandoTrat] = useState(false);
-  const [tratEdit, setTratEdit] = useState<any>({ id: null, dente: '', procedimento: '', data: new Date().toISOString().split('T')[0], status: 'concluido', valor: '', observacoes: '', agendarNaAgenda: false, horaAgendamento: '09:00', pagamentoPendente: false, dentesSelecionados: [] as string[], atualizarOdontograma: false });
+  /** Popup de tratamento: `original` nulo = novo, com os dentes já escolhidos. */
+  const [tratamentoDeAntes] = useState(() => tratamentoPorSalvar(id));
+  const [tratamentoAberto, setTratamentoAberto] = useState<TratamentoAberto | null>(tratamentoDeAntes);
+  /** Popup de emitir: receita em branco, ou partindo de um documento já emitido. */
+  const [emitirDeAntes] = useState(() => (temDocumentoPorEmitir(id) ? { partida: null } : null));
+  const [emitir, setEmitir] = useState<{ partida: { tipo: DocumentoEmitido['tipo']; texto: string } | null } | null>(emitirDeAntes);
+  // Salvar, sair e voltar na hora: a ficha pode ter sido lida antes de a evolução, a anamnese, o tratamento, a receita ou
+  // o arquivo chegar ao banco, e o registro (ou a alergia nele) pareceria perdido. Quando a gravação termina, lê de novo.
+  useEffect(() => {
+      let vivo = true;
+      void gravacoesDoPaciente(id)?.then(() => {
+          if (!vivo) return;
+          // Já gravado: o popup dele não volta em branco.
+          if (!tratamentoPorSalvar(id)) setTratamentoAberto((aberto) => (aberto === tratamentoDeAntes ? null : aberto));
+          if (!temDocumentoPorEmitir(id)) setEmitir((aberto) => (aberto === emitirDeAntes ? null : aberto));
+          setPorConferir(true);
+      });
+      return () => { vivo = false; };
+  }, [id, tratamentoDeAntes, emitirDeAntes]);
   const marcacoesOdonto = useMemo(() => listarMarcacoesOdontograma(odontograma), [odontograma]);
   const marcacoesPendentes = useMemo(() => marcacoesOdonto.filter((m) => m.precisaTratamento), [marcacoesOdonto]);
   const [mostrar3D, setMostrar3D] = useState(false);
@@ -830,61 +990,58 @@ export default function PacienteDetalhe() {
     caixa.scrollLeft = Math.max(0, (caixa.scrollWidth - caixa.clientWidth) / 2);
   }, [telaToque, abaAtiva, tipoArcada, visaoOdonto, loading]);
 
-  // ANAMNESE
-  const [modelosAnamnese, setModelosAnamnese] = useState<ModeloAnamnese[]>([]);
-  const [anamneseAtual, setAnamneseAtual] = useState<any>({
-      id: null, modelo_id: '', data: new Date().toISOString().split('T')[0],
-      preenchido_por: 'profissional', respostas: {} as Record<string, RespostaAnamnese>,
-  });
-  const [anamnesesAnteriores, setAnamnesesAnteriores] = useState<any[]>([]);
-  const [linkAnamnesePaciente, setLinkAnamnesePaciente] = useState<{ url: string; expires_at: string } | null>(null);
-  const [gerandoLinkAnamnese, setGerandoLinkAnamnese] = useState(false);
-
   // DOCUMENTOS
-  const [documentos, setDocumentos] = useState<any[]>([]);
-  const [registrosDebito, setRegistrosDebito] = useState<any[]>([]);
+  const [cancelandoDoc, setCancelandoDoc] = useState<DocumentoNaTela | null>(null);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+  const previewsDocumento = useRef<string[]>([]);
+  const previasTentadas = useRef(new Set<string>());
+  // Miniaturas só quando a aba está aberta em blocos, quatro de cada vez: abrir a ficha não baixa os arquivos.
   useEffect(() => {
-      let vivo = true;
-      // Offline os arquivos não estão acessíveis: evita uma enxurrada de downloads que vão falhar.
-      if (semConexao()) return;
-      const pendentes = documentos.filter((d) => (documentoEhImagem(d) || documentoEhPdf(d)) && !d.previewVista);
-      if (!pendentes.length) return;
-      (async () => {
-          const porId = new Map<string, { url?: string; vista: VistaDocumento }>();
-          await Promise.all(pendentes.map(async (d) => {
-              try {
-                  const blob = await blobDoDocumento(d);
-                  if (!vivo) return;
-                  // A miniatura segue o tipo do Blob montado aqui; o isPdf/isImg da linha só decide se vale tentar.
-                  const vista = vistaDoDocumento(blob.type);
-                  if (vista === 'baixar') {
-                      porId.set(String(d.id), { vista });
-                      return;
+      if (abaAtiva !== 'documentos' || visualDocs !== 'bloco' || semArquivos()) return;
+      const faltam = documentos.filter((d) => !d.emitido && (documentoEhImagem(d) || documentoEhPdf(d)) && !d.previewVista && !previasTentadas.current.has(d.id));
+      if (!faltam.length) return;
+      // Cada miniatura que chega muda `documentos` e roda este efeito de novo: marcar antes evita baixar duas vezes.
+      faltam.forEach((d) => previasTentadas.current.add(d.id));
+      void (async () => {
+          for (const parte of emBlocos(faltam, 4)) {
+              if (!montado.current) return;
+              const prontas = new Map(await Promise.all(parte.map(async (d): Promise<[string, { url?: string; vista: VistaDocumento }]> => {
+                  try {
+                      const inteira = () => blobDoDocumento(d);
+                      const blob = d.temMiniatura && d.storagePath ? await blobDoDocumento({ storagePath: caminhoDaMiniatura(d.storagePath) }).catch(inteira) : await inteira();
+                      // A miniatura segue o tipo do Blob montado aqui; o isPdf/isImg da linha só decide se vale tentar.
+                      const vista = vistaDoDocumento(blob.type);
+                      if (vista === 'baixar') return [d.id, { vista }];
+                      const url = URL.createObjectURL(vista === 'imagem' ? await miniatura(blob) : blob);
+                      previewsDocumento.current.push(url);
+                      return [d.id, { url, vista }];
+                  } catch {
+                      return [d.id, { vista: 'baixar' }];
                   }
-                  const url = URL.createObjectURL(blob);
-                  previewsDocumento.current.push(url);
-                  porId.set(String(d.id), { url, vista });
-              } catch {
-                  porId.set(String(d.id), { vista: 'baixar' });
-              }
-          }));
-          if (!vivo || porId.size === 0) return;
-          setDocumentos((atual) => atual.map((d) => {
-              const previa = porId.get(String(d.id));
-              return previa ? { ...d, previewUrl: previa.url, previewVista: previa.vista } : d;
-          }));
+              })));
+              setDocumentos((atuais) => atuais.map((d) => {
+                  const previa = prontas.get(d.id);
+                  return previa ? { ...d, previewUrl: previa.url, previewVista: previa.vista } : d;
+              }));
+          }
       })();
-      return () => { vivo = false; };
-      // blobDoDocumento é declaração no corpo do componente
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [documentos]);
+  }, [abaAtiva, visualDocs, documentos]);
   useEffect(() => () => {
       previewsDocumento.current.forEach((url) => URL.revokeObjectURL(url));
   }, []);
-  const [uploadingDoc, setUploadingDoc] = useState(false);
+  // No aplicativo o anexo fica no computador até subir para o site: a lista diz o que ainda falta.
+  const [aEnviar, setAEnviar] = useState<Map<string, { parado: boolean; frase: string | null }>>(new Map());
+  const conferirEnvio = useCallback(() => {
+      void arquivosPendentesUI().then((mapa) => { if (montado.current) setAEnviar(mapa); }).catch(() => undefined);
+  }, []);
+  useEffect(() => {
+      if (abaAtiva !== 'documentos' || modoDadosSincrono() !== 'local') return;
+      conferirEnvio();
+      const relogio = window.setInterval(conferirEnvio, 15_000);
+      return () => window.clearInterval(relogio);
+  }, [abaAtiva, documentos.length, conferirEnvio]);
 
   // HARMONIZAÇÃO OROFACIAL (HOF)
-  type HofMarcacao = { id:string; x:number; y:number; texto:string; data:string; tipo:string; dosagem:string; unidade:string; produto:string; sessao:string };
   const HOF_TIPOS = [
       { key: 'toxina',         label: 'Toxina Botulínica', color: '#ef4444', unidadePadrao: 'U',  ring: 'ring-red-300' },
       { key: 'preenchimento',  label: 'Preenchimento',     color: '#3b82f6', unidadePadrao: 'mL', ring: 'ring-blue-300' },
@@ -910,21 +1067,32 @@ export default function PacienteDetalhe() {
       skinbooster: { meses: 6, label: '4-6 meses' }, peeling: { meses: 2, label: '1-3 meses' },
       microagulhamento: { meses: 4, label: '3-6 meses' },
   };
-  type HofFoto = { id: string; sessao: string; angulo: string; dataUrl: string; storagePath?: string; criado_em: string };
-  const [marcacoesHof, setMarcacoesHof] = useState<HofMarcacao[]>([]);
-  const [hofFotos, setHofFotos] = useState<HofFoto[]>([]);
   const [hofPopover, setHofPopover] = useState<{x:number; y:number; open:boolean}>({x:0, y:0, open:false});
   const [hofTipoAtivo, setHofTipoAtivo] = useState('toxina');
   const [hofTexto, setHofTexto] = useState('');
   const [hofDosagem, setHofDosagem] = useState('');
   const [hofProduto, setHofProduto] = useState('');
-  const [hofSessaoAtiva, setHofSessaoAtiva] = useState(new Date().toISOString().split('T')[0]);
+  const [hofSessaoAtiva, setHofSessaoAtiva] = useState(() => hojeNoFuso());
+  /** O que está no campo Sessão; vazio = limpo ou com data errada. A sessão em uso continua a última certa. */
+  const [campoSessaoHof, setCampoSessaoHof] = useState(hofSessaoAtiva);
+  function mudarSessaoHof(data: string) {
+      setCampoSessaoHof(data);
+      if (data) setHofSessaoAtiva(data);
+  }
+  /** Com o campo errado, ponto e foto cairiam na sessão de antes sem a pessoa perceber. */
+  function temSessaoHof(): boolean {
+      if (campoSessaoHof) return true;
+      void showAlert('Escolha a data da sessão antes de continuar.', { type: 'warning' });
+      return false;
+  }
   const [faceHofAtiva, setFaceHofAtiva] = useState<'feminina' | 'masculina'>('feminina');
   const [savingHof, setSavingHof] = useState(false);
   const [enviandoFoto, setEnviandoFoto] = useState<string | null>(null);
   const [hofModo, setHofModo] = useState<'visualizar' | 'alterar'>('visualizar');
   const [hofVista, setHofVista] = useState<'mapa' | 'demo' | 'frontal'>('mapa');
-  const [agendaHof, setAgendaHof] = useState<{ procedimento: string; observacoes: string; data?: string } | null>(null);
+  /** Consulta a marcar a partir do HOF ou de um tratamento: abre o popup da agenda já preenchido. */
+  const [agendar, setAgendar] = useState<{ procedimento: string; observacoes: string; data?: string; profissionalId?: string; tratamentoId?: string; valor?: number } | null>(null);
+  const [concluirConsulta, setConcluirConsulta] = useState<number | null>(null);
   const hofSurfaceRef = useRef<HTMLDivElement | null>(null);
   // objectURLs de foto de HOF criados nesta aba a partir do arquivo; só eles entram na impressão.
   const urlsHofDaSessao = useRef(new Set<string>());
@@ -934,67 +1102,81 @@ export default function PacienteDetalhe() {
       return url;
   }
 
-  async function comprimirImagem(file: File, maxDim = 1200, qualidade = 0.8): Promise<Blob> {
-      return new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => {
-              const img = new Image();
-              img.onload = () => {
-                  let { width, height } = img;
-                  if (width > maxDim || height > maxDim) {
-                      const ratio = Math.min(maxDim / width, maxDim / height);
-                      width = Math.round(width * ratio);
-                      height = Math.round(height * ratio);
+  // Fotos do HOF só quando a aba abre, quatro de cada vez.
+  const fotosTentadas = useRef(new Set<string>());
+  useEffect(() => {
+      if (abaAtiva !== 'hof' || semArquivos()) return;
+      const faltam = hofFotos.filter((f) => !f.dataUrl && !fotosTentadas.current.has(f.id));
+      if (!faltam.length) return;
+      faltam.forEach((f) => fotosTentadas.current.add(f.id));
+      void (async () => {
+          for (const parte of emBlocos(faltam, 4)) {
+              if (!montado.current) return;
+              await Promise.all(parte.map(async (f) => {
+                  try {
+                      const origem = origemDoDocumento({ storagePath: f.storagePath, dataUrl: f.embutida });
+                      if (!origem) return;
+                      const imagem = 'caminho' in origem ? await baixarArquivoClinica(origem.caminho) : new Blob([origem.imagem.bytes], { type: origem.imagem.tipo });
+                      if (montado.current) mostrarPrevia(f.id, urlHofDaSessao(imagem));
+                  } catch {
+                      // A foto fica com o espaço reservado na tela; o registro dela não muda.
                   }
-                  const canvas = document.createElement('canvas');
-                  canvas.width = width;
-                  canvas.height = height;
-                  const ctx = canvas.getContext('2d')!;
-                  ctx.drawImage(img, 0, 0, width, height);
-                  canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Falha ao comprimir')), 'image/jpeg', qualidade);
-              };
-              img.onerror = () => reject(new Error('Falha ao carregar imagem'));
-              img.src = reader.result as string;
-          };
-          reader.onerror = () => reject(new Error('Falha ao ler arquivo'));
-          reader.readAsDataURL(file);
-      });
-  }
+              }));
+          }
+      })();
+  }, [abaAtiva, hofFotos, mostrarPrevia]);
 
-  // DEBITOS
-  const [debitos, setDebitos] = useState<any[]>([]);
-
-  useEffect(() => {
-    if (!id) return;
-    // Silencioso se já carregamos esse id OU se a casca já foi pintada via cache da lista
-    const jaTemDados = prontuarioIdCarregado.current === id || pacienteCache.current !== null;
-    carregar({ silent: jaTemDados });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
-
-  useEffect(() => {
-    return () => { useOdontogramStore.getState().resetAll(); };
-  }, [id]);
+  // DÉBITOS: a aba lê e grava sozinha (components/financeiro). Aqui ficam o número na aba e o histórico.
+  const [versaoDinheiro, setVersaoDinheiro] = useState(0);
+  const contasEmAberto = useMemo(
+      () => montarContasAReceber({ consultas: historico as unknown as ConsultaDinheiro[], debitos: debitos as unknown as DebitoDinheiro[], lancamentos: [] }).length,
+      [historico, debitos],
+  );
+  /** Depois de receber, marcar consulta, lançar débito ou aprovar orçamento. */
+  const recarregarDinheiro = useCallback(async () => {
+      setVersaoDinheiro((v) => v + 1);
+      try {
+          const r = await carregarConsultasEDebitos(id);
+          setHistorico(r.consultas);
+          setDebitos(r.debitos);
+      } catch (e) {
+          void showAlert(fraseDeErro(e, 'O histórico não foi atualizado. Abra a ficha de novo para ver o valor certo.'), { type: 'warning' });
+      }
+  }, [id, showAlert]);
 
   useEffect(() => {
     normalizeOdontogramStorage();
   }, [normalizeOdontogramStorage]);
 
+  // Convênios da clínica, no site e no aplicativo. `null` = ainda não chegou (ou a leitura falhou).
+  const [planos, setPlanos] = useState<Plano[] | null>(null);
+  const clinicaDoForm = form.clinica_id ? Number(form.clinica_id) : null;
   useEffect(() => {
-      if (!form.clinica_id) { setPlanos([]); return; }
-      let ativo = true;
-      (async () => {
-          const modo = await modoDados();
-          if (modo === 'local') {
-              // Planos/convênios não fazem parte do espelho local: mantém ao menos o convênio vinculado.
-              if (ativo) setPlanos(form.plano_id ? [{ id: String(form.plano_id), nome: 'Convênio' }] : []);
-              return;
-          }
-          tabelas.from('planos').select('id, nome, tipo').eq('clinica_id', form.clinica_id).eq('ativo', true).order('nome')
-              .then(({ data }) => { if (ativo) setPlanos(data || []); });
-      })();
-      return () => { ativo = false; };
-  }, [form.clinica_id, form.plano_id]);
+      if (!clinicaDoForm) return;
+      let vivo = true;
+      tabelas.from('planos').select('id, nome, ativo').eq('clinica_id', clinicaDoForm).order('nome').then(({ data, error }: { data: unknown; error: unknown }) => {
+          if (vivo) setPlanos(error ? null : (data as Plano[] | null) || []);
+      });
+      return () => { vivo = false; };
+  }, [clinicaDoForm]);
+  const opcoesPlano = useMemo(() => {
+      const atual = form.plano_id ? String(form.plano_id) : '';
+      const lista = (planos ?? []).filter((p) => p.ativo !== false || String(p.id) === atual).map((p) => ({ value: String(p.id), label: p.ativo === false ? `${p.nome} (inativo)` : p.nome }));
+      // O convênio do paciente aparece mesmo se a lista não carregou: o campo nunca diz "Particular" para quem tem convênio.
+      if (atual && !lista.some((o) => o.value === atual)) lista.unshift({ value: atual, label: 'Convênio atual' });
+      return [{ value: '', label: 'Particular (sem convênio)' }, ...lista];
+  }, [planos, form.plano_id]);
+
+  // Trocar de unidade: só administrador, só entre unidades da mesma rede. O banco confere de novo.
+  const podeTransferir = clinicaId ? administra(clinicaId) : true;
+  const opcoesClinica = useMemo(() => {
+      if (!clinicaId) return [{ value: '', label: 'Sem clínica definida' }, ...opcoesDeClinica(clinicasContexto)];
+      if (!minhaClinica) return [{ value: String(clinicaId), label: String(daClinica?.linha.nome || 'Clínica atual') }];
+      const daRede = podeTransferir && minhaClinica.rede_id
+          ? clinicasContexto.filter((c) => String(c.id) !== String(clinicaId) && c.rede_id === minhaClinica.rede_id)
+          : [];
+      return opcoesDeClinica([minhaClinica, ...daRede]);
+  }, [clinicaId, clinicasContexto, daClinica, minhaClinica, podeTransferir]);
 
   const menorDeIdade = isMenorDeIdade(form.data_nascimento);
   const [responsavelAberto, setResponsavelAberto] = useState(true);
@@ -1026,8 +1208,8 @@ export default function PacienteDetalhe() {
   async function trocarFotoPaciente(arquivo?: File) {
       if (!arquivo) return;
       const modo = await modoDados();
-      if (modo === 'local' && semConexao()) {
-          await showAlert('Sem internet: a foto de perfil não pode ser enviada agora. Os demais dados da ficha continuam disponíveis offline.', { type: 'warning' });
+      if (semArquivos()) {
+          await showAlert('Sem internet: a foto não pode ser enviada agora.', { type: 'warning' });
           return;
       }
       setEnviandoFotoPerfil(true);
@@ -1038,495 +1220,156 @@ export default function PacienteDetalhe() {
           if (modo === 'local') {
               await atualizar('pacientes', String(id), { foto_url: fotoUrl });
           } else {
-              const { error: updErr } = await tabelas.from('pacientes').update({ foto_url: fotoUrl }).eq('id', id);
+              const { data: mudou, error: updErr } = await tabelas.from('pacientes').update({ foto_url: fotoUrl }).eq('id', id).select('id');
               if (updErr) throw updErr;
+              // Alteração barrada pela regra de acesso não dá erro: sem a linha de volta, não gravou.
+              if (!(mudou as unknown[] | null)?.length) throw Object.assign(new Error('Você não pode alterar este cadastro.'), { code: 'P0001' });
           }
           guardarFotoPaciente(String(id), fotoUrl, blob);
-          setForm((atual: any) => ({ ...atual, foto_url: fotoUrl }));
+          setForm((atual) => ({ ...atual, foto_url: fotoUrl }));
+          setCadastro((atual) => atual && { ...atual, foto_url: fotoUrl });
       } catch (erro) {
-          const mensagem = erro instanceof Error ? erro.message : '';
-          await showAlert(
-              modo === 'local'
-                  ? 'Não foi possível enviar a foto de perfil. O envio precisa de internet; o restante da ficha permanece salvo localmente.'
-                  : mensagem || 'Não foi possível salvar a foto.',
-              { type: 'error' },
-          );
+          await showAlert(fraseDoArquivo(erro, 'A foto não foi salva. Confira a internet e tente de novo.'), { type: 'error' });
       } finally {
           setEnviandoFotoPerfil(false);
       }
   }
 
-  function caminhoBucket(url?: string | null, storagePath?: string | null) {
-      return extrairCaminhoArquivo(url, storagePath);
+  function abrirImpressao(opcoes: BuildPrintDocumentOptions) {
+      if (openPrintDocument(buildPrintDocument(opcoes))) return;
+      void showAlert('O navegador bloqueou a janela de impressão. Libere os pop-ups do Ortus e tente de novo.', { type: 'warning' });
   }
 
-  function fotosHofParaSalvar(fotos: HofFoto[]) {
-      return fotos.map((f) => ({
-          id: f.id,
-          sessao: f.sessao,
-          angulo: f.angulo,
-          storagePath: caminhoBucket(f.dataUrl, f.storagePath) || undefined,
-          criado_em: f.criado_em,
-      }));
-  }
-
-  async function hidratarHofFotos(fotos: HofFoto[]) {
-      return Promise.all(fotos.map(async (f) => {
-          const path = caminhoBucket(f.dataUrl, f.storagePath);
-          // dataUrl que veio do banco nunca vale como imagem: a foto sai só do arquivo, pela rota autenticada.
-          if (!path) return { ...f, dataUrl: '' };
-          try {
-              const data = await baixarArquivoClinica(path);
-              return { ...f, storagePath: path, dataUrl: urlHofDaSessao(data) };
-          } catch {
-              return { ...f, storagePath: path, dataUrl: '' };
-          }
-      }));
-  }
-
-  // ===== Compatibilidade nuvem x banco local =====
-  async function mapaProfissionais(ids: number[]): Promise<Map<number, string>> {
-      const mapa = new Map<number, string>();
-      const unicos = Array.from(new Set(ids.filter((valor) => Number.isFinite(valor) && valor !== 0)));
-      if (!unicos.length) return mapa;
-      try {
-          const lista = await listar<{ id: number; nome: string }>('profissionais', {
-              filtros: [{ col: 'id', op: 'in', valor: unicos }],
-          });
-          for (const profissional of lista) mapa.set(Number(profissional.id), String(profissional.nome || ''));
-      } catch {
-          /* tabela de referência ainda não sincronizada */
-      }
-      return mapa;
-  }
-
-  async function carregarPacienteCompat(): Promise<{ data: Record<string, unknown> | null }> {
-      const modo = await modoDados();
-      if (modo === 'local') {
-          const linhas = await listar<Record<string, unknown>>('pacientes', {
-              filtros: [{ col: 'id', op: 'eq', valor: String(id) }],
-              limite: 1,
-          });
-          return { data: linhas[0] ?? null };
-      }
-      const { data } = await tabelas.from('pacientes').select('*').eq('id', id).single();
-      return { data: (data as Record<string, unknown> | null) ?? null };
-  }
-
-  async function carregarHistoricoCompat(): Promise<Record<string, unknown>[]> {
-      const modo = await modoDados();
-      if (modo === 'local') {
-          const historico = await listar<Record<string, unknown>>('agendamentos', {
-              filtros: [{ col: 'paciente_id', op: 'eq', valor: String(id) }],
-              ordem: [{ col: 'data_hora', asc: false }],
-          });
-          const nomes = await mapaProfissionais(historico.map((linha) => Number(linha.profissional_id)));
-          return historico.map((linha) => {
-              const nome = nomes.get(Number(linha.profissional_id));
-              return nome ? { ...linha, profissionais: { nome } } : linha;
-          });
-      }
-      const { data } = await tabelas.from('agendamentos').select('*, profissionais(nome)').eq('paciente_id', id).order('data_hora', { ascending: false });
-      return (data || []) as Record<string, unknown>[];
-  }
-
-  async function carregarRegistrosDebitoCompat(): Promise<Record<string, unknown>[]> {
-      const modo = await modoDados();
-      if (modo === 'local') {
-          return listar<Record<string, unknown>>('paciente_debitos', {
-              filtros: [{ col: 'paciente_id', op: 'eq', valor: String(id) }],
-          });
-      }
-      const { data } = await tabelas.from('paciente_debitos').select('*').eq('paciente_id', id);
-      return (data || []) as Record<string, unknown>[];
-  }
-
-  async function listarDebitosCompat(pacienteId: string): Promise<DebitoPaciente[]> {
-      const modo = await modoDados();
-      if (modo === 'local') {
-          const [manuais, fiados] = await Promise.all([
-              listar<Record<string, unknown>>('paciente_debitos', {
-                  filtros: [
-                      { col: 'paciente_id', op: 'eq', valor: pacienteId },
-                      { col: 'status', op: 'eq', valor: 'pendente' },
-                  ],
-                  ordem: [{ col: 'created_at', asc: false }],
-              }),
-              listar<Record<string, unknown>>('agendamentos', {
-                  filtros: [
-                      { col: 'paciente_id', op: 'eq', valor: pacienteId },
-                      { col: 'status', op: 'eq', valor: 'fiado' },
-                  ],
-                  ordem: [{ col: 'data_hora', asc: false }],
-              }),
-          ]);
-          const itens: DebitoPaciente[] = [];
-          for (const d of manuais) {
-              itens.push({
-                  id: d.id as string | number,
-                  origem: 'manual',
-                  descricao: String(d.descricao || ''),
-                  valor: Number(d.valor) || 0,
-                  status: d.status === 'pago' ? 'pago' : 'pendente',
-                  data_pagamento: (d.data_pagamento as string) || null,
-                  created_at: (d.created_at as string) || null,
-                  agendamento_id: typeof d.agendamento_id === 'number' ? d.agendamento_id : null,
-                  tratamento_id: d.tratamento_id == null ? null : String(d.tratamento_id),
-              });
-          }
-          const nomesProfissionais = await mapaProfissionais(fiados.map((linha) => Number(linha.profissional_id)));
-          for (const a of fiados) {
-              if (a.tipo_registro === 'debito_manual' || a.observacoes === 'Débito manual') continue;
-              const agendamentoId = typeof a.id === 'number' ? a.id : Number(a.id);
-              if (itens.some((i) => i.origem === 'agendamento' && i.agendamento_id === agendamentoId)) continue;
-              const nomeProfissional = nomesProfissionais.get(Number(a.profissional_id));
-              itens.push({
-                  id: `ag_${agendamentoId}`,
-                  origem: 'agendamento',
-                  descricao: String(a.procedimento || 'Atendimento'),
-                  valor: Number(a.valor_final ?? a.valor) || 0,
-                  status: 'pendente',
-                  agendamento_id: agendamentoId,
-                  profissionais: nomeProfissional ? { nome: nomeProfissional } : null,
-                  data_hora: (a.data_hora as string) || null,
-                  created_at: (a.data_hora as string) || null,
-              });
-          }
-          return itens;
-      }
-      return listarDebitosPaciente(pacienteId);
-  }
-
-  async function listarOpcoesDebitoCompat(pacienteId: string): Promise<{ agendamentos: Record<string, unknown>[]; tratamentos: Record<string, unknown>[] }> {
-      const modo = await modoDados();
-      if (modo === 'local') {
-          const [ags, trats] = await Promise.all([
-              listar<Record<string, unknown>>('agendamentos', {
-                  filtros: [
-                      { col: 'paciente_id', op: 'eq', valor: pacienteId },
-                      { col: 'status', op: 'neq', valor: 'fiado' },
-                      { col: 'status', op: 'neq', valor: 'cancelado' },
-                  ],
-                  ordem: [{ col: 'data_hora', asc: false }],
-              }),
-              listar<Record<string, unknown>>('paciente_tratamentos', {
-                  filtros: [
-                      { col: 'paciente_id', op: 'eq', valor: pacienteId },
-                      { col: 'status', op: 'in', valor: ['concluido', 'andamento'] },
-                  ],
-                  ordem: [{ col: 'data', asc: false }],
-              }),
-          ]);
-          const agendamentos = ags.filter((a) => (
-              (a.tipo_registro == null || a.tipo_registro === 'agenda')
-              && a.observacoes !== 'Débito manual'
-          ));
-          const tratamentos = trats.map((t) => ({
-              id: String(t.id),
-              procedimento: String(t.procedimento || ''),
-              valor: Number(t.valor) || 0,
-              data: (t.data as string) || null,
-              status: String(t.status || ''),
-          }));
-          return { agendamentos, tratamentos };
-      }
-      return listarOpcoesMarcarNaoPago(pacienteId);
-  }
-
-  async function criarDebitoManualCompat(input: {
-      paciente_id: string | number;
-      clinica_id: string | number;
-      descricao: string;
-      valor: number;
-      agendamento_id?: number | null;
-      tratamento_id?: string | null;
-  }): Promise<Record<string, unknown>> {
-      const modo = await modoDados();
-      if (modo === 'local') {
-          return inserir<Record<string, unknown>>('paciente_debitos', {
-              paciente_id: input.paciente_id,
-              clinica_id: input.clinica_id,
-              descricao: input.descricao.trim(),
-              valor: input.valor,
-              agendamento_id: input.agendamento_id || null,
-              tratamento_id: input.tratamento_id || null,
-              status: 'pendente',
-          });
-      }
-      return criarDebitoManual(input);
-  }
-
-  async function marcarAgendamentoNaoPagoCompat(agendamentoId: number): Promise<void> {
-      const modo = await modoDados();
-      if (modo === 'local') {
-          const salvo = await atualizar('agendamentos', agendamentoId, { status: 'fiado' });
-          if (!salvo) throw new Error('Agendamento não encontrado no banco local.');
-          return;
-      }
-      await marcarAgendamentoNaoPago(agendamentoId);
-  }
-
-  async function receberDebitoCompat(
-      debito: DebitoPaciente & { clinica_id?: string | number },
-      taxaId?: string,
-      taxas?: TaxaMaquininha[],
-      partes?: ParteRecebimento[],
-  ): Promise<{ valorLiquido: number; comissaoLancamentos: number }> {
-      const modo = await modoDados();
-      if (modo === 'local') {
-          if (debito.origem === 'manual') {
-              const salvo = await atualizar('paciente_debitos', debito.id, { status: 'pago', data_pagamento: new Date().toISOString() });
-              if (!salvo) throw new Error('Débito não encontrado no banco local.');
-              return { valorLiquido: debito.valor, comissaoLancamentos: 0 };
-          }
-          const agendamentoId = debito.agendamento_id ?? (
-              typeof debito.id === 'string' && debito.id.startsWith('ag_') ? Number(debito.id.slice(3)) : Number(debito.id)
-          );
-          const salvo = await atualizar('agendamentos', agendamentoId, {
-              status: 'concluido',
-              data_pagamento: new Date().toISOString(),
-          });
-          if (!salvo) throw new Error('Agendamento não encontrado no banco local.');
-          // Igual ao "Tratamento finalizado": com internet, a comissão do recebimento também é lançada no aplicativo.
-          let comissaoLancamentos = 0;
-          if (!semConexao() && debito.clinica_id) {
-              const linha = salvo as Record<string, unknown>;
-              comissaoLancamentos = (await registrarComissaoDebitoRecebido({
-                  id: agendamentoId,
-                  clinica_id: debito.clinica_id,
-                  profissional_id: (linha.profissional_id as number | null | undefined) ?? debito.profissional_id ?? null,
-                  paciente_id: String(id),
-                  procedimento: debito.descricao,
-                  valor_final: debito.valor,
-              }, debito.valor)).lancamentos;
-          }
-          return { valorLiquido: debito.valor, comissaoLancamentos };
-      }
-      return receberDebito(debito, taxaId, taxas, partes);
-  }
-
-  async function lerConfigLocal<T>(clinicaId: string | number, chave: string, padrao: T): Promise<T> {
-      try {
-          const linhas = await listar<{ valor?: T | null }>('configuracoes_clinica', {
-              filtros: [
-                  { col: 'clinica_id', op: 'eq', valor: Number(clinicaId) },
-                  { col: 'chave', op: 'eq', valor: chave },
-              ],
-              limite: 1,
-          });
-          const valor = linhas[0]?.valor;
-          return valor === undefined || valor === null ? padrao : valor;
-      } catch {
-          return padrao;
-      }
-  }
-
-  async function carregarProntuarioCompat(): Promise<ProntuarioPaciente> {
-      const modo = await modoDados();
-      if (modo === 'local') {
-          const [fichaClinica, tratamentosLista, anamneses, documentosLista, evolucoesLista] = await Promise.all([
-              carregarFichaClinica(String(id)),
-              listarTratamentos(String(id)),
-              listarAnamneses(String(id)),
-              listarDocumentos(String(id)),
-              listarEvolucoes(String(id)),
-          ]);
-          const temRelacional =
-              tratamentosLista.length + anamneses.length + documentosLista.length + evolucoesLista.length > 0;
-          if (temRelacional) {
-              return {
-                  fichaClinica,
-                  tratamentos: tratamentosLista,
-                  anamneses,
-                  documentos: documentosLista,
-                  evolucoes: evolucoesLista,
-              };
-          }
-
-          // Mesmo fallback do modo nuvem: dados antigos que só existem no JSON da ficha.
-          const linhas = await listar<{ ficha_medica?: Record<string, unknown> | null }>('pacientes', {
-              filtros: [{ col: 'id', op: 'eq', valor: String(id) }],
-              limite: 1,
-          });
-          const legado = legacyJsonToProntuario(linhas[0]?.ficha_medica ?? null);
-          return { ...legado, fichaClinica: { ...legado.fichaClinica, ...fichaClinica } };
-      }
-      return carregarProntuario(String(id));
-  }
-
-  async function carregar(opts?: { silent?: boolean }) {
-      if (!opts?.silent) setLoading(true);
-      odontogramaFromServer.current = true;
-      fichaFromServer.current = true;
-
-      try {
-          const modo = await modoDados();
-          const clinicasPromise = clinicasContexto.length > 0
-              ? Promise.resolve(clinicasContexto)
-              : modo === 'local'
-                  ? (async (): Promise<Array<{ id: string | number; nome: string }>> => {
-                      try {
-                          const locais = await listar<{ id: string | number; nome: string }>('clinicas', {
-                              ordem: [{ col: 'nome', asc: true }],
-                          });
-                          return locais;
-                      } catch {
-                          return [];
-                      }
-                  })()
-                  : fetchUserClinicas();
-
-          // Todas as buscas independentes disparam em paralelo — sem cadeia sequencial
-          const [listaClinicas, pacienteRes, prontuario, historicoBruto, debitosLista, registrosDebito] = await Promise.all([
-              clinicasPromise,
-              carregarPacienteCompat(),
-              carregarProntuarioCompat(),
-              carregarHistoricoCompat(),
-              listarDebitosCompat(String(id)),
-              carregarRegistrosDebitoCompat(),
-          ]);
-
-          setClinicas(listaClinicas);
-          const data = pacienteRes.data;
-
-          if (data) {
-              const fm = normalizarFichaMedica({ ...((data.ficha_medica as Record<string, unknown>) || {}), ...prontuario.fichaClinica });
-              setFicha(fm);
-              setForm({
-                  ...data,
-                  anamnese: typeof fm.anamnese === 'string' ? fm.anamnese : '',
-              });
-              odontogramaFromServer.current = true;
-              fichaFromServer.current = true;
-              loadOdontogramFromLegacy((prontuario.fichaClinica.odontograma || {}) as Record<string, LegacyToothState>);
-              setTratamentos(prontuario.tratamentos);
-              setTextoOdontogramaLivre(prontuario.fichaClinica.texto_livre || '');
-              setMarcacoesHof((prontuario.fichaClinica.marcacoes_hof || []) as HofMarcacao[]);
-              const fotosHof = (prontuario.fichaClinica.hof_fotos || []) as HofFoto[];
-              setHofFotos(modo === 'local' && semConexao()
-                  ? fotosHof.map((foto) => ({ ...foto, dataUrl: '' }))
-                  : await hidratarHofFotos(fotosHof));
-              setAnamnesesAnteriores(prontuario.anamneses);
-              // O meta da linha entra no objeto (lib/db/documentos): prévia só vale se for montada nesta aba.
-              setDocumentos(prontuario.documentos.map((d) => ({ ...d, previewUrl: undefined, previewVista: undefined })));
-              setEvolucoes(prontuario.evolucoes);
-
-              // Planos + modelos de documentos da clínica — não bloqueiam o restante da tela
-              if (data.clinica_id) {
-                  if (modo === 'local') {
-                      // A tabela de planos não faz parte do espelho local; mantém o convênio vinculado.
-                      setPlanos(data.plano_id ? [{ id: String(data.plano_id), nome: 'Convênio' }] : []);
-                      lerConfigLocal<{ id: string; tipo: string; nome: string; conteudo: string }[]>(
-                          String(data.clinica_id),
-                          'modelos_documentos',
-                          [],
-                      ).then((modelos) => {
-                          if (Array.isArray(modelos)) setModelosDocumentos(modelos);
-                      });
-                      if (listaClinicas.length === 0) {
-                          setClinicas([{ id: data.clinica_id as string | number, nome: `Clínica ${String(data.clinica_id)}` }]);
-                      }
-                  } else {
-                      tabelas.from('planos').select('id, nome').eq('clinica_id', data.clinica_id).eq('ativo', true).order('nome')
-                          .then(({ data: planosData }) => { if (planosData) setPlanos(planosData); });
-                      carregarConfig(data.clinica_id as number | string, 'modelos_documentos', 'ortus_modelos_documentos', []).then((d: any) => {
-                          if (Array.isArray(d)) setModelosDocumentos(d);
-                      });
-                  }
-              }
-
-              registrarAudit({ acao: 'visualizou', entidade: 'paciente', entidade_id: String(id) });
-          }
-
-          const historicoFiltrado = historicoBruto.filter((h) => h.tipo_registro !== 'debito_manual' && h.observacoes !== 'Débito manual');
-          setHistorico(historicoFiltrado);
-          setDebitos(debitosLista);
-          setRegistrosDebito(registrosDebito);
-
-          // Modelos de anamnese da clínica do paciente, lidos do banco: a cópia do navegador pode ser
-          // de outra pessoa ou de outra unidade. Sem resposta, fica a cópia local (modelos padrão).
-          const clinicaDoPaciente = (data as { clinica_id?: string | number | null } | null)?.clinica_id ?? null;
-          setModelosAnamnese(carregarModelos());
-          if (clinicaDoPaciente) {
-              carregarModelosAsync(clinicaDoPaciente).then(setModelosAnamnese).catch(() => undefined);
-          }
-          prontuarioIdCarregado.current = String(id);
-      } catch (erro) {
-          setLoading(false);
-          const mensagem = erro instanceof Error ? erro.message : 'Falha ao consultar os dados.';
-          await showAlert('Não foi possível carregar a ficha do paciente. ' + mensagem, { type: 'error' });
-      } finally {
-          setLoading(false);
-      }
+  /** Impressão com o cabeçalho, a logo e o rodapé da clínica (Configurações > Geral). */
+  function imprimir(opcoes: BuildPrintDocumentOptions) {
+      abrirImpressao({ cabecalho, ...opcoes });
   }
 
   function cancelarEdicao() {
+      setForm(cadastro || {});
+      setCpfEncontrado(null);
+      setErroNascimento(null);
       setModoEdicao(false);
-      carregar();
   }
 
-  async function salvarTudo() {
-      const erro = validarPaciente(form);
-      if (erro) { await showAlert(erro, { type: 'warning' }); return; }
-      try {
-          const fichaParaSalvar = { ...ficha };
-          LEGACY_CONDICOES.forEach((k) => delete fichaParaSalvar[k]);
-          const fichaAtualizada = await salvarFichaClinica(String(id), { odontograma: getOdontogramLegacySnapshot(), marcacoes_hof: marcacoesHof }, fichaParaSalvar);
-          const { anamnese: _anamnese, ...formSemAnamnese } = form;
-          const payload = {
-              ...formSemAnamnese,
-              plano_id: form.plano_id || null,
-              ficha_medica: { ...fichaParaSalvar, ...fichaAtualizada, anamnese: form.anamnese || '' },
-          };
-          const modo = await modoDados();
-          if (modo === 'local') {
-              const salvo = await atualizar('pacientes', String(id), payload);
-              if (!salvo) throw new Error('Paciente não encontrado no banco local.');
-          } else {
-              const { error } = await tabelas.from('pacientes').update(payload).eq('id', id);
-              if (error) { await showAlert('Erro ao salvar: ' + error.message, { type: 'error' }); return; }
+  /** Pergunta antes de trocar de unidade e devolve o que o paciente deve nela; `null` = a pessoa desistiu ou não dá para trocar. */
+  async function confirmarTransferencia(destino: unknown): Promise<ReturnType<typeof contasDaUnidade>['contas'] | null> {
+      if (!clinicaId) return [];
+      // A ficha pode estar aberta há horas: consultas e contas são lidas agora.
+      const agora = await carregarConsultasEDebitos(id);
+      const futuras = agora.consultas.filter((h) => h.status === 'agendado' && new Date(String(h.data_hora)).getTime() > Date.now()).length;
+      if (futuras > 0) {
+          await showAlert(`Este paciente tem ${futuras === 1 ? 'uma consulta marcada' : `${futuras} consultas marcadas`} nesta unidade. Remarque ou cancele antes de trocar de unidade.`, { type: 'warning' });
+          return null;
+      }
+      const nome = opcoesClinica.find((o) => o.value === String(destino))?.label || 'outra unidade';
+      const { contas, total } = contasDaUnidade(agora.consultas, agora.debitos, clinicaId);
+      const divida = contas.length
+          ? `Este paciente deve ${formatarMoeda(total)} nesta unidade, em ${contas.length === 1 ? 'uma conta' : `${contas.length} contas`} em aberto. ${contas.length === 1 ? 'Ela vai junto: o' : 'Elas vão junto: o'} que for recebido depois entra no caixa da unidade nova.\n\n`
+          : '';
+      const aceitou = await showConfirm(`${divida}A equipe da unidade atual deixa de ver esta ficha. As consultas e o que já foi recebido continuam na unidade atual.`, {
+          title: `Transferir para ${nome}?`, type: 'warning', confirmLabel: 'Transferir', cancelLabel: 'Voltar',
+      });
+      return aceitou ? contas : null;
+  }
+
+  /** O paciente já está na unidade nova; as contas em aberto vão em seguida. Se não forem, a pessoa fica sabendo e pode insistir. */
+  async function levarContas(de: number, para: number) {
+      for (;;) {
+          try {
+              await levarContasEmAberto(id, de, para);
+              return;
+          } catch (e) {
+              const insistir = await showConfirm(`O paciente mudou de unidade, mas as contas em aberto continuam na antiga. ${fraseDeErro(e, 'Confira a internet.')}`, {
+                  title: 'As contas não foram junto', type: 'warning', confirmLabel: 'Tentar de novo', cancelLabel: 'Deixar assim',
+              });
+              if (!insistir) return;
           }
-          setFicha({ ...ficha, ...fichaAtualizada });
-          setModoEdicao(false);
-          registrarAudit({ acao: 'editou', entidade: 'paciente', entidade_id: String(id) });
-          showAlert('Dados salvos com sucesso!', { type: 'success' });
-      } catch (erro) {
-          const mensagem = erro instanceof Error ? erro.message : 'Falha ao salvar os dados.';
-          await showAlert('Erro ao salvar: ' + mensagem, { type: 'error' });
       }
   }
 
-  function handleExportarDados() {
+  /** Só o cadastro, e só as colunas que mudaram: a ficha clínica tem gravação própria (useFichaClinica). */
+  async function salvarTudo() {
+      if (salvandoCadastro || !cadastro) return;
+      const erro = erroNascimento ? `Nascimento: ${erroNascimento}` : validarPaciente(form);
+      if (erro) { await showAlert(erro, { type: 'warning' }); return; }
+      const mudancas = mudancasDoCadastro(cadastro, form);
+      if (Object.keys(mudancas).length === 0) { setModoEdicao(false); return; }
+      setSalvandoCadastro(true);
+      try {
+          const contas = 'clinica_id' in mudancas ? await confirmarTransferencia(mudancas.clinica_id) : [];
+          if (contas === null) return;
+          await passarConsultasParaDebito(contas);
+          const linha = await salvarCadastro(id, mudancas);
+          setCadastro(linha);
+          setForm(linha);
+          setModoEdicao(false);
+          registrarAudit({ acao: 'editou', entidade: 'paciente', entidade_id: id });
+          if (contas.length && clinicaId) {
+              await levarContas(clinicaId, Number(linha.clinica_id));
+              void recarregarDinheiro();
+          }
+          showAlert('Dados salvos com sucesso!', { type: 'success' });
+      } catch (e) {
+          await showAlert(fraseDeErro(e, 'Os dados não foram salvos. Confira a internet e tente de novo.'), { type: 'error' });
+      } finally {
+          setSalvandoCadastro(false);
+      }
+  }
+
+  /** O prontuário e o cadastro do paciente num arquivo só, para entregar a ele (LGPD). */
+  async function exportarDados() {
+      if (loading || !cadastro || exportando) return;
+      setExportando(true);
+      try {
+          await montarExportacao(cadastro);
+      } catch (e) {
+          await showAlert(fraseDeErro(e, 'O arquivo não foi gerado. Confira a internet e tente de novo.'), { type: 'error' });
+      } finally {
+          setExportando(false);
+      }
+  }
+
+  async function montarExportacao(linha: FormPaciente) {
+      // O que ainda estava por gravar entra no arquivo e no banco.
+      await salvarAgora();
+      const [orcamentos, proteses] = await Promise.all([
+          tabelas.from('orcamentos')
+              .select('status, valor_total, desconto, validade, observacoes, created_at, enviado_em, aprovado_em, recusado_em, orcamento_itens(procedimento, dente, quantidade, valor_unitario, valor_total)')
+              .eq('paciente_id', id),
+          tabelas.from('kanban_cartoes').select('tipo_protese, descricao, cor_dente, cor_gengiva, posicao, data_entrega, created_at').eq('paciente_id', id),
+      ]);
+      // Arquivo pela metade passaria por completo: ou vai tudo, ou diz que não deu.
+      if (orcamentos.error || proteses.error) throw orcamentos.error || proteses.error;
+      const { id: _id, clinica_id: _clinica, plano_id: _plano, foto_url: _foto, ...dadosCadastrais } = linha;
       const dados = {
           exportado_em: new Date().toISOString(),
           finalidade: 'Portabilidade de dados conforme LGPD (Lei 13.709/2018)',
-          paciente: {
-              nome: form.nome,
-              cpf: form.cpf,
-              telefone: form.telefone,
-              email: form.email,
-              data_nascimento: form.data_nascimento,
-              endereco: form.endereco,
-              observacoes: form.observacoes,
-          },
-          anamneses: anamnesesAnteriores,
-          odontograma: getOdontogramLegacySnapshot(),
+          clinica: cabecalho.nome,
+          paciente: { ...dadosCadastrais, convenio: planos?.find((p) => String(p.id) === String(linha.plano_id))?.nome ?? null },
+          ficha_medica: { condicoes: fichaClinica.condicoes, medicamentos: fichaClinica.medicamentos, observacoes: fichaClinica.observacoes, alergias: alertas.alergias },
+          anamneses,
+          evolucoes,
+          odontograma: { dentes: getOdontogramLegacySnapshot(), texto_livre: textoOdontogramaLivre },
           tratamentos,
-          marcacoes_hof: marcacoesHof,
-          documentos: documentos.map(d => ({ id: d.id, nome: d.nome, tipo: d.tipo, criado_em: d.criado_em })),
+          harmonizacao: { pontos: marcacoesHof, fotos: hofFotos.map(({ dataUrl: _url, embutida: _embutida, ...foto }) => foto) },
+          documentos: documentos.map((d) => (d.emitido
+              ? { ...d.emitido, cancelado_em: d.cancelado_em, cancelado_por: d.cancelado_por_nome, cancelado_motivo: d.cancelado_motivo }
+              : { nome: d.nome, tipo: d.tipo, tamanho: d.tamanho, enviado_em: d.criado_em })),
+          consultas: historico,
+          debitos,
+          orcamentos: orcamentos.data || [],
+          proteses: proteses.data || [],
       };
-      const json = JSON.stringify(dados, null, 2);
-      const blob = new Blob([json], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(dados, null, 2)], { type: 'application/json' }));
       const a = document.createElement('a');
-      const nomeArquivo = (form.nome || 'paciente').replace(/\s+/g, '_').toLowerCase();
       a.href = url;
-      a.download = `prontuario_paciente_${nomeArquivo}.json`;
+      a.download = `prontuario_paciente_${String(linha.nome || 'paciente').replace(/\s+/g, '_').toLowerCase()}.json`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      registrarAudit({ acao: 'exportou', entidade: 'paciente', entidade_id: String(id), detalhes: { tipo: 'lgpd_portabilidade' } });
+      registrarAudit({ acao: 'exportou', entidade: 'paciente', entidade_id: id, detalhes: { tipo: 'lgpd_portabilidade' } });
       showAlert('Os dados foram exportados em formato estruturado conforme a LGPD.', { type: 'success' });
   }
 
@@ -1550,361 +1393,177 @@ export default function PacienteDetalhe() {
       setOdontogramToothStatus(numDente, (atual === condicao ? 'normal' : condicao) as OdontoToothStatus);
   }
 
-  async function salvarOdontograma() {
-      setSavingOdo(true);
-      try {
-          const fichaAtualizada = await salvarFichaClinica(String(id), { odontograma: getOdontogramLegacySnapshot(), texto_livre: textoOdontogramaLivre, marcacoes_hof: marcacoesHof }, ficha);
-          setFicha({ ...ficha, ...fichaAtualizada });
-      } catch (error: any) {
-          showAlert('Erro ao salvar: ' + error.message, { type: 'error' });
-      }
-      setSavingOdo(false);
+  /** Sem dentes abre em branco: os marcados entram só por "Tratar marcações", senão uma limpeza daria as cáries como tratadas. */
+  function abrirNovoTratamento(dentes: number[] = []) {
+      setTratamentoAberto({ original: null, dentes });
+  }
+  const tratarMarcacoes = () => abrirNovoTratamento(marcacoesPendentes.map((m) => m.num));
+
+  /** Quem já cobra este tratamento: o orçamento aprovado (um débito para tudo) ou um débito só dele. */
+  function cobradoPor(t: TratamentoPaciente | null): 'orcamento' | 'debito' | null {
+      const valem = debitos.filter((d) => d.status !== 'cancelado');
+      if (t?.orcamento_id && valem.some((d) => d.orcamento_id === t.orcamento_id)) return 'orcamento';
+      return t && valem.some((d) => d.tratamento_id === t.id) ? 'debito' : null;
   }
 
-  const salvarFichaMedicaRapida = useCallback(async (fichaData: Record<string, unknown>, anamneseTexto: string) => {
-      try {
-          const payload = { ...fichaData };
-          LEGACY_CONDICOES.forEach((k) => delete payload[k]);
-          const fichaAtual = normalizarFichaMedica(form.ficha_medica || {});
-          const merged = { ...fichaAtual, ...payload, anamnese: anamneseTexto };
-          const modo = await modoDados();
-          if (modo === 'local') {
-              const salvo = await atualizar('pacientes', String(id), { ficha_medica: merged });
-              if (!salvo) throw new Error('Paciente não encontrado no banco local.');
-          } else {
-              const { error } = await tabelas.from('pacientes').update({
-                  ficha_medica: merged,
-              }).eq('id', id);
-              if (error) throw error;
-          }
-      } catch (error) {
-          const mensagem = error instanceof Error ? error.message : 'Falha ao salvar.';
-          showAlert('Erro ao salvar ficha médica: ' + mensagem, { type: 'error' });
-      }
-  }, [id, showAlert, form.ficha_medica]);
-
-  // Autosave odontograma (debounce 800ms)
-  useEffect(() => {
-      if (loading) return;
-      if (odontogramaFromServer.current) {
-          odontogramaFromServer.current = false;
-          return;
-      }
-      const timer = setTimeout(() => { salvarOdontograma(); }, 800);
-      return () => clearTimeout(timer);
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [teeth, textoOdontogramaLivre, loading]);
-
-  // Autosave ficha médica rápida (debounce 800ms)
-  useEffect(() => {
-      if (loading) return;
-      if (fichaFromServer.current) {
-          fichaFromServer.current = false;
-          return;
-      }
-      const timer = setTimeout(() => { salvarFichaMedicaRapida(ficha, form.anamnese || ''); }, 800);
-      return () => clearTimeout(timer);
-  }, [ficha, form.anamnese, loading, salvarFichaMedicaRapida]);
-
-  function abrirNovoTratamento(dentesPref?: number[]) {
-      const base = dentesPref?.length
-          ? marcacoesOdonto.filter((m) => dentesPref.includes(m.num))
-          : (marcacoesPendentes.length ? marcacoesPendentes : []);
-      const selecionados = base.map((m) => String(m.num));
-      const temPlano = selecionados.length > 0;
-      setTratEdit({
-          id: null,
-          dente: selecionados.join(', '),
-          procedimento: sugestaoUnica(base),
-          data: new Date().toISOString().split('T')[0],
-          status: temPlano ? 'planejado' : 'concluido',
-          valor: '',
-          observacoes: mesclarObservacaoOdontograma('', base),
-          agendarNaAgenda: false,
-          horaAgendamento: '09:00',
-          pagamentoPendente: false,
-          dentesSelecionados: selecionados,
-          atualizarOdontograma: base.some((m) => m.precisaTratamento),
-      });
-      setModalTrat(true);
-  }
-
-  function toggleDenteTratamento(num: string) {
-      const atual: string[] = tratEdit.dentesSelecionados?.length
-          ? tratEdit.dentesSelecionados
-          : parseDentesCampo(tratEdit.dente).map(String);
-      const next = atual.includes(num) ? atual.filter((n) => n !== num) : [...atual, num].sort((a, b) => Number(a) - Number(b));
-      const selecionadas = marcacoesOdonto.filter((m) => next.includes(String(m.num)));
-      setTratEdit({
-          ...tratEdit,
-          dentesSelecionados: next,
-          dente: next.join(', '),
-          observacoes: mesclarObservacaoOdontograma(tratEdit.observacoes, selecionadas),
-          procedimento: tratEdit.procedimento || sugestaoUnica(selecionadas),
-          atualizarOdontograma: selecionadas.some((m) => m.precisaTratamento),
+  function agendarTratamento(t: TratamentoPaciente, comDebitoNovo = false) {
+      setAgendar({
+          procedimento: t.procedimento,
+          observacoes: [t.dente ? `Dente ${t.dente}` : '', t.observacoes || ''].filter(Boolean).join('\n'),
+          data: t.data || undefined,
+          profissionalId: t.profissional_id ? String(t.profissional_id) : undefined,
+          tratamentoId: t.id,
+          // Coberto por orçamento ou débito: a consulta vale 0, para não cobrar de novo.
+          valor: comDebitoNovo || cobradoPor(t) ? 0 : t.valor,
       });
   }
 
-  async function salvarTratamento() {
-      if (!tratEdit.procedimento) { await showAlert('Informe o procedimento', { type: 'warning' }); return; }
-      if (salvandoTrat) return;
-      setSalvandoTrat(true);
-      try {
-          const modo = await modoDados();
-          const { agendarNaAgenda, horaAgendamento, pagamentoPendente, ...tratSemAgenda } = tratEdit;
-          // Status antes desta gravação: a comissão de "tratamento finalizado" sai só quando ele passa a concluído.
-          const statusAnterior = tratSemAgenda.id
-              ? tratamentos.find((t) => String(t.id) === String(tratSemAgenda.id))?.status ?? null
-              : null;
-          let salvo: TratamentoPaciente;
-          if (tratSemAgenda.id) {
-              salvo = await atualizarTratamento(String(tratSemAgenda.id), {
-                  procedimento: tratSemAgenda.procedimento,
-                  dente: tratSemAgenda.dente || null,
-                  valor: parseFloat(tratSemAgenda.valor) || 0,
-                  status: tratSemAgenda.status,
-                  data: tratSemAgenda.data || null,
-                  observacoes: tratSemAgenda.observacoes || null,
-              });
-              setTratamentos(tratamentos.map(t => t.id === salvo.id ? salvo : t));
-          } else {
-              salvo = await criarTratamento(String(id), form.clinica_id, {
-                  procedimento: tratSemAgenda.procedimento,
-                  dente: tratSemAgenda.dente || null,
-                  valor: parseFloat(tratSemAgenda.valor) || 0,
-                  status: tratSemAgenda.status,
-                  data: tratSemAgenda.data || null,
-                  observacoes: tratSemAgenda.observacoes || null,
-              });
-              setTratamentos([...tratamentos, salvo]);
-          }
-
-          // Comissões vivem apenas na nuvem. Offline o tratamento é salvo localmente e sincronizado.
-          const registrarComissao = modo !== 'local' || !semConexao();
-          const passouAConcluido = tratSemAgenda.status === 'concluido' && statusAnterior !== 'concluido';
-          if (registrarComissao && passouAConcluido && form.clinica_id) {
-              const user = await usuarioDaSessao();
-              let profId: string | number | null = null;
-              if (user) {
-                  const { data: prof } = await tabelas.from('profissionais').select('id').eq('user_id', user.id).maybeSingle();
-                  profId = prof?.id ?? null;
-              }
-              await registrarComissaoTratamentoFinalizado({
-                  clinicaId: form.clinica_id,
-                  profissionalId: profId,
-                  pacienteId: String(id),
-                  procedimento: tratSemAgenda.procedimento,
-                  valor: parseFloat(tratSemAgenda.valor) || 0,
-              });
-          }
-
-          let agendado = false;
-          let debitoCriado = false;
-          if (pagamentoPendente && parseFloat(tratSemAgenda.valor) > 0 && form.clinica_id) {
-              try {
-                  const valor = parseFloat(tratSemAgenda.valor) || 0;
-                  await criarDebitoManualCompat({
-                      paciente_id: id,
-                      clinica_id: form.clinica_id,
-                      descricao: tratSemAgenda.procedimento,
-                      valor,
-                      tratamento_id: salvo.id ? String(salvo.id) : null,
-                  });
-                  const debitosLista = await listarDebitosCompat(id);
-                  setDebitos(debitosLista);
-                  debitoCriado = true;
-              } catch (e) {
-                  const mensagem = e instanceof Error ? e.message : String(e);
-                  showAlert('Tratamento salvo, mas erro ao registrar débito: ' + mensagem, { type: 'warning' });
-              }
-          }
-
-          if (agendarNaAgenda && tratEdit.data) {
-              try {
-                  let clinicaId: string | null = form.clinica_id ? String(form.clinica_id) : null;
-                  if (!clinicaId && clinicas.length > 0) clinicaId = String(clinicas[0].id);
-                  if (!clinicaId) throw new Error('Paciente sem clínica vinculada.');
-                  const dataHoraISO = new Date(`${tratEdit.data}T${horaAgendamento || '09:00'}:00`).toISOString();
-                  const payload: Record<string, unknown> = {
-                      paciente_id: id,
-                      clinica_id: clinicaId,
-                      data_hora: dataHoraISO,
-                      procedimento: `Tratamento: ${tratEdit.procedimento}`,
-                      valor: parseFloat(tratEdit.valor) || 0,
-                      valor_final: parseFloat(tratEdit.valor) || 0,
-                      status: 'agendado',
-                      observacoes: tratEdit.observacoes || '',
-                  };
-                  if (modo === 'local') {
-                      await inserir('agendamentos', payload);
-                  } else {
-                      const { data: { session } } = await supabase.auth.getSession();
-                      const userId = session?.user?.id;
-                      let profId: string | null = null;
-                      if (userId) {
-                          const { data: prof } = await tabelas.from('profissionais').select('id').eq('user_id', userId).maybeSingle();
-                          profId = prof?.id || null;
-                      }
-                      if (profId) payload.profissional_id = profId;
-                      const { error: agErr } = await tabelas.from('agendamentos').insert([payload]);
-                      if (agErr) throw agErr;
-                  }
-                  agendado = true;
-              } catch (e) {
-                  const mensagem = e instanceof Error ? e.message : String(e);
-                  showAlert('Tratamento salvo, mas erro ao agendar: ' + mensagem, { type: 'warning' });
-              }
-          }
-
-          if (tratSemAgenda.status === 'concluido' && tratEdit.atualizarOdontograma) {
-              const dentes = parseDentesCampo(tratSemAgenda.dente);
-              const { next, changed } = aplicarTratamentoNoSnapshot(getOdontogramLegacySnapshot(), dentes);
-              if (changed) loadOdontogramFromLegacy(next);
-          }
-
-          setModalTrat(false);
-          const msg = agendado
-              ? 'Tratamento salvo e consulta marcada na agenda!'
-              : debitoCriado
-                  ? 'Tratamento salvo e débito registrado na aba Débitos.'
-                  : tratEdit.atualizarOdontograma && tratSemAgenda.status === 'concluido'
-                      ? 'Tratamento salvo e odontograma atualizado (cáries → tratado).'
-                      : 'Tratamento salvo com sucesso!';
-          showAlert(msg, { type: 'success' });
-      } catch (erro) {
-          const mensagem = erro instanceof Error ? erro.message : 'Falha ao salvar.';
-          await showAlert('Erro ao salvar tratamento: ' + mensagem, { type: 'error' });
-      } finally {
-          setSalvandoTrat(false);
+  async function aoSalvarTratamento(r: ResultadoDoTratamento) {
+      setTratamentoAberto(null);
+      setTratamentos((atuais) => maisNovoPrimeiro([r.tratamento, ...atuais.filter((t) => t.id !== r.tratamento.id)]));
+      const antes = montado.current ? getOdontogramLegacySnapshot() : odontograma;
+      const { next, changed: odontogramaMudou } = aplicarTratamentoNoSnapshot(antes, r.dentesTratados, r.dentesProntos);
+      if (!montado.current) {
+          // A pessoa saiu enquanto salvava, e o odontograma da tela já pode ser o de outro paciente: a marcação vai direto para a ficha deste.
+          const gravada = odontogramaMudou ? await mesclarFicha(id, diferencas({ odontograma: antes }, { odontograma: next })).catch(() => null) : { conflitos: [] };
+          if (!gravada || gravada.conflitos.length) void showAlert(`O tratamento de ${form.nome || 'um paciente'} foi salvo, mas o odontograma não mudou. Abra a ficha e confira os dentes.`, { type: 'warning' });
+          return;
       }
+      if (odontogramaMudou) loadOdontogramFromLegacy(next);
+      if (r.debitoCriado) void recarregarDinheiro();
+      // O débito criado agora ainda não voltou na lista: diz aqui, senão a consulta cobraria o mesmo valor.
+      if (r.agendar) { agendarTratamento(r.tratamento, r.debitoCriado); return; }
+
+      // Concluiu o tratamento com a consulta dele ainda aberta: oferece fechar a consulta também.
+      const consulta = r.concluiu
+          ? historico.find((h) => h.status === 'agendado' && h.tratamento_id === r.tratamento.id && hojeNoFuso(undefined, new Date(String(h.data_hora))) <= hojeNoFuso())
+          : undefined;
+      if (consulta) {
+          const quando = new Date(String(consulta.data_hora)).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+          const concluir = await showConfirm(`A consulta deste tratamento, de ${quando}, ainda está aberta na agenda.`, {
+              title: 'Concluir a consulta também?', type: 'success', confirmLabel: 'Concluir consulta', cancelLabel: 'Agora não',
+          });
+          if (concluir) setConcluirConsulta(Number(consulta.id));
+          return;
+      }
+      const tambem = [odontogramaMudou && 'odontograma atualizado', r.debitoCriado && 'débito registrado na aba Débitos'].filter(Boolean).join(' e ');
+      showAlert(tambem ? `Tratamento salvo, ${tambem}.` : 'Tratamento salvo com sucesso!', { type: 'success' });
   }
 
-  async function excluirTratamento(tid: string) {
-      if (!(await showConfirm('Excluir este tratamento?', { title: 'Excluir', type: 'error', confirmLabel: 'Excluir' }))) return;
+  async function excluirTratamento(t: TratamentoPaciente) {
+      const cobranca = cobradoPor(t);
+      if (cobranca === 'orcamento') {
+          await showAlert('Este tratamento veio de um orçamento aprovado. Para tirar, desfaça a aprovação em Orçamentos.', { type: 'warning' });
+          return;
+      }
+      const aviso = cobranca === 'debito' ? 'O débito dele continua na aba Débitos.' : 'Não dá para desfazer.';
+      if (!(await showConfirm(aviso, { title: 'Excluir este tratamento?', type: 'error', confirmLabel: 'Excluir' }))) return;
       try {
-          await excluirTratamentoDb(tid);
-          setTratamentos(tratamentos.filter(t => t.id !== tid));
-      } catch (e: any) {
-          await showAlert('Erro ao excluir: ' + (e.message || e), { type: 'error' });
+          await excluirTratamentoDb(t.id);
+          setTratamentos((atuais) => atuais.filter((x) => x.id !== t.id));
+      } catch (e) {
+          if (e instanceof MudouEmOutraTela) relerListas();
+          await showAlert(fraseDeErro(e, 'O tratamento não foi excluído. Tente de novo.'), { type: 'error' });
       }
   }
 
   // ===== HOF helpers =====
   function hofTipoInfo(key: string) { return HOF_TIPOS.find(t => t.key === key) || HOF_TIPOS[HOF_TIPOS.length - 1]; }
+  const escreverDose = (valor: number) => valor.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+  const lerDose = (dosagem: unknown) => parseFloat(String(dosagem || '').replace(',', '.')) || 0;
+  /** "0,3 mL": o protocolo guarda a dose com ponto, e quem lê espera vírgula. */
+  const doseDoPonto = (m: HofMarcacao) => [String(m.dosagem).replace(/^(\d+)\.(\d+)$/, '$1,$2'), m.unidade].filter(Boolean).join(' ');
 
   function handleFaceClick(e: MouseEvent<HTMLDivElement>) {
-      if (hofModo !== 'alterar') return;
+      if (hofModo !== 'alterar' || !temSessaoHof()) return;
       const rect = e.currentTarget.getBoundingClientRect();
       const x = ((e.clientX - rect.left) / rect.width) * 100;
       const y = ((e.clientY - rect.top) / rect.height) * 100;
+      const preenchendo = hofPopover.open && Boolean(hofTexto || hofDosagem || hofProduto);
       setHofPopover({ x, y, open: true });
+      // Tocar em outro lugar do rosto só muda o ponto de lugar: o que já foi escrito nele fica.
+      if (preenchendo) return;
       setHofTexto('');
       setHofDosagem('');
       setHofProduto('');
   }
 
   function salvarMarcacaoHof() {
-      if (!hofTexto.trim()) return;
+      if (!hofTexto.trim() || !temSessaoHof()) return;
       const tipoInfo = hofTipoInfo(hofTipoAtivo);
       const nova: HofMarcacao = {
-          id: Date.now().toString(), x: hofPopover.x, y: hofPopover.y,
-          texto: hofTexto.trim(), data: new Date().toISOString().split('T')[0],
+          id: crypto.randomUUID(), x: hofPopover.x, y: hofPopover.y,
+          texto: hofTexto.trim(), data: hojeNoFuso(),
           tipo: hofTipoAtivo, dosagem: hofDosagem.trim(), unidade: tipoInfo.unidadePadrao,
           produto: hofProduto.trim(), sessao: hofSessaoAtiva,
       };
-      setMarcacoesHof(prev => [...prev, nova]);
+      mudarMarcacoesHof((prev) => [...prev, nova]);
       setHofPopover({ x: 0, y: 0, open: false });
       setHofTexto(''); setHofDosagem(''); setHofProduto('');
   }
 
-  function excluirMarcacaoHof(mid: string) {
-      setMarcacoesHof(prev => prev.filter(m => m.id !== mid));
+  /** Ponto marcado hoje sai na hora: é correção. O de outro dia é registro, e a ficha salva sozinha: pergunta antes. */
+  async function excluirMarcacaoHof(ponto: HofMarcacao) {
+      if (ponto.data !== hojeNoFuso() && !(await showConfirm('Ele sai da ficha, e não dá para desfazer.', { title: `Excluir o ponto de ${formatarDia(ponto.data || ponto.sessao)}?`, type: 'error', confirmLabel: 'Excluir' }))) return;
+      mudarMarcacoesHof((prev) => prev.filter((m) => m.id !== ponto.id));
   }
 
   const hofSessoes = Array.from(new Set([...marcacoesHof.map(m => m.sessao || m.data), ...hofFotos.map(f => f.sessao)])).sort().reverse();
 
-  async function uploadHofFoto(e: any, angulo: string) {
-      const file: File = e.target.files?.[0];
-      if (!file || !file.type.startsWith('image/')) return;
-      const modo = await modoDados();
-      if (modo === 'local' && semConexao()) {
-          await showAlert('Sem internet: a foto não pode ser enviada agora. As marcações e observações do HOF continuam sendo salvas no banco local.', { type: 'warning' });
-          e.target.value = '';
+  async function uploadHofFoto(e: ChangeEvent<HTMLInputElement>, angulo: string) {
+      const campo = e.target;
+      const file = campo.files?.[0];
+      if (!file || !temSessaoHof()) { campo.value = ''; return; }
+      if (!file.type.startsWith('image/')) {
+          campo.value = '';
+          await showAlert('Envie a foto em JPG ou PNG.', { type: 'warning' });
+          return;
+      }
+      if (semArquivos()) {
+          campo.value = '';
+          await showAlert('Sem internet: a foto não pode ser enviada agora. As marcações do HOF continuam sendo salvas.', { type: 'warning' });
           return;
       }
       setEnviandoFoto(angulo);
       try {
-          const blobComprimido = await comprimirImagem(file);
-          const caminhoArquivo = `pacientes/${id}/hof/${Date.now()}_${angulo.replace(/[°\s]/g, '')}.jpg`;
-          try {
-              await enviarArquivoClinica(caminhoArquivo, blobComprimido, { contentType: 'image/jpeg' });
-          } catch (uploadErr: any) {
-              console.error('[HOF Upload] Erro ao enviar:', uploadErr);
-              showAlert(
-                  modo === 'local'
-                      ? 'Não foi possível enviar a foto. O envio precisa de internet; as demais informações do HOF continuam salvas localmente.'
-                      : 'Erro ao enviar foto: ' + (uploadErr?.message || uploadErr),
-                  { type: 'error' },
-              );
-              setEnviandoFoto(null); e.target.value = ''; return;
-          }
-          const nova: HofFoto = { id: Date.now().toString(), sessao: hofSessaoAtiva, angulo, dataUrl: urlHofDaSessao(blobComprimido), storagePath: caminhoArquivo, criado_em: new Date().toISOString() };
-          const novasFotos = [...hofFotos, nova];
-          setHofFotos(novasFotos);
-          try {
-              const fichaAtualizada = await salvarFichaClinica(String(id), { marcacoes_hof: marcacoesHof, hof_fotos: fotosHofParaSalvar(novasFotos) }, ficha);
-              setFicha({ ...ficha, ...fichaAtualizada });
-          } catch (updateErr: any) {
-              console.error('[HOF Update] Erro Supabase:', updateErr);
-              const msg = updateErr?.message || String(updateErr);
-              if (msg.includes('row-level security') || msg.includes('security policy')) {
-                  showAlert('Erro de permissão: Verifique as políticas RLS da tabela de pacientes no Supabase.', { type: 'error', title: 'Permissão Negada' });
-              } else {
-                  showAlert('Erro ao salvar foto no prontuário: ' + msg, { type: 'error' });
-              }
-              setEnviandoFoto(null); return;
-          }
-      } catch (err: any) {
-          console.error('[HOF] Erro inesperado:', err);
-          const msg = err?.message || String(err);
-          if (msg.includes('row-level security') || msg.includes('security policy')) {
-              showAlert('Erro de permissão: Verifique as configurações de segurança (RLS) no Supabase.', { type: 'error', title: 'Permissão Negada' });
+          const blob = await comprimirImagem(file);
+          const caminho = `pacientes/${id}/hof/${Date.now()}_${angulo.replace(/[°\s]/g, '')}.jpg`;
+          await enviarArquivoClinica(caminho, blob, { contentType: 'image/jpeg' });
+          const foto = { id: crypto.randomUUID(), sessao: hofSessaoAtiva, angulo, storagePath: caminho, criado_em: new Date().toISOString() };
+          if (montado.current) {
+              acrescentarFoto({ ...foto, dataUrl: urlHofDaSessao(blob) });
+              // Grava já: o arquivo subiu e a ficha precisa apontar para ele. Se falhar, a situação no alto avisa e tenta de novo.
+              void salvarAgora();
           } else {
-              showAlert('Erro ao processar foto: ' + msg, { type: 'error' });
+              // A pessoa saiu da ficha enquanto a foto subia: sem isto o arquivo ficaria solto, fora da ficha.
+              await mesclarFicha(id, [{ caminho: ['hof_fotos', { id: foto.id }], valor: foto }]);
           }
+      } catch (erro) {
+          await showAlert(fraseDoArquivo(erro, 'A foto não foi enviada. Confira a internet e tente de novo.'), { type: 'error' });
+      } finally {
+          setEnviandoFoto(null);
+          campo.value = '';
       }
-      setEnviandoFoto(null);
-      e.target.value = '';
   }
 
   async function excluirHofFoto(fid: string) {
-      const foto = hofFotos.find(f => f.id === fid);
-      const modo = await modoDados();
-      if (foto?.storagePath) {
-          if (modo === 'local') {
-              try {
-                  await apagarArquivosClinica([foto.storagePath]);
-              } catch {
-                  /* sem internet: o registro local sai agora e o arquivo remoto pode ser removido depois */
-              }
-          } else {
-              // Na nuvem, se o servidor recusar (modo de consulta, sem permissão, sem conexão), a foto
-              // fica onde está e a pessoa fica sabendo; nada de rejeição solta.
-              try {
-                  await apagarArquivosClinica([foto.storagePath]);
-              } catch (e) {
-                  showAlert(fraseDeErro(e, 'Não foi possível excluir a foto agora. Tente de novo.'), { type: 'error' });
-                  return;
-              }
-          }
-      }
-      const novasFotos = hofFotos.filter(f => f.id !== fid);
-      setHofFotos(novasFotos);
+      const foto = hofFotos.find((f) => f.id === fid);
+      if (!foto) return;
+      if (!(await showConfirm('A foto sai da ficha e o arquivo é apagado. Não dá para desfazer.', { title: 'Excluir esta foto?', type: 'error', confirmLabel: 'Excluir' }))) return;
+      const devolver = async (frase: string) => {
+          acrescentarFoto(foto);
+          await showAlert(frase, { type: 'error' });
+      };
+      // Primeiro a ficha, depois o arquivo: se a ficha não gravar, a foto não pode ficar sem imagem.
+      tirarFoto(fid);
+      if (!(await salvarAgora())) { await devolver('A foto não foi excluída, porque a ficha não salvou. Confira a internet e tente de novo.'); return; }
+      if (!foto.storagePath) return;
       try {
-          const fichaAtualizada = await salvarFichaClinica(String(id), { marcacoes_hof: marcacoesHof, hof_fotos: fotosHofParaSalvar(novasFotos) }, ficha);
-          setFicha({ ...ficha, ...fichaAtualizada });
-      } catch (e) {
-          showAlert(fraseDeErro(e, 'Não foi possível excluir a foto agora. Tente de novo.'), { type: 'error' });
+          await apagarArquivosClinica([foto.storagePath]);
+      } catch (erro) {
+          // No aplicativo sem internet o registro sai agora e o arquivo fica para depois.
+          if (semConexao()) return;
+          await devolver(`O arquivo da foto não foi apagado, e ela continua na ficha. ${fraseDoArquivo(erro, 'Tente de novo.')}`);
       }
   }
 
@@ -1915,7 +1574,7 @@ export default function PacienteDetalhe() {
       tiposUsados.forEach(tipo => {
           const retorno = HOF_RETORNO[tipo];
           if (!retorno) return;
-          const sessoesTipo = marcacoesHof.filter(m => m.tipo === tipo).map(m => m.sessao || m.data).sort().reverse();
+          const sessoesTipo = marcacoesHof.filter(m => m.tipo === tipo).map(m => m.sessao || m.data).filter(Boolean).sort().reverse();
           if (!sessoesTipo.length) return;
           const ultimaSessao = sessoesTipo[0];
           const vencimento = new Date(ultimaSessao + 'T12:00:00');
@@ -1933,7 +1592,7 @@ export default function PacienteDetalhe() {
       const procedimento = labels.length === 1 ? labels[0] : 'Harmonização orofacial';
       const linhas = marcas.map((m) => {
           const info = hofTipoInfo(m.tipo);
-          const dose = m.dosagem ? ` ${m.dosagem}${info.unidadePadrao ? ` ${info.unidadePadrao}` : ''}` : '';
+          const dose = m.dosagem ? ` ${doseDoPonto(m)}` : '';
           const produto = m.produto ? ` · ${m.produto}` : '';
           return `${info.label}${dose}${produto}${m.texto ? ` — ${m.texto}` : ''}`;
       });
@@ -1947,28 +1606,27 @@ export default function PacienteDetalhe() {
       };
   }
 
+  /** Os pontos já se salvam sozinhos; o botão confirma e oferece marcar a consulta. */
   async function salvarHof() {
+      if (savingHof) return;
       setSavingHof(true);
-      try {
-          const fichaAtualizada = await salvarFichaClinica(String(id), { marcacoes_hof: marcacoesHof, hof_fotos: fotosHofParaSalvar(hofFotos) }, ficha);
-          setFicha({ ...ficha, ...fichaAtualizada });
-          const daSessao = marcacoesHof.filter((m) => (m.sessao || m.data) === hofSessaoAtiva);
-          const marcas = daSessao.length ? daSessao : marcacoesHof;
-          setSavingHof(false);
-          if (!marcas.length) {
-              showAlert('Procedimento HOF salvo.', { type: 'success' });
-              return;
-          }
-          const agendar = await showConfirm(
-              'O procedimento foi salvo como demonstração. Quer agendar agora, sem sair desta tela?',
-              { title: 'Agendar procedimento?', type: 'success', confirmLabel: 'Agendar', cancelLabel: 'Agora não' },
-          );
-          if (!agendar) return;
-          setAgendaHof(resumoHofParaAgenda(marcas));
-      } catch (error: any) {
-          showAlert('Erro ao salvar HOF: ' + error.message, { type: 'error' });
-          setSavingHof(false);
+      const salvou = await salvarAgora();
+      setSavingHof(false);
+      if (!salvou) {
+          await showAlert('O procedimento ainda não foi salvo. Confira a internet: a ficha continua tentando.', { type: 'error' });
+          return;
       }
+      // Só a sessão escolhida vai para a agenda: com as outras junto, a consulta sairia com procedimentos de outro dia.
+      const marcas = marcacoesHof.filter((m) => (m.sessao || m.data) === hofSessaoAtiva);
+      if (!marcas.length) {
+          showAlert('Procedimento HOF salvo.', { type: 'success' });
+          return;
+      }
+      const marcar = await showConfirm(
+          'O procedimento foi salvo como demonstração. Quer agendar agora, sem sair desta tela?',
+          { title: 'Agendar procedimento?', type: 'success', confirmLabel: 'Agendar', cancelLabel: 'Agora não' },
+      );
+      if (marcar) setAgendar(resumoHofParaAgenda(marcas));
   }
 
   // ===== HOF Protocol Templates =====
@@ -2040,25 +1698,41 @@ export default function PacienteDetalhe() {
       ]},
   ];
   const [modalProtocolo, setModalProtocolo] = useState(false);
-  const [modalConsentimento, setModalConsentimento] = useState(false);
-  const [consentimentoAceito, setConsentimentoAceito] = useState(false);
+  const [pontoHof, setPontoHof] = useState<HofMarcacao | null>(null);
 
   function aplicarProtocolo(idx: number) {
+      if (!temSessaoHof()) return;
       const proto = HOF_PROTOCOLOS[idx];
-      const novas: HofMarcacao[] = proto.pontos.map((p, i) => {
-          const tipoInfo = hofTipoInfo(p.tipo);
-          return {
-              id: (Date.now() + i).toString(), x: p.x, y: p.y,
-              texto: p.texto, data: new Date().toISOString().split('T')[0],
-              tipo: p.tipo, dosagem: p.dosagem, unidade: tipoInfo.unidadePadrao,
-              produto: p.produto, sessao: hofSessaoAtiva,
-          };
-      });
-      setMarcacoesHof(prev => [...prev, ...novas]);
+      const novas: HofMarcacao[] = proto.pontos.map((p) => ({
+          id: crypto.randomUUID(), x: p.x, y: p.y,
+          texto: p.texto, data: hojeNoFuso(),
+          tipo: p.tipo, dosagem: p.dosagem, unidade: hofTipoInfo(p.tipo).unidadePadrao,
+          produto: p.produto, sessao: hofSessaoAtiva,
+      }));
+      mudarMarcacoesHof((prev) => [...prev, ...novas]);
       setModalProtocolo(false);
   }
 
+  /**
+   * Termo e PDF são da sessão escolhida: com todas juntas, o paciente autorizaria de novo o que já foi feito em outro dia.
+   * `null` = não há o que imprimir nela, e a pessoa já foi avisada.
+   */
+  function sessaoParaImprimir({ comFotos }: { comFotos: boolean }): { pontos: HofMarcacao[]; fotos: typeof hofFotos } | null {
+      if (!temSessaoHof()) return null;
+      const pontos = marcacoesHof.filter((m) => (m.sessao || m.data) === hofSessaoAtiva);
+      // A janela de impressão herda a origem do Ortus: só entra foto cujo objectURL foi criado nesta aba.
+      const fotos = comFotos ? hofFotos.filter((f) => f.sessao === hofSessaoAtiva && urlsHofDaSessao.current.has(f.dataUrl)) : [];
+      if (pontos.length || fotos.length) return { pontos, fotos };
+      const porCarregar = comFotos && hofFotos.some((f) => f.sessao === hofSessaoAtiva);
+      void showAlert(porCarregar
+          ? 'As fotos desta sessão ainda não carregaram. Espere um instante e tente de novo.'
+          : `Nada marcado na sessão de ${formatarDia(hofSessaoAtiva)}. ${marcacoesHof.length ? 'Marque os pontos ou escolha outra data em Sessão.' : 'Marque os pontos antes de imprimir.'}`, { type: 'warning' });
+      return null;
+  }
+
   function imprimirMapaHof() {
+      const sessao = sessaoParaImprimir({ comFotos: true });
+      if (!sessao) return;
       const svgRosto = `<svg viewBox="0 0 300 400" style="width:100%;height:100%;" xmlns="http://www.w3.org/2000/svg">
           <defs><linearGradient id="fg" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" stop-color="#e2e8f0" stop-opacity="0.3"/><stop offset="100%" stop-color="#cbd5e1" stop-opacity="0.15"/></linearGradient></defs>
           <ellipse cx="150" cy="195" rx="105" ry="140" fill="url(#fg)" stroke="#94a3b8" stroke-width="1.5"/>
@@ -2073,41 +1747,39 @@ export default function PacienteDetalhe() {
           <path d="M150 175 L150 215 M140 222 Q150 230 160 222" fill="none" stroke="#94a3b8" stroke-width="1.3" stroke-linecap="round"/>
           <path d="M120 260 Q135 250 150 252 Q165 250 180 260" fill="none" stroke="#94a3b8" stroke-width="1.3" stroke-linecap="round"/>
           <path d="M120 260 Q150 278 180 260" fill="none" stroke="#94a3b8" stroke-width="1.2" stroke-linecap="round"/>
-          ${marcacoesHof.map(m => {
+          ${sessao.pontos.map(m => {
               const ti = hofTipoInfo(m.tipo);
               return `<circle cx="${escapePrintHtml(Number(m.x) * 3)}" cy="${escapePrintHtml(Number(m.y) * 4)}" r="6" fill="${escapePrintHtml(ti.color)}" stroke="white" stroke-width="2"/>`;
           }).join('')}
       </svg>`;
 
-      const rows = marcacoesHof.map((m) => {
+      const rows = sessao.pontos.map((m) => {
           const ti = hofTipoInfo(m.tipo);
           return [
               `<span class="ortus-dot" style="background:${escapePrintHtml(ti.color)}"></span>`,
               `<strong style="color:${escapePrintHtml(ti.color)}">${escapePrintHtml(ti.label)}</strong>`,
               escapePrintHtml(m.texto),
-              escapePrintHtml(m.dosagem ? `${m.dosagem} ${m.unidade}` : '—'),
+              escapePrintHtml(m.dosagem ? doseDoPonto(m) : '—'),
               escapePrintHtml(m.produto || '—'),
-              escapePrintHtml(new Date(m.data + 'T12:00:00').toLocaleDateString('pt-BR')),
+              escapePrintHtml(formatarDia(m.data || m.sessao)),
           ];
       });
 
-      const legend = HOF_TIPOS.filter(t => marcacoesHof.some(m => m.tipo === t.key)).map(t =>
+      const legend = HOF_TIPOS.filter(t => sessao.pontos.some(m => m.tipo === t.key)).map(t =>
           `<span class="ortus-legend-item"><span class="ortus-dot" style="background:${escapePrintHtml(t.color)}"></span>${escapePrintHtml(t.label)}</span>`
       ).join('');
 
-      // A janela de impressão herda a origem do Ortus: só entra foto cujo objectURL foi criado nesta aba.
-      const fotosImpressao = hofFotos.filter((f) => urlsHofDaSessao.current.has(f.dataUrl));
-      const fotosHtml = fotosImpressao.length > 0 ? `
+      const fotosHtml = sessao.fotos.length > 0 ? `
           <div class="page-break"></div>
           <div class="ortus-section-title">Registro Fotográfico</div>
           <div class="ortus-photo-grid">
-              ${fotosImpressao.map(f => `<div class="ortus-photo-card">
+              ${sessao.fotos.map(f => `<div class="ortus-photo-card">
                   <img src="${escapePrintHtml(f.dataUrl)}" alt="${escapePrintHtml(f.angulo)}"/>
-                  <div class="ortus-photo-cap">${escapePrintHtml(f.angulo)} — ${escapePrintHtml(new Date(f.sessao + 'T12:00:00').toLocaleDateString('pt-BR'))}</div>
+                  <div class="ortus-photo-cap">${escapePrintHtml(f.angulo)} — ${escapePrintHtml(formatarDia(f.sessao))}</div>
               </div>`).join('')}
           </div>` : '';
 
-      printDocument({
+      imprimir({
           title: 'Mapa de Harmonização Orofacial',
           accentColor: '#9333ea',
           clinicSubtitle: 'Harmonização Orofacial (HOF)',
@@ -2117,6 +1789,7 @@ export default function PacienteDetalhe() {
               { label: 'CPF', value: form.cpf || '—' },
               { label: 'Telefone', value: form.telefone || '—' },
               { label: 'Email', value: form.email || '—' },
+              { label: 'Sessão', value: formatarDia(hofSessaoAtiva) },
           ],
           bodyHtml: `
             <div class="ortus-section-title">Mapa Facial</div>
@@ -2131,14 +1804,16 @@ export default function PacienteDetalhe() {
   }
 
   function gerarTermoConsentimentoHof() {
-      const tiposUsados = Array.from(new Set(marcacoesHof.map(m => m.tipo))).map(t => hofTipoInfo(t));
+      const sessao = sessaoParaImprimir({ comFotos: false });
+      if (!sessao) return;
+      const tiposUsados = Array.from(new Set(sessao.pontos.map(m => m.tipo))).map(t => hofTipoInfo(t));
       const listaProcedimentos = tiposUsados.map(t => `<li><strong style="color:${t.color}">${escapePrintHtml(t.label)}</strong></li>`).join('');
-      const produtosUsados = Array.from(new Set(marcacoesHof.filter(m => m.produto).map(m => m.produto)));
+      const produtosUsados = Array.from(new Set(sessao.pontos.filter(m => m.produto).map(m => m.produto)));
       const listaProdutos = produtosUsados.length
           ? produtosUsados.map(p => `<li>${escapePrintHtml(p)}</li>`).join('')
           : '<li><em>A definir no momento do procedimento</em></li>';
 
-      printDocument({
+      imprimir({
           title: 'Termo de Consentimento Livre e Esclarecido',
           accentColor: '#9333ea',
           clinicSubtitle: 'Harmonização Orofacial (HOF)',
@@ -2146,6 +1821,7 @@ export default function PacienteDetalhe() {
           meta: [
               { label: 'Paciente', value: form.nome || '—' },
               { label: 'CPF', value: form.cpf || '—' },
+              { label: 'Sessão', value: formatarDia(hofSessaoAtiva) },
           ],
           bodyHtml: `
             <div class="ortus-prose">
@@ -2169,37 +1845,47 @@ export default function PacienteDetalhe() {
       });
   }
 
-  const valorTotalOrcamento = tratamentos.reduce((acc: number, t: any) => acc + (parseFloat(t.valor) || 0), 0);
+  const tratamentosQueValem = tratamentos.filter((t) => t.status !== 'cancelado');
+  // O tratamento guarda o preço do item; o desconto é do orçamento. Sem ele, o papel do paciente mostraria mais do que o combinado.
+  const [orcamentosDosTratamentos, setOrcamentosDosTratamentos] = useState<{ id: string; valor_total: number | null; desconto: number | null }[]>([]);
+  useEffect(() => {
+      const ids = [...new Set(tratamentos.map((t) => t.orcamento_id).filter(Boolean))];
+      if (!ids.length) return;
+      let vivo = true;
+      // Se não der para ler, o total sai dizendo que está sem os descontos.
+      tabelas.from('orcamentos').select('id, valor_total, desconto').in('id', ids).then(({ data, error }: { data: unknown; error: unknown }) => {
+          if (vivo) setOrcamentosDosTratamentos(error ? [] : (data as typeof orcamentosDosTratamentos | null) || []);
+      });
+      return () => { vivo = false; };
+  }, [tratamentos]);
+  const totalTratamentos = totalDosTratamentos(tratamentosQueValem, orcamentosDosTratamentos);
 
   function formatarMoeda(v: number) {
       return v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
   }
 
   function imprimirOrcamento() {
+      const rotuloDoTotal = totalTratamentos.semDescontos ? 'Valor Total, sem descontos' : 'Valor Total';
       let secaoDiagnostico = '';
       if (visaoOdonto === 'livre' && textoOdontogramaLivre.trim()) {
           secaoDiagnostico = `
             <div class="ortus-section-title">Planejamento (Texto Livre)</div>
             <div class="ortus-prose">${escapePrintHtml(textoOdontogramaLivre)}</div>`;
       } else {
-          const dentesAlterados = Object.entries(odontograma).filter(([, st]) =>
-              st.cond !== 'normal' || Object.values(st.faces || {}).some(v => v && v !== 'higido')
-          );
+          const dentesAlterados = Object.entries(odontograma).filter(([, st]) => st.cond !== 'normal' || facesMarcadas(st).length > 0);
           if (dentesAlterados.length > 0) {
               const rows = dentesAlterados.map(([num, st]) => {
                   const detalhes: string[] = [];
                   if (st.cond !== 'normal') {
-                      const condLabel = TOOLS.find(t => t.key === st.cond)?.label || st.cond;
+                      const condLabel = labelCondicao(st.cond, jaFeito(st));
                       const condColor = TOOLS.find(t => t.key === st.cond)?.color || '#64748b';
                       detalhes.push(`<span class="ortus-legend-item"><span class="ortus-dot" style="background:${condColor}"></span>${escapePrintHtml(condLabel)}</span>`);
                   }
-                  Object.entries(st.faces || {}).forEach(([f, v]) => {
-                      if (v && v !== 'higido') {
-                          const fLabel = FACE_LABELS[f as Face] || f;
-                          const fColor = FACE_COLORS[v as FaceStatus] || '#64748b';
-                          const vLabel = TOOLS.find(t => t.key === v)?.label || v;
-                          detalhes.push(`<span class="ortus-legend-item"><span class="ortus-dot" style="background:${fColor}"></span>${escapePrintHtml(vLabel)} — ${escapePrintHtml(fLabel)}</span>`);
-                      }
+                  facesMarcadas(st).forEach(([f, v]) => {
+                      const fLabel = FACE_LABELS[f] || f;
+                      const fColor = FACE_COLORS[v] || '#64748b';
+                      const vLabel = TOOLS.find(t => t.key === v)?.label || v;
+                      detalhes.push(`<span class="ortus-legend-item"><span class="ortus-dot" style="background:${fColor}"></span>${escapePrintHtml(vLabel)} — ${escapePrintHtml(fLabel)}</span>`);
                   });
                   return [`<strong>${escapePrintHtml(num)}</strong>`, detalhes.join(' ')];
               });
@@ -2210,29 +1896,32 @@ export default function PacienteDetalhe() {
       }
 
       let secaoTratamentos = '';
-      if (tratamentos.length > 0) {
-          const rows = tratamentos.map((t: any) => {
+      if (tratamentosQueValem.length > 0) {
+          const rows = tratamentosQueValem.map((t: any) => {
               const val = parseFloat(t.valor) || 0;
               const statusCls = t.status === 'concluido' ? 'concluido' : t.status === 'andamento' ? 'andamento' : 'planejado';
               return [
                   escapePrintHtml(t.dente || '—'),
                   escapePrintHtml(t.procedimento),
-                  `<span class="ortus-status ${statusCls}">${escapePrintHtml(t.status)}</span>`,
+                  `<span class="ortus-status ${statusCls}">${escapePrintHtml(ROTULO_STATUS_TRATAMENTO[t.status] || t.status)}</span>`,
                   `<strong>${escapePrintHtml(formatarMoeda(val))}</strong>`,
               ];
           });
           secaoTratamentos = `
             <div class="ortus-section-title">Tratamentos Propostos</div>
             ${printTable(['Dente', 'Procedimento', 'Status', 'Valor'], rows, { numCols: [3] })}
-            <table class="ortus-table"><tbody><tr class="ortus-total-row">
-              <td colspan="3" class="num">Valor Total</td>
-              <td class="num">${escapePrintHtml(formatarMoeda(valorTotalOrcamento))}</td>
+            <table class="ortus-table"><tbody>${totalTratamentos.desconto > 0 ? `
+              <tr><td colspan="3" class="num">Subtotal</td><td class="num">${escapePrintHtml(formatarMoeda(totalTratamentos.soma))}</td></tr>
+              <tr><td colspan="3" class="num">Desconto do orçamento</td><td class="num">− ${escapePrintHtml(formatarMoeda(totalTratamentos.desconto))}</td></tr>` : ''}
+              <tr class="ortus-total-row">
+              <td colspan="3" class="num">${rotuloDoTotal}</td>
+              <td class="num">${escapePrintHtml(formatarMoeda(totalTratamentos.total))}</td>
             </tr></tbody></table>`;
       } else {
           secaoTratamentos = `<div class="ortus-section-title">Tratamentos Propostos</div><p><em>Nenhum tratamento registrado.</em></p>`;
       }
 
-      printDocument({
+      imprimir({
           title: 'Ficha Clínica e Orçamento',
           accentColor: '#2563eb',
           toolbarLabel: `Orçamento — ${form.nome}`,
@@ -2242,152 +1931,10 @@ export default function PacienteDetalhe() {
               { label: 'Telefone', value: form.telefone || '—' },
               { label: 'Email', value: form.email || '—' },
           ],
-          kpis: tratamentos.length > 0 ? [{ label: 'Valor Total', value: formatarMoeda(valorTotalOrcamento), variant: 'entrada' }] : undefined,
+          kpis: tratamentosQueValem.length > 0 ? [{ label: rotuloDoTotal, value: formatarMoeda(totalTratamentos.total), variant: 'entrada' }] : undefined,
           bodyHtml: secaoDiagnostico + secaoTratamentos,
           footerNote: 'Este documento não possui valor fiscal. Gerado pelo Sistema ORTUS.',
       });
-  }
-
-  // ===== ANAMNESE helpers =====
-  function formatarDataAnamnese(iso?: string | null) {
-      if (!iso) return '—';
-      return new Date(iso).toLocaleString('pt-BR');
-  }
-
-  function selecionarModeloAnamnese(modelo_id: string) {
-      const m = modelosAnamnese.find(x => x.id === modelo_id);
-      const respostasIniciais: Record<string, RespostaAnamnese> = {};
-      m?.perguntas.forEach(p => { respostasIniciais[p.id] = respostaInicial(p.tipo); });
-      setLinkAnamnesePaciente(null);
-      setAnamneseAtual((prev: any) => ({
-          ...prev,
-          modelo_id,
-          data: prev.data || new Date().toISOString().split('T')[0],
-          respostas: prev.id ? respostasIniciais : respostasIniciais,
-      }));
-  }
-
-  function editarAnamnese(a: any) {
-      setAnamnesePreview(null);
-      setLinkAnamnesePaciente(null);
-      setAnamneseAtual({
-          id: a.id,
-          modelo_id: a.modelo_id,
-          data: a.data || new Date().toISOString().split('T')[0],
-          preenchido_por: a.preenchido_por || 'profissional',
-          respostas: { ...(a.respostas || {}) },
-      });
-      setModalAnamnese(true);
-  }
-
-  function abrirNovaAnamnese() {
-      setLinkAnamnesePaciente(null);
-      setAnamneseAtual({ id: null, modelo_id: '', data: new Date().toISOString().split('T')[0], preenchido_por: 'profissional', respostas: {} });
-      setModalAnamnese(true);
-  }
-
-  async function salvarAnamnese() {
-      if (!anamneseAtual.modelo_id) { await showAlert('Selecione um modelo de anamnese.', { type: 'warning' }); return; }
-      const modelo = modelosAnamnese.find(m => m.id === anamneseAtual.modelo_id);
-      if (!modelo) { await showAlert('Modelo não encontrado.', { type: 'error' }); return; }
-      const payload = {
-          modelo_id: anamneseAtual.modelo_id,
-          modelo_nome: modelo.nome,
-          data: anamneseAtual.data,
-          preenchido_por: anamneseAtual.preenchido_por,
-          respostas: anamneseAtual.respostas,
-          perguntas_snapshot: modelo.perguntas,
-      };
-      try {
-          if (anamneseAtual.id) {
-              const atualizada = await atualizarAnamnese(anamneseAtual.id, payload);
-              setAnamnesesAnteriores(anamnesesAnteriores.map(a => a.id === atualizada.id ? atualizada : a));
-              showAlert('Anamnese atualizada com sucesso!', { type: 'success' });
-          } else {
-              const salva = await criarAnamnese(String(id), payload);
-              setAnamnesesAnteriores([salva, ...anamnesesAnteriores]);
-              showAlert('Anamnese salva com sucesso!', { type: 'success' });
-          }
-      } catch (error: any) {
-          await showAlert('Erro: ' + error.message, { type: 'error' });
-          return;
-      }
-      setAnamneseAtual({ id: null, modelo_id: '', data: new Date().toISOString().split('T')[0], preenchido_por: 'profissional', respostas: {} });
-      setModalAnamnese(false);
-  }
-
-  async function gerarLinkAnamnesePaciente() {
-      if (!anamneseAtual.modelo_id) {
-          await showAlert('Selecione um modelo de anamnese.', { type: 'warning' });
-          return;
-      }
-      const modo = await modoDados();
-      if (modo === 'local' && semConexao()) {
-          await showAlert('Gerar o link de anamnese precisa de internet. A anamnese pode ser preenchida e salva normalmente offline; o link pode ser gerado quando a conexão voltar.', { type: 'warning' });
-          return;
-      }
-      setGerandoLinkAnamnese(true);
-      try {
-          const link = await gerarLinkAnamnesePacienteApi(String(id), anamneseAtual.modelo_id, form.clinica_id);
-          setLinkAnamnesePaciente(link);
-      } catch (error) {
-          const mensagem = error instanceof Error ? error.message : String(error);
-          await showAlert(
-              modo === 'local'
-                  ? 'Não foi possível gerar o link de anamnese. Essa ação precisa de internet; a anamnese salva continua disponível offline.'
-                  : 'Erro: ' + mensagem,
-              { type: 'error' },
-          );
-      }
-      setGerandoLinkAnamnese(false);
-  }
-
-  async function copiarLinkAnamnese() {
-      if (!linkAnamnesePaciente?.url) return;
-      try {
-          await navigator.clipboard.writeText(linkAnamnesePaciente.url);
-          showAlert('Link copiado!', { type: 'success' });
-      } catch {
-          showAlert('Não foi possível copiar. Selecione e copie manualmente.', { type: 'warning' });
-      }
-  }
-
-  function emitirAnamnese(anamnese?: any) {
-      const a = anamnese || (() => {
-          if (!anamneseAtual.modelo_id) { showAlert('Selecione e preencha uma anamnese antes de emitir.', { type: 'warning' }); return null; }
-          const modelo = modelosAnamnese.find(m => m.id === anamneseAtual.modelo_id);
-          return modelo ? { ...anamneseAtual, modelo_nome: modelo.nome, perguntas_snapshot: modelo.perguntas } : null;
-      })();
-      if (!a) return;
-      const dataFmt = new Date(a.data).toLocaleDateString('pt-BR');
-      const linhas = (a.perguntas_snapshot || []).map((p: any) =>
-          printQaBlock(p.label, formatarRespostaAnamnese(a.respostas?.[p.id]))
-      ).join('');
-      const assinatura = a.preenchido_por === 'paciente' ? 'Assinatura do Paciente' : 'Assinatura do Profissional';
-
-      printDocument({
-          title: 'Ficha de Anamnese',
-          accentColor: '#1e40af',
-          toolbarLabel: `Anamnese — ${form.nome}`,
-          meta: [
-              { label: 'Paciente', value: (form.nome || '').toUpperCase() },
-              { label: 'CPF', value: form.cpf || '—' },
-              { label: 'Data', value: dataFmt },
-              { label: 'Modelo', value: a.modelo_nome || '—' },
-              { label: 'Preenchido por', value: a.preenchido_por === 'paciente' ? 'Paciente' : 'Profissional' },
-          ],
-          bodyHtml: linhas + printSignatureBlock([assinatura]),
-      });
-  }
-
-  async function excluirAnamnese(aid: string) {
-      if (!(await showConfirm('Excluir esta anamnese?', { title: 'Excluir', type: 'error', confirmLabel: 'Excluir' }))) return;
-      try {
-          await excluirAnamneseDb(aid);
-          setAnamnesesAnteriores(anamnesesAnteriores.filter(a => a.id !== aid));
-      } catch (e: any) {
-          await showAlert('Erro ao excluir: ' + (e.message || e), { type: 'error' });
-      }
   }
 
   // ===== DOCUMENTOS helpers =====
@@ -2396,9 +1943,8 @@ export default function PacienteDetalhe() {
       if (!file) return;
       const rejeicao = validarArquivoDocumento(file);
       if (rejeicao) { showAlert(rejeicao, { type: 'warning' }); e.target.value = ''; return; }
-      const modo = await modoDados();
-      if (modo === 'local' && semConexao()) {
-          await showAlert('Sem internet: não é possível anexar arquivos agora. O documento não foi enviado; o restante da ficha continua funcionando offline.', { type: 'warning' });
+      if (semArquivos()) {
+          await showAlert('Sem internet: o documento não pode ser enviado agora.', { type: 'warning' });
           e.target.value = '';
           return;
       }
@@ -2413,68 +1959,83 @@ export default function PacienteDetalhe() {
           let finalExt = ext;
 
           if (isImg) {
-              blob = await comprimirImagem(file);
-              contentType = 'image/jpeg';
-              finalExt = 'jpg';
+              const imagem = await imagemParaGuardar(file);
+              blob = imagem.arquivo;
+              contentType = imagem.tipo;
+              finalExt = imagem.extensao;
           }
 
           const caminhoArquivo = `pacientes/${id}/documentos/${timestamp}_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_').substring(0, 60)}.${finalExt}`;
           try {
               await enviarArquivoClinica(caminhoArquivo, blob, { contentType });
           } catch (uploadErr) {
-              const mensagem = uploadErr instanceof Error ? uploadErr.message : String(uploadErr);
-              showAlert(
-                  modo === 'local'
-                      ? 'Não foi possível anexar o arquivo. O envio de documentos precisa de internet; o restante da ficha continua funcionando offline.'
-                      : 'Erro ao enviar: ' + mensagem,
-                  { type: 'error' },
-              );
+              await showAlert(fraseDoArquivo(uploadErr, 'O arquivo não foi enviado. Confira a internet e tente de novo.'), { type: 'error' });
               setUploadingDoc(false); e.target.value = ''; return;
           }
 
-          const salvo = await criarDocumento(String(id), {
+          // A lista abre com uma cópia pequena: baixar a original de cada foto seriam dezenas de megas no celular. Se ela não subir, a lista usa a original.
+          const pequena = isImg ? await miniatura(blob) : null;
+          const temMiniatura = pequena !== null && pequena.size * 2 < blob.size
+              && await enviarArquivoClinica(caminhoDaMiniatura(caminhoArquivo), pequena, { contentType: 'image/jpeg' }).then(() => true, () => false);
+
+          const salvo = await criarDocumento(id, {
               nome: file.name,
               tipo: file.type,
               storage_path: caminhoArquivo,
-              meta: { isImg, isPdf, tamanho: blob.size },
+              meta: { isImg, isPdf, tamanho: blob.size, ...(temMiniatura ? { temMiniatura } : {}) },
           });
           // Prévia com o tipo da lista segura, não com o que o navegador declarou para o arquivo escolhido.
           const previewVista = vistaDoDocumento(contentType);
-          const previewUrl = previewVista !== 'baixar' ? URL.createObjectURL(new Blob([blob], { type: contentType })) : undefined;
+          const previewUrl = previewVista !== 'baixar' ? URL.createObjectURL(pequena ?? new Blob([blob], { type: contentType })) : undefined;
           if (previewUrl) previewsDocumento.current.push(previewUrl);
-          setDocumentos([...documentos, { ...salvo, isImg, isPdf, previewUrl, previewVista }]);
+          setDocumentos((atuais) => [{ ...salvo, isImg, isPdf, previewUrl, previewVista }, ...atuais]);
       } catch (err) {
-          const mensagem = err instanceof Error ? err.message : String(err);
-          showAlert('Erro ao processar arquivo: ' + mensagem, { type: 'error' });
+          await showAlert(fraseDoArquivo(err, 'O documento não foi salvo na ficha. Confira a internet e envie de novo.'), { type: 'error' });
       }
       setUploadingDoc(false);
       e.target.value = '';
   }
 
   async function excluirDocumento(did: string) {
-      if (!(await showConfirm('Excluir este documento?', { title: 'Excluir', type: 'error', confirmLabel: 'Excluir' }))) return;
-      const doc = documentos.find(d => d.id === did);
-      const modo = await modoDados();
+      if (!(await showConfirm('O arquivo é apagado. Não dá para desfazer.', { title: 'Excluir este documento?', type: 'error', confirmLabel: 'Excluir' }))) return;
+      const doc = documentos.find((d) => d.id === did);
+      let caminho: string | null | undefined;
       try {
-          const { storage_path } = await excluirDocumentoDb(did);
-          const path = storage_path || doc?.storagePath;
-          if (path) {
-              if (modo === 'local') {
-                  try {
-                      await apagarArquivosClinica([path]);
-                  } catch {
-                      /* sem internet: o registro local sai agora e o arquivo remoto pode ser removido depois */
-                  }
-              } else {
-                  await apagarArquivosClinica([path]);
-              }
-          }
-          if (doc?.previewUrl) URL.revokeObjectURL(doc.previewUrl);
-          setDocumentos(documentos.filter(d => d.id !== did));
+          caminho = (await excluirDocumentoDb(did)).storage_path || doc?.storagePath;
       } catch (e) {
-          const mensagem = e instanceof Error ? e.message : String(e);
-          await showAlert('Erro ao excluir: ' + mensagem, { type: 'error' });
+          if (e instanceof MudouEmOutraTela) relerListas();
+          await showAlert(fraseDeErro(e, 'O documento não foi excluído. Tente de novo.'), { type: 'error' });
+          return;
       }
+      if (doc?.previewUrl) URL.revokeObjectURL(doc.previewUrl);
+      setDocumentos((atuais) => atuais.filter((d) => d.id !== did));
+      if (!caminho) return;
+      try {
+          await apagarArquivosClinica([caminho, ...(doc?.temMiniatura ? [caminhoDaMiniatura(caminho)] : [])]);
+      } catch {
+          // No aplicativo sem internet o arquivo fica para depois; o registro já saiu.
+          if (!semConexao()) await showAlert('O documento saiu da ficha, mas o arquivo dele não pôde ser apagado agora.', { type: 'warning' });
+      }
+  }
+
+  /** Segunda via: tudo sai da cópia guardada, inclusive a clínica como era e a data da primeira. */
+  function reimprimir(d: DocumentoNaTela) {
+      if (d.emitido) abrirImpressao(impressaoDoEmitido(d.emitido, { segundaVia: true, cancelamento: d }));
+  }
+
+  function abrirEmitir(partida: { tipo: DocumentoEmitido['tipo']; texto: string } | null = null) {
+      // Sem o cabeçalho da clínica o documento sairia incompleto.
+      if (!clinicaId) {
+          void showAlert('Este paciente está sem clínica. Escolha a clínica na aba Dados antes de emitir.', { type: 'warning' });
+          return;
+      }
+      if (!daClinica) {
+          setTentativaClinica((n) => n + 1);
+          void showAlert('Os dados da clínica ainda não carregaram. Tente de novo em instantes.', { type: 'warning' });
+          return;
+      }
+      setEmitir({ partida });
+      void conferirAlergias();
   }
 
   /**
@@ -2502,13 +2063,7 @@ export default function PacienteDetalhe() {
               return { nome: d.nome || 'Arquivo', url, isImg: vista === 'imagem', isPdf: vista === 'pdf' };
           });
       } catch (e) {
-          const mensagem = e instanceof Error ? e.message : '';
-          await showAlert(
-              semConexao()
-                  ? 'Sem internet: este arquivo não está disponível offline. Ele será aberto quando a conexão voltar.'
-                  : mensagem || 'Não foi possível abrir o arquivo.',
-              { type: 'error' },
-          );
+          await showAlert(semConexao() ? SEM_ARQUIVO : fraseDoArquivo(e, 'Não foi possível abrir o arquivo. Tente de novo.'), { type: 'error' });
       }
   }
 
@@ -2529,13 +2084,7 @@ export default function PacienteDetalhe() {
           a.click();
           URL.revokeObjectURL(url);
       } catch (e) {
-          const mensagem = e instanceof Error ? e.message : '';
-          await showAlert(
-              semConexao()
-                  ? 'Sem internet: este arquivo não está disponível offline. O download pode ser feito quando a conexão voltar.'
-                  : mensagem || 'Não foi possível baixar o arquivo.',
-              { type: 'error' },
-          );
+          await showAlert(semConexao() ? SEM_ARQUIVO : fraseDoArquivo(e, 'Não foi possível baixar o arquivo. Tente de novo.'), { type: 'error' });
       }
   }
 
@@ -2543,172 +2092,46 @@ export default function PacienteDetalhe() {
       setOrdemDocs((atual) => atual.campo === campo ? { campo, dir: atual.dir === 'asc' ? 'desc' : 'asc' } : { campo, dir: 'asc' });
   }
 
+  /** Embaixo do nome, no aplicativo: o anexo ainda não chegou ao site. */
+  function envioDoArquivo(d: DocumentoNaTela) {
+      const envio = d.storagePath ? aEnviar.get(d.storagePath) : undefined;
+      if (!envio) return null;
+      return (
+          <span className="block text-[11px] font-normal text-neutral-500">
+              {envio.parado ? envio.frase || 'O arquivo não foi enviado.' : semConexao() ? 'Guardado neste computador. Vai para o site quando a internet voltar.' : 'Enviando…'}
+              {envio.parado && <button type="button" onClick={() => { void tentarArquivoUI(d.storagePath || undefined).catch(() => undefined).then(conferirEnvio); }} className="alvo-toque ml-1 font-medium text-neutral-900 underline underline-offset-2">Tentar de novo</button>}
+          </span>
+      );
+  }
+
+  const dataHora = (iso?: string | null) => (iso ? new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—');
+
+  function menuDoEmitido(d: DocumentoNaTela) {
+      const { emitido } = d;
+      if (!emitido) return null;
+      return (
+          <MenuPontos
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 sm:h-8 sm:w-8"
+              itens={[
+                  { id: 'reimprimir', label: 'Reimprimir', onClick: () => reimprimir(d) },
+                  { id: 'repetir', label: 'Emitir de novo', onClick: () => abrirEmitir({ tipo: emitido.tipo, texto: emitido.texto }) },
+                  ...(d.cancelado_em ? [] : [{ id: 'cancelar', label: 'Cancelar documento', perigo: true, onClick: () => setCancelandoDoc(d) }]),
+              ]}
+          />
+      );
+  }
+
   function documentosOrdenados() {
       return [...documentos].sort((a, b) => {
-          const valor = (d: any) => ordemDocs.campo === 'nome' ? (d.nome || '') : ordemDocs.campo === 'tamanho' ? Number(d.tamanho || 0) : (d.criado_em || '');
-          const cmp = typeof valor(a) === 'number' ? valor(a) - valor(b) : String(valor(a)).localeCompare(String(valor(b)), 'pt-BR', { sensitivity: 'base' });
+          const valor = (d: DocumentoNaTela) => ordemDocs.campo === 'nome' ? (d.nome || '') : ordemDocs.campo === 'tamanho' ? Number(d.tamanho || 0) : (d.criado_em || '');
+          const cmp = ordemDocs.campo === 'tamanho' ? Number(valor(a)) - Number(valor(b)) : String(valor(a)).localeCompare(String(valor(b)), 'pt-BR', { sensitivity: 'base' });
           return ordemDocs.dir === 'asc' ? cmp : -cmp;
       });
   }
 
-  async function abrirModalReceber(debito: any) {
-      const modo = await modoDados();
-      let taxas: TaxaMaquininha[] = [];
-      if (form.clinica_id) {
-          if (modo === 'local') {
-              const salvas = await lerConfigLocal<TaxaMaquininha[]>(String(form.clinica_id), 'taxas_maquininha', TAXAS_MAQUININHA_PADRAO);
-              taxas = normalizarTaxasMaquininha(salvas).filter((taxa) => taxa.ativo);
-          } else {
-              taxas = await carregarTaxasAtivas(form.clinica_id);
-          }
-      }
-      const bruto = Number(debito?.valor_final ?? debito?.valor) || 0;
-      setTaxasRecebimento(taxas);
-      setRepassarTaxas(false);
-      setPartesPagamento([{ key: '1', forma: 'pix', parcelas: 1, valor: bruto ? bruto.toFixed(2) : '' }]);
-      setModalReceber(debito);
-  }
-
-  function atualizarPartePagamento(key: string, patch: Partial<{ forma: FormaRecebimento; parcelas: number; valor: string }>) {
-      setPartesPagamento((atual) => atual.map((parte) => {
-          if (parte.key !== key) return parte;
-          const proxima = { ...parte, ...patch };
-          if (patch.forma && !formaEhCredito(patch.forma)) proxima.parcelas = 1;
-          return proxima;
-      }));
-  }
-
-  function adicionarPartePagamento() {
-      if (partesPagamento.length >= 5) return;
-      const bruto = Number(modalReceber?.valor_final ?? modalReceber?.valor) || 0;
-      const usado = partesPagamento.reduce((soma, parte) => soma + (parseFloat(parte.valor.replace(',', '.')) || 0), 0);
-      const falta = Math.max(0, bruto - usado);
-      setPartesPagamento((atual) => [...atual, { key: String(Date.now()), forma: 'dinheiro', parcelas: 1, valor: falta ? falta.toFixed(2) : '' }]);
-  }
-
-  async function confirmarRecebimento() {
-      if (!modalReceber) return;
-      const bruto = Number(modalReceber.valor_final ?? modalReceber.valor) || 0;
-      const partesBase = partesPagamento.map((parte) => ({
-          ...parte,
-          base: parseFloat(parte.valor.replace(',', '.')) || 0,
-          taxa: taxaDaForma(taxasRecebimento, parte.forma, parte.parcelas),
-      })).filter((parte) => parte.base > 0);
-      const partes: ParteRecebimento[] = partesBase.map((parte) => {
-          const percentual = parte.taxa?.taxa_percentual || 0;
-          const valor = repassarTaxas && percentual > 0 && percentual < 100
-              ? Math.round((parte.base / (1 - percentual / 100)) * 100) / 100
-              : parte.base;
-          return { taxaId: parte.taxa?.id, valor };
-      });
-      const soma = partesBase.reduce((total, parte) => total + parte.base, 0);
-      if (bruto > 0 && Math.abs(soma - bruto) > 0.009) {
-          showAlert(`A soma das formas (R$ ${soma.toFixed(2)}) precisa fechar o total de R$ ${bruto.toFixed(2)}.`, { type: 'warning' });
-          return;
-      }
-      setRecebendo(true);
-      try {
-          const { comissaoLancamentos } = await receberDebitoCompat(
-              { ...modalReceber, clinica_id: form.clinica_id },
-              partes[0]?.taxaId,
-              taxasRecebimento,
-              partes,
-          );
-          const agId = modalReceber.agendamento_id ?? modalReceber.id;
-          setDebitos((prev) => prev.filter((d) => d.id !== modalReceber.id));
-          setRegistrosDebito((prev) => prev.map((d) => String(d.id) === String(modalReceber.id) ? { ...d, status: 'pago', data_pagamento: new Date().toISOString() } : d));
-          if (modalReceber.origem === 'agendamento' || modalReceber.agendamento_id) {
-              const pagoEm = new Date().toISOString();
-              setHistorico((prev) => prev.map((h) => h.id === agId ? { ...h, status: 'concluido', data_pagamento: pagoEm } : h));
-          }
-          setModalReceber(null);
-          const msgComissao = comissaoLancamentos > 0 ? ` Comissão registrada (${comissaoLancamentos} regra(s)).` : '';
-          showAlert(`Pagamento registrado.${msgComissao}`, { type: 'success' });
-      } catch (e) {
-          // Modo de consulta e "já recebido" têm frase própria; o resto vira frase fixa.
-          showAlert(fraseDeErro(e, 'Não foi possível registrar o pagamento. Confira a conexão e tente de novo.'), { type: 'error' });
-      } finally {
-          setRecebendo(false);
-      }
-  }
-
-  // ===== DEBITOS helpers =====
-  async function marcarComoPago(debitoId: string | number) {
-      const debito = debitos.find((d) => d.id === debitoId);
-      if (debito) { abrirModalReceber(debito); return; }
-  }
-
-  async function abrirModalDebitoManual() {
-      try {
-          const opcoes = await listarOpcoesDebitoCompat(id);
-          setDebitoOpcoes(opcoes);
-          setFormDebito({ descricao: '', valor: '', agendamentosMarcados: [], tratamentosMarcados: [] });
-          setModalDebitoManual(true);
-      } catch (erro) {
-          const mensagem = erro instanceof Error ? erro.message : String(erro);
-          await showAlert('Não foi possível carregar os itens para marcar como não pagos. ' + mensagem, { type: 'error' });
-      }
-  }
-
-  async function salvarDebitoManual() {
-      const descricao = formDebito.descricao.trim();
-      const valor = parseFloat(formDebito.valor) || 0;
-      const temMarcacoes = formDebito.agendamentosMarcados.length > 0 || formDebito.tratamentosMarcados.length > 0;
-      if (!descricao && !temMarcacoes) return showAlert('Informe a descrição ou selecione itens para marcar como não pagos.', { type: 'warning' });
-      if (descricao && valor <= 0 && !temMarcacoes) return showAlert('Informe um valor maior que zero.', { type: 'warning' });
-      if (!form.clinica_id) return showAlert('Paciente sem clínica vinculada.', { type: 'warning' });
-
-      setSalvandoDebito(true);
-      try {
-          if (descricao && valor > 0) {
-              await criarDebitoManualCompat({
-                  paciente_id: id,
-                  clinica_id: form.clinica_id,
-                  descricao,
-                  valor,
-              });
-          }
-          for (const agId of formDebito.agendamentosMarcados) {
-              await marcarAgendamentoNaoPagoCompat(agId);
-          }
-          for (const trId of formDebito.tratamentosMarcados) {
-              const tr = debitoOpcoes.tratamentos.find((t) => String(t.id) === String(trId));
-              if (!tr) continue;
-              await criarDebitoManualCompat({
-                  paciente_id: id,
-                  clinica_id: form.clinica_id,
-                  descricao: tr.procedimento || 'Tratamento',
-                  valor: Number(tr.valor) || 0,
-                  tratamento_id: String(tr.id),
-              });
-          }
-          const debitosLista = await listarDebitosCompat(id);
-          setDebitos(debitosLista);
-          setRegistrosDebito(await carregarRegistrosDebitoCompat());
-          const hist = await carregarHistoricoCompat();
-          setHistorico(hist.filter((h) => h.tipo_registro !== 'debito_manual' && h.observacoes !== 'Débito manual'));
-          setModalDebitoManual(false);
-          setFormDebito({ descricao: '', valor: '', agendamentosMarcados: [], tratamentosMarcados: [] });
-          showAlert('Débito registrado com sucesso.', { type: 'success' });
-      } catch (error) {
-          const mensagem = error instanceof Error ? error.message : 'Erro ao salvar débito.';
-          showAlert(mensagem, { type: 'error' });
-      } finally {
-          setSalvandoDebito(false);
-      }
-  }
-
-  function updateCondicoes(condicoes: string[]) {
-      setFicha((prev: Record<string, unknown>) => ({ ...prev, condicoes }));
-  }
-
-  function updateMedicamentos(medicamentos: string[]) {
-      setFicha((prev: Record<string, unknown>) => ({ ...prev, medicamentos }));
-  }
-
-  function buildCtxDocumento() {
-      const clinica = clinicas.find((c: any) => String(c.id) === String(form.clinica_id));
-      const plano = planos.find((p: any) => p.id === form.plano_id);
+  function contextoDocumento() {
+      const clinica = daClinica?.linha || {};
+      const texto = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
       return buildDocumentoContexto({
           paciente_nome: form.nome,
           paciente_cpf: form.cpf,
@@ -2716,79 +2139,27 @@ export default function PacienteDetalhe() {
           paciente_email: form.email,
           paciente_endereco: [form.rua, form.numero, form.bairro, form.cidade, form.uf].filter(Boolean).join(', '),
           responsavel_nome: form.responsavel_nome,
-          plano_nome: plano?.nome,
-          clinica_nome: clinica?.nome,
-          clinica_cnpj: clinica?.cnpj,
-          clinica_telefone: clinica?.telefone,
-          clinica_endereco: [clinica?.rua, clinica?.numero, clinica?.cidade, clinica?.uf].filter(Boolean).join(', '),
+          plano_nome: planos?.find((p) => String(p.id) === String(form.plano_id))?.nome,
+          clinica_nome: cabecalho.nome,
+          clinica_cnpj: texto(daClinica?.preferencias?.cnpj) || texto(clinica.cnpj),
+          clinica_telefone: texto(clinica.telefone),
+          clinica_endereco: enderecoDaClinica(clinica) || undefined,
       });
   }
 
-  // LÓGICA INTELIGENTE DE MODELOS
-  useEffect(() => {
-      if (!modalDoc) return;
+  const alertas = useMemo(
+      () => alertasDoPaciente({ ...(fichaInicial?.ficha || {}), condicoes: fichaClinica.condicoes, medicamentos: fichaClinica.medicamentos }, anamneses),
+      [fichaInicial, fichaClinica.condicoes, fichaClinica.medicamentos, anamneses],
+  );
+  const mencoes = useMemo(
+      () => mencoesDeAlergia([fichaClinica.observacoes, textoOdontogramaLivre, ...evolucoes.filter((e) => !e.cancelado_em).map((e) => e.texto), ...alergiasNegadas(anamneses)]),
+      [fichaClinica.observacoes, textoOdontogramaLivre, evolucoes, anamneses],
+  );
 
-      const ctx = buildCtxDocumento();
+  // Sem nada da lista (link direto) não há nem nome para mostrar: vale o esqueleto inteiro.
+  if (loading && carga.estado !== 'erro' && !daLista) return <EsqueletoFicha />;
 
-      const modelosTipo = modelosDocumentos.filter((m) => m.tipo === tipoDoc);
-      if (modelosTipo.length > 0) {
-          const modelo = modelosTipo.find((m) => m.id === modeloDocId) || modelosTipo[0];
-          if (modelo && !modeloDocId) setModeloDocId(modelo.id);
-          if (modelo) {
-              setTextoDoc(aplicarVariaveisDocumento(modelo.conteudo, ctx));
-              return;
-          }
-      }
-
-      if (tipoDoc === 'contrato') {
-          setTextoDoc('Nenhum modelo de contrato cadastrado. Vá em Configurações → Contratos & Docs.');
-          return;
-      }
-
-      const dataHoje = new Date().toLocaleDateString('pt-BR');
-      
-      if (tipoDoc === 'receita') {
-          setTextoDoc(
-              'USO ORAL:\n\n' +
-              '1. Amoxicilina 500mg ----------------------- 1 caixa\n' +
-              '   Tomar 1 comprimido de 8 em 8 horas por 7 dias.\n\n' +
-              '2. Dipirona Sódica 500mg ------------------ 1 caixa\n' +
-              '   Tomar 1 comprimido em caso de dor ou febre (6/6h).'
-          );
-      } else {
-          setTextoDoc(
-              `Atesto para os devidos fins que o(a) Sr(a) ${form.nome.toUpperCase()}, \n` +
-              `inscrito(a) no CPF sob nº ${form.cpf || '___.___.___-__'}, esteve sob meus cuidados profissionais nesta data (${dataHoje}).\n\n` +
-              'Necessita de _____ (________________) dias de repouso por motivo de tratamento odontológico.\n\n' +
-              'CID: K08.8 (Outras afecções especificadas dos dentes e das estruturas de suporte).'
-          );
-      }
-  }, [tipoDoc, modalDoc, form, modelosDocumentos, modeloDocId, clinicas, planos]);
-
-  function imprimirDocumento() {
-      const tituloDoc = tipoDoc === 'receita' ? 'Receituário' : tipoDoc === 'contrato' ? 'Contrato' : 'Atestado Odontológico';
-      printDocument({
-          title: tituloDoc,
-          accentColor: '#0f172a',
-          toolbarLabel: `${tituloDoc} — ${form.nome}`,
-          meta: [
-              { label: 'Paciente', value: form.nome || '—' },
-              { label: 'CPF', value: form.cpf || '—' },
-              { label: 'Tipo', value: tituloDoc },
-          ],
-          bodyHtml: `<div class="ortus-prose ortus-prose-serif">${escapePrintHtml(textoDoc)}</div>${printSignatureBlock(['Assinatura e Carimbo do Profissional'])}`,
-      });
-  }
-
-  // Só bloqueia com skeleton se não há NADA em cache (acesso direto/link, sem passar pela lista)
-  if (loading && prontuarioIdCarregado.current !== id && !pacienteCache.current) {
-    return <EsqueletoFicha />;
-  }
-
-  // Alertas clínicos no topo do celular. Antes de o prontuário responder, vale a ficha que veio no cache da lista.
-  const alertasPaciente = getCondicoesFromFicha(Object.keys(ficha).length > 0 ? ficha : (form.ficha_medica || {}));
-  const modeloAnamneseAtual = modelosAnamnese.find((m) => m.id === anamneseAtual.modelo_id);
-  const anamnesePorLink = anamneseAtual.preenchido_por === 'paciente' && !!anamneseAtual.modelo_id && !anamneseAtual.id;
+  const semAcesso = !loading && acessoPronto && !pode('ficha_paciente', clinicaId);
 
   return (
     // Celular: a ficha cresce com o conteúdo (grow + shrink-0) e quem rola é a casca de /pacientes.
@@ -2803,18 +2174,29 @@ export default function PacienteDetalhe() {
                 </div>
                 <div className="min-w-0">
                     <h1 className="break-words text-lg font-semibold leading-snug text-neutral-900 md:truncate md:leading-7">{form.nome}</h1>
-                    <p className="text-[11px] font-medium text-neutral-400">Prontuário digital</p>
+                    <p aria-live="polite" className="text-[11px] font-medium text-neutral-400">
+                        {situacao.erro
+                            ? <button type="button" onClick={() => void salvarAgora()} className="alvo-toque font-semibold text-rose-600 underline underline-offset-2">{situacao.estado === 'salvando' ? 'Tentando salvar…' : 'Não salvou. Tentar de novo'}</button>
+                            : situacao.estado !== 'salvo' ? 'Salvando…'
+                                : situacao.em ? `Salvo às ${situacao.em.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : 'Prontuário digital'}
+                    </p>
                 </div>
             </div>
-            {alertasPaciente.length > 0 && (
-                <p className="relative flex items-start gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 md:hidden">
+            {/* Alergia vem primeiro, inteira e em qualquer tamanho de tela; só a lista de condições é cortada. */}
+            {conferencia === 'conferindo' && <p role="status" className="text-xs text-neutral-500">Conferindo alergias…</p>}
+            {(alertas.alergias.length > 0 || alertas.condicoes.length > 0 || conferencia === 'falhou') && (
+                <div className="relative flex items-start gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 md:max-w-md">
                     <AlertTriangle size={14} className="mt-px shrink-0" aria-hidden />
-                    <span className="min-w-0 break-words"><span className="sr-only">Condições da ficha médica: </span>{alertasPaciente.join(' · ')}</span>
-                </p>
+                    <div className="min-w-0 break-words">
+                        {alertas.alergias.length > 0 && <p><span className="font-semibold">Alergias:</span> {alertas.alergias.join(' · ')}</p>}
+                        {conferencia === 'falhou' && <p role="status">Não deu para conferir as alergias agora. <button type="button" onClick={conferirAlergias} className="alvo-toque font-semibold underline underline-offset-2">Conferir de novo</button></p>}
+                        {alertas.condicoes.length > 0 && <p title={alertas.condicoes.join(' · ')} className="md:line-clamp-2"><span className="sr-only">Condições da ficha médica: </span>{alertas.condicoes.join(' · ')}</p>}
+                    </div>
+                </div>
             )}
             <div className="flex shrink-0 items-center justify-end gap-1.5">
                 {form.telefone && <span className="mr-auto min-w-0 break-words text-sm font-medium tabular-nums text-neutral-700 md:hidden">{form.telefone}</span>}
-                {form.nome && <button onClick={handleExportarDados} className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full border border-black/10 bg-white text-xs font-medium text-neutral-700 hover:bg-neutral-50 max-sm:w-10 sm:h-8 sm:px-3" title="Exportar prontuário (LGPD)" aria-label="Exportar prontuário (LGPD)"><Download size={14}/> <span className="max-sm:hidden">LGPD</span></button>}
+                {form.nome && !semAcesso && <button onClick={() => void exportarDados()} disabled={loading || exportando} className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full border border-black/10 bg-white text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-40 max-sm:w-10 sm:h-8 sm:px-3" title="Exportar prontuário (LGPD)" aria-label="Exportar prontuário (LGPD)"><Download size={14}/> <span className="max-sm:hidden">LGPD</span></button>}
                 <PatientContactButtons
                     variant="buttons"
                     className="shrink-0"
@@ -2823,183 +2205,26 @@ export default function PacienteDetalhe() {
                     nome={form.nome}
                     pacienteId={id}
                     clinicaId={form.clinica_id}
-                    evento="pos_consulta"
-                    contexto={buildCtxDocumento()}
+                    evento="generico"
+                    contexto={contextoDocumento()}
                 />
             </div>
         </div>
 
-        {/* MODAL DE DOCUMENTOS */}
-        {/* max-sm:max-h-[92dvh] nos modais: no celular a altura acompanha a barra do navegador, e o topo do modal não sai da tela. */}
-        <Modal open={modalDoc} onClose={() => setModalDoc(false)} maxWidth="2xl" hideCloseButton panelClassName="flex h-[32rem] max-h-[85vh] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white max-sm:max-h-[92dvh]">
-                <div className="flex h-full min-h-0 flex-col p-5">
-                    <div className="mb-4 flex shrink-0 items-center justify-between">
-                        <h3 className="text-base font-semibold text-neutral-900">Emitir documento</h3>
-                        <button type="button" onClick={() => setModalDoc(false)} className={botaoFecharModal} aria-label="Fechar"><X size={16}/></button>
-                    </div>
-
-                    <SegmentedControl
-                        value={tipoDoc}
-                        onChange={(tipo) => { setTipoDoc(tipo); setModeloDocId(''); }}
-                        className="mb-4 w-full shrink-0"
-                        options={[
-                            { value: 'receita', label: 'Receita' },
-                            { value: 'atestado', label: 'Atestado' },
-                            { value: 'contrato', label: 'Contrato' },
-                        ]}
-                    />
-
-                    <div className="mb-3 shrink-0">
-                        <label className={campoLabel}>Modelo</label>
-                        <CustomSelect
-                            value={modeloDocId}
-                            onChange={v => {
-                                setModeloDocId(v);
-                                const modelo = modelosDocumentos.find(m => m.id === v);
-                                if (modelo) setTextoDoc(aplicarVariaveisDocumento(modelo.conteudo, buildCtxDocumento()));
-                            }}
-                            options={modelosDocumentos.filter(m => m.tipo === tipoDoc).map(m => ({ value: m.id, label: m.nome }))}
-                            placeholder="Nenhum modelo"
-                            size="lg"
-                            menuPortal
-                        />
-                    </div>
-
-                    <div className="flex min-h-0 flex-1 flex-col">
-                        <div className="mb-1.5 flex shrink-0 items-center justify-between">
-                            <label className="text-xs font-medium text-neutral-500">Conteúdo</label>
-                            <button type="button" onClick={() => setTextoDoc('')} className="alvo-toque text-xs font-medium text-neutral-500 hover:text-neutral-900">Limpar</button>
-                        </div>
-                        <textarea
-                            value={textoDoc}
-                            onChange={(e) => setTextoDoc(e.target.value)}
-                            className="min-h-0 w-full flex-1 resize-none rounded-md border border-neutral-200 bg-white p-3 text-sm leading-relaxed text-neutral-900 outline-none focus:border-neutral-900 max-sm:text-base"
-                        />
-                        <p className="mt-1.5 shrink-0 text-right text-xs text-neutral-400">O cabeçalho e o rodapé da clínica entram na impressão.</p>
-                    </div>
-
-                    <div className="mt-3 flex shrink-0 justify-end">
-                        <button type="button" onClick={imprimirDocumento} className="inline-flex h-10 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 sm:h-9">
-                            <Printer size={14}/> Imprimir
-                        </button>
-                    </div>
-                </div>
-        </Modal>
-
-        <Modal open={!!modalReceber} onClose={() => setModalReceber(null)} maxWidth="xl" hideCloseButton panelClassName="flex flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white max-sm:max-h-[92dvh]">
-                <div className="shrink-0 px-5 pt-5">
-                    <h3 className="text-base font-semibold text-neutral-900">Registrar recebimento</h3>
-                    <p className="mt-1 break-words text-sm text-neutral-500">{modalReceber?.descricao || modalReceber?.procedimento}</p>
-                </div>
-                <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-1">
-                    {(() => {
-                        const bruto = Number(modalReceber?.valor_final ?? modalReceber?.valor) || 0;
-                        const linhas = partesPagamento.map((parte) => {
-                            const base = parseFloat(parte.valor.replace(',', '.')) || 0;
-                            const taxa = taxaDaForma(taxasRecebimento, parte.forma, parte.parcelas);
-                            const percentual = taxa?.taxa_percentual || 0;
-                            const cobrado = repassarTaxas && percentual > 0 && percentual < 100 ? base / (1 - percentual / 100) : base;
-                            const liquidoParte = repassarTaxas ? base : (taxa ? calcularValorLiquido(base, percentual) : base);
-                            return { base, cobrado, liquidoParte };
-                        });
-                        const soma = linhas.reduce((total, linha) => total + linha.base, 0);
-                        const liquido = linhas.reduce((total, linha) => total + linha.liquidoParte, 0);
-                        const cobrado = linhas.reduce((total, linha) => total + linha.cobrado, 0);
-                        const diferenca = bruto - soma;
-                        return (
-                            <>
-                                <p className="mb-4 mt-2 text-base font-semibold text-neutral-900">R$ {bruto.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</p>
-                                <div className="space-y-2">
-                                    <div className="mb-1 flex items-center justify-between gap-3">
-                                        <span className="text-xs font-medium text-neutral-500">Formas de pagamento</span>
-                                        <Switch checked={repassarTaxas} onChange={setRepassarTaxas} className="text-xs font-medium text-neutral-500 max-sm:min-h-[40px]">
-                                            Repassar taxas
-                                        </Switch>
-                                    </div>
-                                    {partesPagamento.map((parte) => {
-                                        const credito = formaEhCredito(parte.forma);
-                                        const parcelasOpcoes = Array.from({ length: 12 }, (_, i) => {
-                                            const n = i + 1;
-                                            const taxa = taxaDaForma(taxasRecebimento, parte.forma, n);
-                                            const rotulo = taxa ? `${n}x · ${taxa.taxa_percentual.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 })}%` : `${n}x`;
-                                            return { value: String(n), label: rotulo };
-                                        });
-                                        return (
-                                        <div key={parte.key} className={`grid items-center gap-2 ${credito ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_8.5rem_7rem_auto]' : 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:grid-cols-[minmax(0,1fr)_7rem_auto]'}`}>
-                                            <div className="col-span-3 min-w-0 sm:col-span-1">
-                                                <CustomSelect
-                                                    value={parte.forma}
-                                                    onChange={(valor) => atualizarPartePagamento(parte.key, { forma: valor as FormaRecebimento })}
-                                                    options={FORMAS_RECEBIMENTO}
-                                                    size="lg"
-                                                    menuPortal
-                                                />
-                                            </div>
-                                            {credito && (
-                                                <CustomSelect
-                                                    value={String(parte.parcelas || 1)}
-                                                    onChange={(valor) => atualizarPartePagamento(parte.key, { parcelas: Number(valor) || 1 })}
-                                                    options={parcelasOpcoes}
-                                                    size="lg"
-                                                    menuPortal
-                                                />
-                                            )}
-                                            <input
-                                                inputMode="decimal"
-                                                value={parte.valor}
-                                                onChange={(evento) => atualizarPartePagamento(parte.key, { valor: evento.target.value })}
-                                                className={`h-10 min-w-0 rounded-md border border-neutral-200 px-3 text-sm text-neutral-900 outline-none focus:border-neutral-900 ${credito ? '' : 'col-span-2 sm:col-span-1'}`}
-                                                placeholder="0,00"
-                                            />
-                                            <button
-                                                type="button"
-                                                onClick={() => setPartesPagamento((atual) => atual.length > 1 ? atual.filter((item) => item.key !== parte.key) : atual)}
-                                                className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-500 hover:bg-neutral-50 hover:text-neutral-900 disabled:text-neutral-300 sm:h-9 sm:w-9"
-                                                disabled={partesPagamento.length < 2}
-                                                aria-label="Remover forma"
-                                            >
-                                                <X size={16} strokeWidth={2.5} />
-                                            </button>
-                                        </div>
-                                        );
-                                    })}
-                                    {partesPagamento.length < 5 && (
-                                        <button type="button" onClick={adicionarPartePagamento} className="inline-flex h-10 items-center gap-1.5 text-xs font-medium text-neutral-600 hover:text-neutral-900 sm:h-8">
-                                            <Plus size={12} /> Adicionar forma
-                                        </button>
-                                    )}
-                                    <p className="text-xs font-medium text-neutral-600">
-                                        Líquido: R$ {liquido.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                                        {repassarTaxas && cobrado > soma + 0.009 && (
-                                            <span className="ml-2 text-neutral-500">Paciente paga R$ {cobrado.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
-                                        )}
-                                        {Math.abs(diferenca) > 0.009 && (
-                                            <span className="ml-2 text-amber-700">{diferenca > 0 ? `Falta R$ ${diferenca.toFixed(2)}` : `Sobra R$ ${Math.abs(diferenca).toFixed(2)}`}</span>
-                                        )}
-                                    </p>
-                                </div>
-                            </>
-                        );
-                    })()}
-                </div>
-                <div className="flex shrink-0 justify-end gap-2 px-5 pb-5 pt-3">
-                        <button type="button" onClick={() => setModalReceber(null)} disabled={recebendo} className="h-10 rounded-md px-3 text-sm font-medium text-neutral-500 hover:bg-neutral-50 sm:h-9">Cancelar</button>
-                        <button type="button" onClick={confirmarRecebimento} disabled={recebendo} className="inline-flex h-10 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 sm:h-9">
-                            {recebendo ? <Loader2 size={14} className="animate-spin"/> : <CheckCircle size={14}/>} Confirmar
-                        </button>
-                </div>
-        </Modal>
+        <Aviso mensagem={situacao.erro ? fraseDeErro(situacao.erro, 'A ficha não salvou. Confira a internet: ela continua tentando.') : null} />
 
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
             {/* Celular: faixa que rola de lado e fica presa no topo enquanto a página rola. Computador: coluna fixa à esquerda. */}
             <nav ref={abasRef} aria-label="Seções do prontuário" className="sticky top-0 z-10 flex shrink-0 gap-1 overflow-x-auto border-b border-black/10 bg-white px-2 py-2 [scrollbar-width:none] lg:static lg:z-auto lg:w-56 lg:flex-col lg:overflow-visible lg:border-b-0 lg:border-r [&::-webkit-scrollbar]:hidden">
                 {PATIENT_NAV_SECTIONS.map((section) => {
-                    const Icon = section.icon;
+                    // No celular o alto da ficha rola para fora, e esta faixa não: a alergia continua à vista em qualquer aba.
+                    const temAlergia = section.key === 'anamnese' && alertas.alergias.length > 0;
+                    const Icon = temAlergia ? AlertTriangle : section.icon;
                     const active = abaAtiva === section.key;
                     const badge =
                         section.key === 'documentos' && documentos.length > 0 ? documentos.length
-                        : section.key === 'tratamentos' && evolucoes.length > 0 ? evolucoes.length
-                        : section.key === 'debitos' && debitos.length > 0 ? debitos.length
+                        : section.key === 'tratamentos' && evolucoes.some((e) => !e.cancelado_em) ? evolucoes.filter((e) => !e.cancelado_em).length
+                        : section.key === 'debitos' && contasEmAberto > 0 ? contasEmAberto
                         : section.key === 'hof' && marcacoesHof.length > 0 ? marcacoesHof.length
                         : null;
                     return (
@@ -3010,7 +2235,7 @@ export default function PacienteDetalhe() {
                             onClick={() => setAbaAtiva(section.key)}
                             className={`flex h-10 shrink-0 items-center gap-2 rounded-xl px-3 text-left text-sm leading-snug lg:h-auto lg:w-full lg:gap-2.5 lg:py-2.5 ${active ? 'bg-neutral-900 font-medium text-white' : 'font-medium text-neutral-600 hover:bg-[#f3f4f1]'}`}
                         >
-                            <Icon size={16} className="shrink-0" />
+                            <Icon size={16} {...(temAlergia ? { role: 'img', 'aria-label': 'Paciente com alergia' } : {})} className={`shrink-0 ${temAlergia ? (active ? 'text-amber-300' : 'text-amber-600') : ''}`} />
                             <span className="whitespace-nowrap lg:min-w-0 lg:flex-1 lg:whitespace-normal">{section.label}</span>
                             {badge != null && (
                                 <span className={`text-[11px] font-medium tabular-nums ${active ? 'text-white/70' : 'text-neutral-400'}`}>{badge}</span>
@@ -3023,6 +2248,20 @@ export default function PacienteDetalhe() {
             {/* A rolagem por dentro (min-h-0 + overflow) só vale no computador; no celular o conteúdo tem a altura que precisar.
                 `isolate` mantém marcadores e dicas com z-index abaixo da faixa de abas presa no topo. */}
             <div className={abaAtiva === 'dados' || abaAtiva === 'anamnese' || abaAtiva === 'odontograma' ? 'isolate flex min-w-0 flex-1 flex-col lg:min-h-0 lg:overflow-hidden' : 'isolate min-w-0 flex-1 px-3 pb-4 pt-3 sm:px-5 sm:pt-4 lg:min-h-0 lg:overflow-y-auto'}>
+                {carga.estado === 'erro' ? (
+                    <div className="flex flex-col items-start gap-3 px-3 py-6 sm:px-5">
+                        <p role="alert" className="text-sm text-neutral-700">{carga.frase}</p>
+                        <button type="button" onClick={tentarDeNovo} className="inline-flex h-10 items-center rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 sm:h-9">Tentar de novo</button>
+                    </div>
+                ) : loading ? (
+                    <div aria-busy="true" className="space-y-3 px-3 pt-3 sm:px-5 sm:pt-4">
+                        <div className="h-6 w-48 animate-pulse rounded-md bg-neutral-100" />
+                        <div className="h-32 animate-pulse rounded-xl bg-neutral-100" />
+                        <div className="h-32 animate-pulse rounded-xl bg-neutral-100" />
+                    </div>
+                ) : semAcesso ? (
+                    <p className="px-3 py-6 text-sm text-neutral-700 sm:px-5">Você não tem acesso à ficha clínica nesta unidade. Peça a um administrador da clínica.</p>
+                ) : (<>
                 {abaAtiva === 'dados' && (
                     <div className="flex flex-col px-3 pb-4 pt-3 sm:px-5 sm:pt-4 lg:h-full lg:min-h-0 lg:overflow-y-auto">
                         <div className="mb-3 flex shrink-0 items-center justify-between gap-2">
@@ -3032,7 +2271,7 @@ export default function PacienteDetalhe() {
                                     // Abaixo de lg, Cancelar e Salvar ficam na barra presa ao pé da aba (fim deste bloco).
                                     <>
                                         <button onClick={cancelarEdicao} className="h-8 rounded-md px-2.5 text-xs font-medium text-neutral-500 hover:bg-neutral-50 max-lg:hidden">Cancelar</button>
-                                        <button onClick={salvarTudo} className="inline-flex h-8 items-center gap-1.5 rounded-md bg-neutral-900 px-2.5 text-xs font-medium text-white hover:bg-neutral-800 max-lg:hidden"><Save size={14}/> Salvar</button>
+                                        <button onClick={salvarTudo} disabled={salvandoCadastro || erroNascimento !== null} className="inline-flex h-8 items-center gap-1.5 rounded-md bg-neutral-900 px-2.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-60 max-lg:hidden"><Save size={14}/> {salvandoCadastro ? 'Salvando...' : 'Salvar'}</button>
                                     </>
                                 ) : (
                                     <button onClick={() => setModoEdicao(true)} className="inline-flex h-10 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-50 sm:h-8 sm:px-2.5"><Edit size={14}/> Editar</button>
@@ -3065,7 +2304,8 @@ export default function PacienteDetalhe() {
                                     </label>
                                     <label className="min-w-0">
                                         <span className={campoLabel}>Nascimento</span>
-                                        <CampoData disabled={!modoEdicao} value={form.data_nascimento || ''} onChange={v => setForm({...form, data_nascimento: v})} />
+                                        {/* A chave refaz o campo ao entrar e sair da edição: Cancelar tira também o texto errado que ficou nele. */}
+                                        <CampoData key={modoEdicao ? 'editar' : 'ler'} passado disabled={!modoEdicao} value={form.data_nascimento || ''} onChange={v => setForm((f) => ({...f, data_nascimento: v}))} onErro={setErroNascimento} />
                                     </label>
                                     <label className="min-w-0">
                                         <span className={campoLabel}>CPF</span>
@@ -3082,11 +2322,12 @@ export default function PacienteDetalhe() {
                                     </label>
                                     <label className="min-w-0">
                                         <span className={campoLabel}>Clínica</span>
-                                        <CustomSelect disabled={!modoEdicao} value={form.clinica_id || ''} onChange={v => setForm({...form, clinica_id: v})} options={[{value:'',label:'Sem clínica definida'}, ...clinicas.map((c:any) => ({value:String(c.id),label:c.nome}))]} size="sm"/>
+                                        {/* Convênio é de cada unidade: trocar de unidade volta para particular. */}
+                                        <CustomSelect disabled={!modoEdicao || opcoesClinica.length < 2} value={form.clinica_id ? String(form.clinica_id) : ''} onChange={v => setForm({...form, clinica_id: v, plano_id: String(v) === String(cadastro?.clinica_id ?? '') ? cadastro?.plano_id ?? null : null})} options={opcoesClinica} size="sm"/>
                                     </label>
                                     <label className="min-w-0">
                                         <span className={campoLabel}>Plano / convênio</span>
-                                        <CustomSelect disabled={!modoEdicao} value={form.plano_id || ''} onChange={v => setForm({...form, plano_id: v || null})} options={[{value:'', label:'Particular (sem convênio)'}, ...planos.map((p:any) => ({value:String(p.id), label:p.nome}))]} size="sm"/>
+                                        <CustomSelect disabled={!modoEdicao} value={form.plano_id ? String(form.plano_id) : ''} onChange={v => setForm({...form, plano_id: v || null})} options={opcoesPlano} size="sm"/>
                                     </label>
                                 </div>
                                 </div>
@@ -3103,26 +2344,31 @@ export default function PacienteDetalhe() {
                                                     type="button"
                                                     onClick={async () => {
                                                         if (semConexao()) {
-                                                            await showAlert('Buscar o CEP precisa de internet. Preencha o endereço manualmente; os dados da ficha continuam disponíveis offline.', { type: 'warning' });
+                                                            await showAlert('Buscar o CEP precisa de internet. Preencha o endereço à mão.', { type: 'warning' });
                                                             return;
                                                         }
-                                                        const cep = form.cep?.replace(/\D/g, '');
-                                                        if (cep?.length === 8) {
-                                                            try {
-                                                                const res = await fetch(`https://viacep.com.br/ws/${cep}/json/`);
-                                                                const data = await res.json();
-                                                                if (!data.erro) {
-                                                                    setForm({
-                                                                        ...form,
-                                                                        rua: data.logradouro || form.rua,
-                                                                        bairro: data.bairro || form.bairro,
-                                                                        cidade: data.localidade || form.cidade,
-                                                                        uf: data.uf || form.uf
-                                                                    });
-                                                                }
-                                                            } catch {
-                                                                await showAlert('Não foi possível consultar o CEP agora. Preencha o endereço manualmente.', { type: 'warning' });
+                                                        const cep = String(form.cep || '').replace(/\D/g, '');
+                                                        if (cep.length !== 8) {
+                                                            await showAlert('Digite o CEP completo antes de buscar.', { type: 'warning' });
+                                                            return;
+                                                        }
+                                                        try {
+                                                            const res = await fetch(`https://viacep.com.br/ws/${cep}/json/`);
+                                                            const data = await res.json();
+                                                            if (data.erro) {
+                                                                await showAlert('CEP não encontrado. Confira o número ou preencha o endereço à mão.', { type: 'warning' });
+                                                                return;
                                                             }
+                                                            // Sobre o formulário de agora: a pessoa pode ter digitado enquanto a busca ia.
+                                                            setForm((f) => ({
+                                                                ...f,
+                                                                rua: data.logradouro || f.rua,
+                                                                bairro: data.bairro || f.bairro,
+                                                                cidade: data.localidade || f.cidade,
+                                                                uf: data.uf || f.uf
+                                                            }));
+                                                        } catch {
+                                                            await showAlert('Não foi possível consultar o CEP agora. Preencha o endereço manualmente.', { type: 'warning' });
                                                         }
                                                     }}
                                                     className="alvo-toque font-medium text-neutral-900 hover:underline"
@@ -3135,23 +2381,23 @@ export default function PacienteDetalhe() {
                                     </label>
                                     <label className="min-w-0">
                                         <span className={campoLabel}>Rua / avenida</span>
-                                        <input disabled={!modoEdicao} className={campoClass(modoEdicao)} value={form.rua || ''} onChange={e => setForm({...form, rua: e.target.value})} />
+                                        <input disabled={!modoEdicao} maxLength={255} className={campoClass(modoEdicao)} value={form.rua || ''} onChange={e => setForm({...form, rua: e.target.value})} />
                                     </label>
                                     <label className="min-w-0">
                                         <span className={campoLabel}>Número</span>
-                                        <input disabled={!modoEdicao} inputMode="numeric" className={campoClass(modoEdicao)} value={form.numero || ''} onChange={e => setForm({...form, numero: mascaraNumero(e.target.value)})} />
+                                        <input disabled={!modoEdicao} className={campoClass(modoEdicao)} value={form.numero || ''} onChange={e => setForm({...form, numero: mascaraNumero(e.target.value)})} />
                                     </label>
                                     <label className="min-w-0">
                                         <span className={campoLabel}>Complemento</span>
-                                        <input disabled={!modoEdicao} className={campoClass(modoEdicao)} value={form.complemento || ''} onChange={e => setForm({...form, complemento: e.target.value})} placeholder="Apto, bloco, sala" />
+                                        <input disabled={!modoEdicao} maxLength={100} className={campoClass(modoEdicao)} value={form.complemento || ''} onChange={e => setForm({...form, complemento: e.target.value})} placeholder="Apto, bloco, sala" />
                                     </label>
                                     <label className="min-w-0">
                                         <span className={campoLabel}>Bairro</span>
-                                        <input disabled={!modoEdicao} className={campoClass(modoEdicao)} value={form.bairro || ''} onChange={e => setForm({...form, bairro: e.target.value})} />
+                                        <input disabled={!modoEdicao} maxLength={100} className={campoClass(modoEdicao)} value={form.bairro || ''} onChange={e => setForm({...form, bairro: e.target.value})} />
                                     </label>
                                     <label className="min-w-0">
                                         <span className={campoLabel}>Cidade</span>
-                                        <input disabled={!modoEdicao} className={campoClass(modoEdicao)} value={form.cidade || ''} onChange={e => setForm({...form, cidade: e.target.value})} />
+                                        <input disabled={!modoEdicao} maxLength={100} className={campoClass(modoEdicao)} value={form.cidade || ''} onChange={e => setForm({...form, cidade: e.target.value})} />
                                     </label>
                                     <label className="min-w-0">
                                         <span className={campoLabel}>UF</span>
@@ -3169,7 +2415,7 @@ export default function PacienteDetalhe() {
                                 {responsavelAberto && <div className="grid grid-cols-1 gap-x-3 gap-y-2.5 sm:grid-cols-2 lg:grid-cols-4">
                                     <label className="min-w-0">
                                         <span className={campoLabel}>Nome</span>
-                                        <input disabled={!modoEdicao} className={campoClass(modoEdicao)} value={form.responsavel_nome || ''} onChange={e => setForm({...form, responsavel_nome: e.target.value})} />
+                                        <input disabled={!modoEdicao} maxLength={150} className={campoClass(modoEdicao)} value={form.responsavel_nome || ''} onChange={e => setForm({...form, responsavel_nome: e.target.value})} />
                                     </label>
                                     <label className="min-w-0">
                                         <span className={campoLabel}>Parentesco</span>
@@ -3189,207 +2435,37 @@ export default function PacienteDetalhe() {
                         {modoEdicao && (
                             <div className="sticky bottom-0 z-10 -mx-3 -mb-4 mt-4 flex gap-2 border-t border-neutral-200 bg-white px-3 py-2.5 sm:-mx-5 sm:justify-end sm:px-5 lg:hidden">
                                 <button type="button" onClick={cancelarEdicao} className="h-11 flex-1 rounded-md border border-neutral-200 bg-white px-4 text-sm font-medium text-neutral-700 hover:bg-neutral-50 sm:h-10 sm:flex-none">Cancelar</button>
-                                <button type="button" onClick={salvarTudo} className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-md bg-neutral-900 px-4 text-sm font-medium text-white hover:bg-neutral-800 sm:h-10 sm:flex-none"><Save size={16}/> Salvar</button>
+                                <button type="button" onClick={salvarTudo} disabled={salvandoCadastro || erroNascimento !== null} className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-md bg-neutral-900 px-4 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-60 sm:h-10 sm:flex-none"><Save size={16}/> {salvandoCadastro ? 'Salvando...' : 'Salvar'}</button>
                             </div>
                         )}
                     </div>
                 )}
 
                 {abaAtiva === 'anamnese' && (
-                    <div className="flex flex-col px-3 pb-4 pt-3 sm:px-5 sm:pt-4 lg:h-full lg:min-h-0 lg:overflow-hidden">
-                        <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2">
-                            <h3 className="text-base font-semibold text-neutral-900">Anamnese</h3>
-                            <div className="flex items-center gap-2">
-                                <Link href="/configuracoes?aba=anamnese" className="inline-flex h-10 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-neutral-500 hover:bg-neutral-50 hover:text-neutral-900 sm:h-8"><Settings size={14}/> Modelos</Link>
-                                <button type="button" onClick={abrirNovaAnamnese} className="inline-flex h-10 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-xs font-medium text-white hover:bg-neutral-800 sm:h-8 sm:px-2.5"><Plus size={14}/> Nova anamnese</button>
-                            </div>
-                        </div>
-
-                        {/* Cabeçalho e ações ficam parados; só as perguntas rolam. */}
-                        <Modal open={modalAnamnese} onClose={() => setModalAnamnese(false)} maxWidth="3xl" hideCloseButton panelClassName="flex max-h-[85vh] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white max-sm:max-h-[92dvh]">
-                            <div className="flex shrink-0 items-center justify-between gap-3 px-5 pb-4 pt-5">
-                                <h3 className="text-base font-semibold text-neutral-900">
-                                    {anamneseAtual.id ? 'Editar anamnese' : 'Nova anamnese'}
-                                </h3>
-                                <button type="button" onClick={() => setModalAnamnese(false)} className={botaoFecharModal} aria-label="Fechar"><X size={16}/></button>
-                            </div>
-                        <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">
-                            <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-3">
-                                <div>
-                                    <label className={campoLabel}>Modelo</label>
-                                    <CustomSelect value={anamneseAtual.modelo_id} onChange={v => selecionarModeloAnamnese(v)} options={modelosAnamnese.map(m => ({value:m.id,label:m.nome}))} placeholder="Selecione..." size="md"/>
-                                </div>
-                                <div>
-                                    <label className={campoLabel}>Data</label>
-                                    <CampoData value={anamneseAtual.data} onChange={v => setAnamneseAtual({...anamneseAtual, data: v})} />
-                                </div>
-                                <div>
-                                    <label className={campoLabel}>Preenchido por</label>
-                                    <SegmentedControl
-                                        value={anamneseAtual.preenchido_por === 'paciente' ? 'paciente' : 'profissional'}
-                                        onChange={(modo) => {
-                                            setAnamneseAtual({ ...anamneseAtual, preenchido_por: modo });
-                                            if (modo === 'profissional') setLinkAnamnesePaciente(null);
-                                        }}
-                                        size="sm"
-                                        className="max-sm:h-10"
-                                        options={[
-                                            { value: 'profissional', label: 'Profissional' },
-                                            { value: 'paciente', label: 'Paciente' },
-                                        ]}
-                                    />
-                                </div>
-                            </div>
-
-                            {anamnesePorLink ? (
-                                <div className="space-y-3 border-t border-neutral-200 pt-4">
-                                    <p className="text-sm font-medium text-neutral-800">Link para o paciente preencher no celular.</p>
-                                    {linkAnamnesePaciente ? (
-                                        <div className="space-y-2">
-                                            <div className="flex gap-2">
-                                                <input readOnly value={linkAnamnesePaciente.url} className="h-10 min-w-0 flex-1 rounded-md border border-neutral-200 bg-white px-3 font-mono text-xs text-neutral-700"/>
-                                                <button type="button" onClick={copiarLinkAnamnese} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800"><Copy size={14}/> Copiar</button>
-                                            </div>
-                                            <p className="text-xs text-neutral-500">Válido até {formatarDataAnamnese(linkAnamnesePaciente.expires_at)}</p>
-                                        </div>
-                                    ) : (
-                                        <button type="button" onClick={gerarLinkAnamnesePaciente} disabled={gerandoLinkAnamnese} className="inline-flex h-10 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-50 sm:h-9">
-                                            {gerandoLinkAnamnese ? <Loader2 size={14} className="animate-spin"/> : <Link2 size={14}/>} Gerar link
-                                        </button>
-                                    )}
-                                </div>
-                            ) : anamneseAtual.modelo_id ? (() => {
-                                const modelo = modelosAnamnese.find(m => m.id === anamneseAtual.modelo_id);
-                                if (!modelo) return null;
-                                return (
-                                    <div className="space-y-4 border-t border-neutral-200 pt-4">
-                                        {modelo.perguntas.map((p, i) => (
-                                            <div key={p.id} className="space-y-1.5">
-                                                <label className="flex items-start gap-2 text-sm font-medium text-neutral-800">
-                                                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-neutral-100 text-[11px] font-medium text-neutral-600">{i+1}</span>
-                                                    <span>{p.label}</span>
-                                                </label>
-                                                <div className="ml-7">
-                                                    {p.tipo === 'texto' && (
-                                                        <textarea value={anamneseAtual.respostas[p.id] || ''} onChange={e => setAnamneseAtual({...anamneseAtual, respostas: {...anamneseAtual.respostas, [p.id]: e.target.value}})} className="w-full resize-none rounded-md border border-neutral-200 bg-white p-2.5 text-sm text-neutral-900 outline-none focus:border-neutral-900 max-sm:text-base" rows={2} placeholder="Resposta"/>
-                                                    )}
-                                                    {p.tipo === 'sim_nao' && (
-                                                        <div className="flex h-10 w-fit overflow-hidden rounded-md border border-neutral-200 bg-white sm:h-8">
-                                                            {['Sim','Não'].map(opt => (
-                                                                <button key={opt} type="button" onClick={() => setAnamneseAtual({...anamneseAtual, respostas: {...anamneseAtual.respostas, [p.id]: opt}})} className={`h-full border-r border-neutral-200 px-4 text-xs font-medium last:border-r-0 sm:px-3 ${anamneseAtual.respostas[p.id] === opt ? 'bg-neutral-900 text-white' : 'text-neutral-600 hover:bg-neutral-50'}`}>{opt}</button>
-                                                            ))}
-                                                        </div>
-                                                    )}
-                                                    {p.tipo === 'sim_nao_texto' && (() => {
-                                                        const atual = (anamneseAtual.respostas[p.id] as RespostaSimNaoTexto) || { sim_nao: '', texto: '' };
-                                                        return (
-                                                            <div className="space-y-2">
-                                                                <div className="flex h-10 w-fit overflow-hidden rounded-md border border-neutral-200 bg-white sm:h-8">
-                                                                    {['Sim','Não'].map(opt => (
-                                                                        <button key={opt} type="button" onClick={() => setAnamneseAtual({...anamneseAtual, respostas: {...anamneseAtual.respostas, [p.id]: { ...atual, sim_nao: opt, texto: opt === 'Não' ? '' : atual.texto }}})} className={`h-full border-r border-neutral-200 px-4 text-xs font-medium last:border-r-0 sm:px-3 ${atual.sim_nao === opt ? 'bg-neutral-900 text-white' : 'text-neutral-600 hover:bg-neutral-50'}`}>{opt}</button>
-                                                                    ))}
-                                                                </div>
-                                                                {atual.sim_nao === 'Sim' && (
-                                                                    <textarea value={atual.texto || ''} onChange={e => setAnamneseAtual({...anamneseAtual, respostas: {...anamneseAtual.respostas, [p.id]: { ...atual, texto: e.target.value }}})} className="w-full resize-none rounded-md border border-neutral-200 bg-white p-2.5 text-sm text-neutral-900 outline-none focus:border-neutral-900 max-sm:text-base" rows={2} placeholder="Especifique"/>
-                                                                )}
-                                                            </div>
-                                                        );
-                                                    })()}
-                                                    {p.tipo === 'multipla' && (
-                                                        <div className="flex flex-wrap gap-1.5">
-                                                            {(p.opcoes || []).map(opt => (
-                                                                <button key={opt} type="button" onClick={() => setAnamneseAtual({...anamneseAtual, respostas: {...anamneseAtual.respostas, [p.id]: opt}})} className={`h-10 rounded-md border px-3 text-xs font-medium sm:h-8 sm:px-2.5 ${anamneseAtual.respostas[p.id] === opt ? 'border-neutral-900 bg-neutral-900 text-white' : 'border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50'}`}>{opt}</button>
-                                                            ))}
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-                                );
-                            })() : (
-                                <p className="border-t border-neutral-200 py-6 text-center text-sm text-neutral-400">
-                                    Selecione um modelo de anamnese acima para começar.
-                                </p>
-                            )}
-                        </div>
-                            {!anamnesePorLink && modeloAnamneseAtual && (
-                                <div className="flex shrink-0 flex-wrap gap-2 border-t border-neutral-200 px-5 py-4">
-                                    <button type="button" onClick={salvarAnamnese} className="inline-flex h-10 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 sm:h-9"><Save size={14}/> {anamneseAtual.id ? 'Atualizar' : 'Salvar'}</button>
-                                    <button type="button" onClick={() => emitirAnamnese()} className="inline-flex h-10 items-center gap-1.5 rounded-md border border-neutral-200 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50 sm:h-9"><Printer size={14}/> Imprimir</button>
-                                    <button type="button" onClick={() => { setAnamneseAtual({ id: null, modelo_id: '', data: new Date().toISOString().split('T')[0], preenchido_por: 'profissional', respostas: {} }); setLinkAnamnesePaciente(null); }} className="h-10 rounded-md px-3 text-sm font-medium text-neutral-500 hover:bg-neutral-50 sm:h-9">Limpar</button>
-                                </div>
-                            )}
-                        </Modal>
-
-                        <div className="grid shrink-0 grid-cols-1 gap-3 md:grid-cols-2 lg:min-h-0 lg:flex-1 lg:shrink lg:grid-cols-[minmax(0,2fr)_minmax(0,1.5fr)_minmax(0,1.5fr)]">
-                        {/* A lista só rola por dentro no computador; no celular a página já rola, e uma caixa com rolagem própria atrapalharia. */}
-                        <section className="flex flex-col rounded-xl border border-neutral-200 p-3 md:col-span-2 lg:col-span-1 lg:min-h-0 lg:overflow-hidden">
-                            <h3 className="mb-2 shrink-0 text-base font-semibold text-neutral-900">Anamneses salvas ({anamnesesAnteriores.length})</h3>
-                            <div className="lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
-                            {anamnesesAnteriores.length === 0 ? (
-                                <p className="py-6 text-sm text-neutral-400">Nenhuma anamnese salva.</p>
-                            ) : (
-                                <div>
-                                    {[...anamnesesAnteriores].sort((a,b) => (b.data||'').localeCompare(a.data||'')).map(a => (
-                                        <div
-                                            key={a.id}
-                                            role="button"
-                                            tabIndex={0}
-                                            onClick={() => setAnamnesePreview(a)}
-                                            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setAnamnesePreview(a); } }}
-                                            className="flex cursor-pointer flex-wrap items-center gap-x-3 border-b border-neutral-100 py-2.5 sm:flex-nowrap"
-                                        >
-                                            {/* Celular: nome e datas na largura toda; as três ações descem para uma linha própria, com 40px cada. */}
-                                            <div className="min-w-0 flex-1 basis-full sm:basis-0">
-                                                <div className="break-words text-sm font-medium text-neutral-900 sm:truncate">{a.modelo_nome}</div>
-                                                <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-neutral-500">
-                                                    <span>{a.data ? new Date(a.data).toLocaleDateString('pt-BR') : '—'}</span>
-                                                    <span>{a.preenchido_por === 'paciente' ? 'Paciente' : 'Profissional'}</span>
-                                                    {a.criado_em && <span>Criado {formatarDataAnamnese(a.criado_em)}</span>}
-                                                    {a.atualizado_em && a.atualizado_em !== a.criado_em && <span>Atualizado {formatarDataAnamnese(a.atualizado_em)}</span>}
-                                                </div>
-                                            </div>
-                                            <button type="button" onClick={(e) => { e.stopPropagation(); editarAnamnese(a); }} className={`${botaoIconeLinha} ml-auto hover:text-neutral-900 sm:ml-0`} aria-label="Editar"><Edit size={14}/></button>
-                                            <button type="button" onClick={(e) => { e.stopPropagation(); emitirAnamnese(a); }} className={`${botaoIconeLinha} hover:text-neutral-900`} aria-label="Imprimir"><Printer size={14}/></button>
-                                            <button type="button" onClick={(e) => { e.stopPropagation(); excluirAnamnese(a.id); }} className={`${botaoIconeLinha} hover:text-rose-600`} aria-label="Excluir"><Trash2 size={14}/></button>
-                                        </div>
-                                    ))}
-                                </div>
-                            )}
-                            </div>
-                        </section>
-                            <section className="flex flex-col rounded-xl border border-neutral-200 p-3 lg:min-h-0 lg:overflow-y-auto">
-                                <h3 className="text-base font-semibold text-neutral-900">Ficha médica</h3>
-                                <p className="mb-2 h-4 text-xs text-neutral-500">Digite a condição e pressione Enter.</p>
-                                <TagInput
-                                    value={getCondicoesFromFicha(ficha)}
-                                    onChange={updateCondicoes}
-                                    suggestions={LEGACY_CONDICOES}
-                                    placeholder="Ex: Diabetes, Hipertensão..."
-                                />
-                            </section>
-                            <section className="flex flex-col rounded-xl border border-neutral-200 p-3 lg:min-h-0 lg:overflow-y-auto">
-                                <h3 className="text-base font-semibold text-neutral-900">Medicamentos em uso</h3>
-                                <p className="mb-2 h-4 text-xs text-neutral-500">Digite o medicamento e pressione Enter.</p>
-                                <TagInput
-                                    value={getMedicamentosFromFicha(ficha)}
-                                    onChange={updateMedicamentos}
-                                    suggestions={MEDICAMENTOS_CATALOGO}
-                                    placeholder="Ex: Dipirona, Amoxicilina..."
-                                />
-                            </section>
-                        </div>
-                        <section className="mt-3 flex h-44 shrink-0 flex-col overflow-hidden rounded-xl border border-neutral-200 p-3">
-                            <h3 className="mb-2 shrink-0 text-base font-semibold text-neutral-900">Observações clínicas</h3>
-                            <textarea value={form.anamnese || ''} onChange={e => setForm({...form, anamnese: e.target.value})} className="min-h-0 w-full flex-1 resize-none overflow-y-auto rounded-md border border-neutral-200 bg-white p-3 text-sm text-neutral-900 outline-none focus:border-neutral-900 max-sm:text-base" placeholder="Histórico, queixas e evolução" />
-                        </section>
-                    </div>
+                    <AbaAnamnese
+                        pacienteId={id}
+                        clinicaId={clinicaId}
+                        paciente={form}
+                        quem={meuNome}
+                        modelos={daClinica?.modelosAnamnese ?? null}
+                        aoFaltarModelos={() => setTentativaClinica((n) => n + 1)}
+                        anamneses={anamneses}
+                        setAnamneses={setAnamneses}
+                        aoMudarFora={relerListas}
+                        aoFecharLink={conferirAlergias}
+                        imprimir={imprimir}
+                        condicoes={fichaClinica.condicoes}
+                        medicamentos={fichaClinica.medicamentos}
+                        observacoes={fichaClinica.observacoes}
+                        mudarCondicoes={fichaClinica.mudarCondicoes}
+                        mudarMedicamentos={fichaClinica.mudarMedicamentos}
+                        mudarObservacoes={fichaClinica.mudarObservacoes}
+                    />
                 )}
 
                 {abaAtiva === 'tratamentos' && (
                     <div className="animate-in fade-in space-y-4">
-                            <TabEvolucao id={id as string} form={form} ficha={ficha} setFicha={setFicha} evolucoes={evolucoes} setEvolucoes={setEvolucoes}/>
+                            <TabEvolucao id={id} quem={meuNome} paciente={form} evolucoes={evolucoes} setEvolucoes={setEvolucoes} aoMudarFora={relerListas} imprimir={imprimir}/>
                         <div className="rounded-xl border border-neutral-200 bg-white p-3 sm:p-4">
                             <div className="mb-3 flex items-center justify-between gap-3">
                                 <h3 className="text-base font-semibold text-neutral-900">Tratamentos realizados</h3>
@@ -3403,32 +2479,38 @@ export default function PacienteDetalhe() {
                                         <p className="mt-2 text-xs text-neutral-600">
                                             Há {marcacoesPendentes.length} dente{marcacoesPendentes.length === 1 ? '' : 's'} marcado{marcacoesPendentes.length === 1 ? '' : 's'} no odontograma
                                             {' '}({marcacoesPendentes.map((m) => `#${m.num}`).join(', ')}).{' '}
-                                            <button type="button" onClick={() => abrirNovoTratamento()} className="alvo-toque inline-block font-semibold text-neutral-900 underline underline-offset-2">
-                                                Incluir no novo tratamento
+                                            <button type="button" onClick={tratarMarcacoes} className="alvo-toque inline-block font-semibold text-neutral-900 underline underline-offset-2">
+                                                Tratar marcações
                                             </button>
                                         </p>
                                     )}
                                 </div>
                             ) : (
                                 <div className="space-y-2">
-                                    {[...tratamentos].sort((a,b) => (b.data||'').localeCompare(a.data||'')).map((t:any) => (
+                                    {tratamentos.map((t) => (
                                         // Celular: cartão empilhado. Procedimento e observação quebram em vez de cortar, e o valor ganha destaque.
                                         <div key={t.id} className="flex items-start gap-3 border-b border-neutral-100 py-2.5 sm:items-center">
                                             <div title={t.dente || undefined} className="h-8 min-w-[2rem] max-w-[5.5rem] shrink-0 truncate rounded-md border border-neutral-200 px-1.5 text-center text-xs font-medium leading-[1.875rem] text-neutral-800">{t.dente || '—'}</div>
                                             <div className="flex-1 min-w-0">
                                                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 sm:gap-2">
-                                                    <span className="min-w-0 break-words text-sm font-medium text-neutral-900 sm:truncate">{t.procedimento}</span>
+                                                    <span className={`min-w-0 break-words text-sm font-medium sm:truncate ${t.status === 'cancelado' ? 'text-neutral-400 line-through' : 'text-neutral-900'}`}>{t.procedimento}</span>
                                                     <span className="text-[11px] font-medium text-neutral-500">{ROTULO_STATUS_TRATAMENTO[t.status] || t.status}</span>
                                                 </div>
                                                 <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-[11px] text-neutral-500 sm:flex-nowrap">
-                                                    <span className="flex shrink-0 items-center gap-1"><Calendar size={11}/> {t.data ? new Date(t.data).toLocaleDateString('pt-BR') : '-'}</span>
-                                                    {t.valor && <span className="shrink-0 text-xs font-semibold text-neutral-900 sm:text-[11px] sm:font-medium sm:text-neutral-700">{formatarMoeda(parseFloat(t.valor) || 0)}</span>}
+                                                    <span className="flex shrink-0 items-center gap-1"><Calendar size={11}/> {formatarDia(t.data)}</span>
+                                                    {t.valor > 0 && <span className="shrink-0 text-xs font-semibold text-neutral-900 sm:text-[11px] sm:font-medium sm:text-neutral-700">{formatarMoeda(t.valor)}</span>}
                                                     {t.observacoes && <span className="min-w-0 basis-full break-words italic sm:basis-auto sm:truncate">&quot;{t.observacoes}&quot;</span>}
                                                 </div>
                                             </div>
                                             <div className="flex shrink-0 items-center sm:gap-3">
-                                                <button type="button" onClick={() => { setTratEdit(t); setModalTrat(true); }} className={`${botaoIconeLinha} hover:text-neutral-900`} aria-label="Editar tratamento"><Edit size={14}/></button>
-                                                <button type="button" onClick={() => excluirTratamento(t.id)} className={`${botaoIconeLinha} hover:text-red-600`} aria-label="Excluir tratamento"><Trash2 size={14}/></button>
+                                                {t.status !== 'cancelado' && <button type="button" onClick={() => setTratamentoAberto({ original: t, dentes: [] })} className={`${botaoIconeLinha} hover:text-neutral-900`} aria-label="Editar tratamento"><Edit size={14}/></button>}
+                                                <MenuPontos
+                                                    className={`${botaoIconeLinha} hover:text-neutral-900`}
+                                                    itens={[
+                                                        ...(t.status === 'concluido' || t.status === 'cancelado' ? [] : [{ id: 'agendar', label: 'Agendar consulta', onClick: () => agendarTratamento(t) }]),
+                                                        { id: 'excluir', label: 'Excluir', perigo: true, onClick: () => { void excluirTratamento(t); } },
+                                                    ]}
+                                                />
                                             </div>
                                         </div>
                                     ))}
@@ -3436,10 +2518,14 @@ export default function PacienteDetalhe() {
                             )}
 
                             {/* Valor Total do Orçamento */}
-                            {tratamentos.length > 0 && (
+                            {tratamentosQueValem.length > 0 && (
                                 <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-neutral-200 pt-3">
-                                    <span className="text-xs font-medium text-neutral-500">{tratamentos.length} registrado{tratamentos.length !== 1 ? 's' : ''}</span>
-                                    <span className="text-sm font-semibold text-neutral-900">{formatarMoeda(valorTotalOrcamento)}</span>
+                                    <span className="text-xs font-medium text-neutral-500">{tratamentosQueValem.length} registrado{tratamentosQueValem.length !== 1 ? 's' : ''}</span>
+                                    <span className="text-right">
+                                        <span className="block text-sm font-semibold text-neutral-900">{formatarMoeda(totalTratamentos.total)}</span>
+                                        {totalTratamentos.desconto > 0 && <span className="block text-xs text-neutral-500">com {formatarMoeda(totalTratamentos.desconto)} de desconto do orçamento</span>}
+                                        {totalTratamentos.semDescontos && <span className="block text-xs text-neutral-500">sem os descontos do orçamento</span>}
+                                    </span>
                                 </div>
                             )}
                         </div>
@@ -3447,9 +2533,13 @@ export default function PacienteDetalhe() {
                         <OrcamentosDoPaciente
                             pacienteId={id}
                             pacienteNome={form.nome || 'Paciente'}
-                            clinicaId={form.clinica_id ? Number(form.clinica_id) : null}
-                            clinicaNome={clinicasContexto.find((c) => String(c.id) === String(form.clinica_id))?.nome ?? null}
-                            onMudou={() => { void listarTratamentos(id).then(setTratamentos).catch(() => undefined); }}
+                            clinicaId={clinicaId}
+                            clinicaNome={cabecalho.nome}
+                            onMudou={() => {
+                                // Aprovar ou desfazer mexe em tratamentos e débitos.
+                                void listarTratamentos(id).then(setTratamentos).catch((e) => showAlert(fraseDeErro(e, 'A lista de tratamentos não foi atualizada. Abra a ficha de novo.'), { type: 'warning' }));
+                                void recarregarDinheiro();
+                            }}
                         />
 
                     </div>
@@ -3478,7 +2568,7 @@ export default function PacienteDetalhe() {
                                 ]}
                             />
                             <div className="flex items-center justify-end gap-1.5 sm:order-2 sm:gap-2">
-                                {savingOdo && <span className="flex items-center gap-1 text-xs font-medium text-neutral-400"><Loader2 size={12} className="animate-spin"/> <span className="max-sm:hidden">Salvando</span></span>}
+                                {situacao.estado === 'salvando' && <span className="flex items-center gap-1 text-xs font-medium text-neutral-400"><Loader2 size={12} className="animate-spin"/> <span className="max-sm:hidden">Salvando</span></span>}
                                 <button type="button" onClick={imprimirOrcamento} aria-label="PDF" className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md border border-neutral-200 bg-white text-xs font-medium text-neutral-700 hover:bg-neutral-50 max-sm:w-10 sm:h-8 sm:px-2.5"><Printer size={14}/> <span className="max-sm:hidden">PDF</span></button>
                                 <button
                                     type="button"
@@ -3497,7 +2587,7 @@ export default function PacienteDetalhe() {
                                 <div className="flex min-h-0 flex-1 flex-col">
                                     <textarea
                                         value={textoOdontogramaLivre}
-                                        onChange={e => setTextoOdontogramaLivre(e.target.value)}
+                                        onChange={e => mudarTextoLivre(e.target.value)}
                                         className="min-h-[16rem] w-full flex-1 resize-none rounded-md border border-neutral-200 bg-white p-3 text-sm leading-relaxed text-neutral-900 outline-none focus:border-neutral-900 max-sm:text-base"
                                         placeholder="Observações e plano de tratamento"
                                     />
@@ -3612,7 +2702,7 @@ export default function PacienteDetalhe() {
                             )}
 
                             {/* Celular: painel do dente. Acima da barra de navegação do app (z-110). */}
-                            <Modal open={telaCelular && denteAberto !== null} onClose={() => setDenteAberto(null)} zIndex={120} maxWidth="md" hideCloseButton
+                            <Modal open={telaCelular && denteAberto !== null} rotulo={denteAberto !== null ? `Dente ${denteAberto}` : undefined} onClose={() => setDenteAberto(null)} zIndex={120} maxWidth="md" hideCloseButton
                                 className="!p-0 sm:!p-4" panelClassName="rounded-t-2xl sm:rounded-2xl shadow-xl [:where(&)]:max-h-[95dvh]">
                                 {denteAberto !== null && (() => {
                                     const quad = tipoArcada === 'permanente' ? QUAD_PERM : QUAD_LEITE;
@@ -3628,6 +2718,7 @@ export default function PacienteDetalhe() {
                                             onFace={(f) => aplicarFerramenta(n, f)}
                                             onTodasFaces={() => aplicarFerramenta(n, null)}
                                             onCondicao={(c) => alternarCondicaoDente(n, c)}
+                                            onFeito={(feito) => setOdontogramFeito(n, feito)}
                                             onLimpar={() => limparDente(n)}
                                             onTratar={() => { setDenteAberto(null); abrirNovoTratamento([n]); }}
                                             onTrocar={setDenteAberto}
@@ -3640,7 +2731,7 @@ export default function PacienteDetalhe() {
                             {mostrar3D && (
                                 <div className="flex h-[22rem] min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-neutral-200 bg-[#f8f8f6] p-2 lg:h-auto">
                                     <div className="mb-2 flex items-center justify-between gap-2">
-                                        <span className="text-xs font-medium text-neutral-500">Vista 3D</span>
+                                        <span className="min-w-0 text-xs font-medium text-neutral-500">Vista 3D, só para mostrar. Marque no desenho.</span>
                                         <button
                                             type="button"
                                             onClick={() => setMostrar3D(false)}
@@ -3668,7 +2759,7 @@ export default function PacienteDetalhe() {
                                     {marcacoesPendentes.length > 0 && (
                                         <button
                                             type="button"
-                                            onClick={() => abrirNovoTratamento()}
+                                            onClick={tratarMarcacoes}
                                             className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-xs font-medium text-white hover:bg-neutral-800 sm:h-8 sm:px-2.5"
                                         >
                                             <Plus size={14} /> Tratar marcações
@@ -3698,7 +2789,7 @@ export default function PacienteDetalhe() {
                                                         {m.cond !== 'normal' && (
                                                             <span className="inline-flex items-center gap-1 rounded-md bg-neutral-900 px-1.5 py-0.5 text-[11px] font-medium text-white">
                                                                 <span className="h-1.5 w-1.5 rounded-full" style={{ background: ODONTO_TOOLS.find((t) => t.key === m.cond)?.color }} />
-                                                                {ODONTO_TOOLS.find((t) => t.key === m.cond)?.label || m.cond}
+                                                                {labelCondicao(m.cond, m.feito)}
                                                             </span>
                                                         )}
                                                         {facesPorStatus(m.num, m.faces).map(({ status, rotulo, nomes }) => (
@@ -3709,6 +2800,8 @@ export default function PacienteDetalhe() {
                                                         ))}
                                                     </span>
                                                 </button>
+                                                {/* No celular isto fica no painel do dente, que abre ao tocar na linha. */}
+                                                {condicaoQueSeFaz(m.cond) && <JaTem num={m.num} cond={m.cond} feito={m.feito} onMudar={(feito) => setOdontogramFeito(m.num, feito)} className="h-8 rounded-md px-1.5 text-xs max-sm:hidden" />}
                                                 <button type="button" onClick={() => limparDente(m.num)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-50 hover:text-rose-600 sm:h-8 sm:w-8" aria-label={`Limpar dente ${m.num}`}><X size={14}/></button>
                                             </li>
                                         ))}
@@ -3735,10 +2828,10 @@ export default function PacienteDetalhe() {
                                         { value: 'lista', label: <List size={14} />, ariaLabel: 'Lista' },
                                     ]}
                                 />
-                                <button type="button" onClick={() => setModalDoc(true)} className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md border border-neutral-200 px-2.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 max-sm:flex-1 sm:h-8"><Printer size={14}/> Emitir</button>
+                                <button type="button" onClick={() => abrirEmitir()} className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md border border-neutral-200 px-2.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 max-sm:flex-1 sm:h-8"><Printer size={14}/> Emitir</button>
                                 <label className={`inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-neutral-900 px-2.5 text-xs font-medium text-white hover:bg-neutral-800 max-sm:flex-1 sm:h-8 ${uploadingDoc ? 'pointer-events-none opacity-50' : ''}`}>
                                     {uploadingDoc ? <Loader2 size={14} className="animate-spin"/> : <Upload size={14}/>} Enviar
-                                    <input type="file" className="hidden" onChange={uploadDocumento} disabled={uploadingDoc} accept=".jpg,.jpeg,.png,.webp,.gif,.pdf,.doc,.docx,.txt,image/jpeg,image/png,image/webp,image/gif,application/pdf"/>
+                                    <input type="file" className="hidden" onChange={(e) => void acompanharGravacao(`documento:${id}`, () => uploadDocumento(e))} disabled={uploadingDoc} accept=".jpg,.jpeg,.png,.webp,.gif,.pdf,.doc,.docx,.txt,image/jpeg,image/png,image/webp,image/gif,application/pdf"/>
                                 </label>
                             </div>
                         </div>
@@ -3759,12 +2852,25 @@ export default function PacienteDetalhe() {
                                 </div>
                                 {visualDocs === 'lista' ? (
                                     <div>
-                                        {documentosOrdenados().map(d => (
+                                        {documentosOrdenados().map(d => d.emitido ? (
                                             <div key={d.id} className="flex items-center gap-2 border-t border-neutral-100 py-1.5 sm:grid sm:grid-cols-[minmax(0,1.6fr)_7rem_6rem_5.5rem] sm:gap-3 sm:py-2.5">
-                                                <button type="button" onClick={() => abrirDocumento(d)} className="min-h-[40px] min-w-0 flex-1 text-left text-sm font-medium text-neutral-900 hover:underline sm:min-h-0 sm:truncate">
+                                                <button type="button" onClick={() => reimprimir(d)} className={`min-h-[40px] min-w-0 flex-1 text-left text-sm font-medium hover:underline sm:min-h-0 ${d.cancelado_em ? 'text-neutral-400 line-through' : 'text-neutral-900'}`}>
+                                                    <span className="block break-words">{d.emitido.titulo}</span>
+                                                    <span className="block text-xs font-normal text-neutral-500 sm:hidden">{dataHora(d.emitido.emitido_em)}{d.cancelado_em ? ' · cancelado' : ''}</span>
+                                                </button>
+                                                <span className="hidden text-xs text-neutral-500 sm:block">{dataHora(d.emitido.emitido_em)}</span>
+                                                <span className="hidden text-xs text-neutral-500 sm:block">{d.cancelado_em ? 'Cancelado' : 'Emitido'}</span>
+                                                <div className="flex shrink-0 justify-end">{menuDoEmitido(d)}</div>
+                                            </div>
+                                        ) : (
+                                            <div key={d.id} className="flex items-center gap-2 border-t border-neutral-100 py-1.5 sm:grid sm:grid-cols-[minmax(0,1.6fr)_7rem_6rem_5.5rem] sm:gap-3 sm:py-2.5">
+                                                <div className="min-w-0 flex-1">
+                                                <button type="button" onClick={() => abrirDocumento(d)} className="min-h-[40px] w-full text-left text-sm font-medium text-neutral-900 hover:underline sm:min-h-0 sm:truncate">
                                                     <span className="block break-words sm:inline">{d.nome}</span>
                                                     <span className="block text-xs font-normal text-neutral-500 sm:hidden">{d.criado_em ? new Date(d.criado_em).toLocaleDateString('pt-BR') : '—'}{d.tamanho ? ` · ${(d.tamanho / 1024).toFixed(0)} KB` : ''}</span>
                                                 </button>
+                                                {envioDoArquivo(d)}
+                                                </div>
                                                 <span className="hidden text-xs text-neutral-500 sm:block">{d.criado_em ? new Date(d.criado_em).toLocaleDateString('pt-BR') : '—'}</span>
                                                 <span className="hidden text-xs text-neutral-500 sm:block">{d.tamanho ? `${(d.tamanho / 1024).toFixed(0)} KB` : '—'}</span>
                                                 <div className="flex shrink-0 justify-end">
@@ -3776,7 +2882,18 @@ export default function PacienteDetalhe() {
                                     </div>
                                 ) : (
                                     <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4">
-                                        {documentosOrdenados().map(d => (
+                                        {documentosOrdenados().map(d => d.emitido ? (
+                                            <div key={d.id} className="overflow-hidden rounded-xl border border-neutral-200">
+                                                <button type="button" onClick={() => reimprimir(d)} title={d.cancelado_em ? `Cancelado${d.cancelado_por_nome ? ` por ${d.cancelado_por_nome}` : ''}. Motivo: ${d.cancelado_motivo || 'não informado'}` : 'Reimprimir'} className="flex h-32 w-full flex-col justify-between overflow-hidden bg-neutral-50 p-2.5 text-left">
+                                                    <span className={`line-clamp-4 whitespace-pre-wrap break-words text-[11px] leading-snug ${d.cancelado_em ? 'text-neutral-400 line-through' : 'text-neutral-600'}`}>{d.emitido.texto}</span>
+                                                    <span className="text-[11px] font-medium text-neutral-500">{d.cancelado_em ? 'Cancelado' : 'Emitido'} · {dataHora(d.emitido.emitido_em)}</span>
+                                                </button>
+                                                <div className="flex items-center gap-1 border-t border-neutral-100 py-1 pl-2.5 pr-1 sm:px-3 sm:py-1">
+                                                    <span className="min-w-0 flex-1 break-words text-xs font-medium text-neutral-800 sm:truncate">{d.emitido.titulo}</span>
+                                                    {menuDoEmitido(d)}
+                                                </div>
+                                            </div>
+                                        ) : (
                                             <div key={d.id} className="overflow-hidden rounded-xl border border-neutral-200">
                                                 <button type="button" onClick={() => abrirDocumento(d)} className="relative flex h-32 w-full flex-col items-center justify-center gap-2 overflow-hidden bg-neutral-50 text-neutral-500">
                                                     {d.previewUrl && d.previewVista === 'imagem' ? (
@@ -3805,6 +2922,7 @@ export default function PacienteDetalhe() {
                                                     <button type="button" onClick={() => baixarDocumento(d)} className="rounded-md p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-900 max-sm:hidden" aria-label="Baixar"><Download size={13}/></button>
                                                     <button type="button" onClick={() => excluirDocumento(d.id)} className="rounded-md p-1 text-neutral-400 hover:bg-neutral-100 hover:text-rose-600 max-sm:hidden" aria-label="Excluir"><Trash2 size={13}/></button>
                                                 </div>
+                                                <div className="px-2.5 pb-2 empty:hidden sm:px-3">{envioDoArquivo(d)}</div>
                                             </div>
                                         ))}
                                     </div>
@@ -3815,39 +2933,13 @@ export default function PacienteDetalhe() {
                 )}
 
                 {abaAtiva === 'debitos' && (
-                    <div>
-                        <div className="mb-3 flex items-center justify-between gap-3">
-                            <div>
-                                <h3 className="text-base font-semibold text-neutral-900">Débitos</h3>
-                                <p className="mt-1 text-sm text-neutral-500">
-                                    {debitos.length === 0 ? 'Nada em aberto' : `${debitos.length} em aberto · ${formatarMoeda(debitos.reduce((s, d) => s + (d.valor || 0), 0))}`}
-                                </p>
-                            </div>
-                            <button type="button" onClick={abrirModalDebitoManual} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-xs font-medium text-white hover:bg-neutral-800 sm:h-8 sm:px-2.5"><Plus size={14}/> Adicionar</button>
-                        </div>
-
-                        {debitos.length === 0 ? (
-                            <p className="py-8 text-center text-sm text-neutral-400">Nenhum débito em aberto.</p>
-                        ) : (
-                            // Celular: um cartão por débito, com a descrição inteira em cima e valor + Receber embaixo. A partir de sm volta a ser uma lista de linhas.
-                            <div className="space-y-2 sm:space-y-0 sm:overflow-hidden sm:rounded-xl sm:border sm:border-neutral-200">
-                                {debitos.map(d => (
-                                    <div key={d.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-neutral-200 p-3 sm:flex-nowrap sm:rounded-none sm:border-x-0 sm:border-t-0 sm:border-neutral-100 sm:px-3 sm:py-2.5 sm:last:border-b-0">
-                                        <div className="min-w-0 flex-1 basis-full sm:basis-auto">
-                                            <div className="break-words text-sm font-medium text-neutral-900 sm:truncate">{d.descricao || d.procedimento}</div>
-                                            <p className="mt-0.5 text-xs text-neutral-500">
-                                                {d.data_hora ? new Date(d.data_hora).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : d.created_at ? new Date(d.created_at).toLocaleDateString('pt-BR') : '—'}
-                                                {d.profissionais?.nome ? ` · ${d.profissionais.nome}` : ''}
-                                                {' · '}{d.origem === 'manual' ? 'Manual' : 'Atendimento'}
-                                            </p>
-                                        </div>
-                                        <p className="mr-auto shrink-0 text-base font-semibold text-neutral-900 sm:mr-0 sm:text-sm">{formatarMoeda(d.valor || 0)}</p>
-                                        <button type="button" onClick={() => marcarComoPago(d.id)} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-xs font-medium text-white hover:bg-neutral-800 sm:h-8 sm:px-2.5"><CheckCircle size={13}/> Receber</button>
-                                    </div>
-                                ))}
-                            </div>
-                        )}
-                    </div>
+                    <ContasDoPaciente
+                        pacienteId={id}
+                        pacienteNome={form.nome || 'Paciente'}
+                        clinicaId={clinicaId}
+                        versao={versaoDinheiro}
+                        onMudou={(mensagem) => { void recarregarDinheiro(); showAlert(mensagem, { type: 'success' }); }}
+                    />
                 )}
 
                 {abaAtiva === 'hof' && (
@@ -3855,11 +2947,11 @@ export default function PacienteDetalhe() {
                         <link
                             rel="preload"
                             as="image"
-                            href={faceHofAtiva === 'feminina' ? '/hof/imagem_feminina.png' : '/hof/imagem_masculina.png'}
+                            href={faceHofAtiva === 'feminina' ? '/hof/imagem_feminina.webp' : '/hof/imagem_masculina.webp'}
                         />
                         <div className="mb-3 flex items-center justify-between gap-2">
                             <h3 className="text-base font-semibold text-neutral-900">Harmonização</h3>
-                            <button type="button" aria-label="Limpar marcações" onClick={async () => { if(marcacoesHof.length && await showConfirm('Limpar todas as marcações?', { title: 'Limpar', type: 'warning', confirmLabel: 'Limpar' })) setMarcacoesHof([]); }} className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md border border-neutral-200 bg-white text-xs font-medium text-neutral-700 hover:bg-neutral-50 max-sm:w-10 sm:h-8 sm:px-2.5"><Eraser size={14}/> <span className="max-sm:hidden">Limpar</span></button>
+                            <button type="button" aria-label="Limpar marcações" onClick={async () => { if(marcacoesHof.length && await showConfirm('Os pontos de todas as sessões saem da ficha. Não dá para desfazer.', { title: 'Limpar todas as marcações?', type: 'warning', confirmLabel: 'Limpar' })) mudarMarcacoesHof(() => []); }} className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md border border-neutral-200 bg-white text-xs font-medium text-neutral-700 hover:bg-neutral-50 max-sm:w-10 sm:h-8 sm:px-2.5"><Eraser size={14}/> <span className="max-sm:hidden">Limpar</span></button>
                         </div>
                         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(18rem,0.85fr)]">
                         <div className="min-w-0">
@@ -3899,7 +2991,7 @@ export default function PacienteDetalhe() {
                         {/* Celular e tablet: a sessão vem antes do mapa, porque cada ponto marcado entra na sessão escolhida aqui. No computador ela fica na coluna ao lado. */}
                         <div className="mb-3 sm:w-40 lg:hidden">
                             <label className={campoLabel}>Sessão</label>
-                            <CampoData value={hofSessaoAtiva} onChange={setHofSessaoAtiva} />
+                            <CampoData value={campoSessaoHof} onChange={mudarSessaoHof} />
                         </div>
                         <p className="mb-3 text-xs text-neutral-400">{hofVista === 'demo' ? 'Ilustração na foto fixa, para demonstrar. Não é o resultado clínico.' : hofVista === 'frontal' ? 'Ilustração na foto frontal desta sessão. Não é o resultado clínico.' : hofModo === 'alterar' ? `${telaToque ? 'Toque' : 'Clique'} no rosto para marcar.` : 'Visualizar não cria pontos novos.'}</p>
 
@@ -3921,7 +3013,7 @@ export default function PacienteDetalhe() {
                                 style={{
                                     aspectRatio: '3/4',
                                     backgroundImage: hofVista === 'mapa'
-                                        ? (faceHofAtiva === 'feminina' ? "url('/hof/imagem_feminina.png')" : "url('/hof/imagem_masculina.png')")
+                                        ? (faceHofAtiva === 'feminina' ? "url('/hof/imagem_feminina.webp')" : "url('/hof/imagem_masculina.webp')")
                                         : undefined,
                                     touchAction: 'manipulation',
                                 }}
@@ -3933,14 +3025,14 @@ export default function PacienteDetalhe() {
                                             <p className="text-sm font-medium text-neutral-800">Envie a foto frontal desta sessão.</p>
                                             <p className="text-xs text-neutral-500">A ilustração usa essa foto. Não é o resultado clínico.</p>
                                             <label className={`inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-xs font-medium text-white sm:h-8 ${enviandoFoto ? 'pointer-events-none opacity-50' : ''}`}>
-                                                <Camera size={12}/> Enviar frontal
-                                                <input type="file" accept="image/*" className="hidden" disabled={!!enviandoFoto} onChange={(e) => uploadHofFoto(e, 'Frontal')} />
+                                                {enviandoFoto ? <Loader2 size={12} className="animate-spin"/> : <Camera size={12}/>} Enviar frontal
+                                                <input type="file" accept="image/*" className="hidden" disabled={!!enviandoFoto} onChange={(e) => void acompanharGravacao(`hof:${id}`, () => uploadHofFoto(e, 'Frontal'))} />
                                             </label>
                                         </div>
                                     ) : (
                                         <HofPreviewRosto
                                             src={hofVista === 'demo'
-                                                ? (faceHofAtiva === 'feminina' ? '/hof/imagem_feminina.png' : '/hof/imagem_masculina.png')
+                                                ? (faceHofAtiva === 'feminina' ? '/hof/imagem_feminina.webp' : '/hof/imagem_masculina.webp')
                                                 : (hofFotos.filter((f) => f.sessao === hofSessaoAtiva && f.angulo === 'Frontal' && f.dataUrl).slice(-1)[0]?.dataUrl || '')}
                                             marks={marcacoesHof.map((m) => ({ x: m.x, y: m.y, tipo: m.tipo, dosagem: m.dosagem }))}
                                             referencia={faceHofAtiva}
@@ -3959,7 +3051,8 @@ export default function PacienteDetalhe() {
                                     const ti = hofTipoInfo(m.tipo);
                                     return (
                                     <div key={m.id} className="absolute group" style={{ left: `${m.x}%`, top: `${m.y}%`, transform: 'translate(-50%, -50%)' }}>
-                                        <div className={`h-4 w-4 cursor-pointer rounded-full border-2 border-white/90 ring-2 ring-offset-1 transition-transform hover:scale-150 ${ti.ring}`} style={{ background: ti.color, boxShadow: '0 1px 3px rgba(0,0,0,0.35)' }}/>
+                                        {/* Em Alterar, tocar num ponto abre o próprio ponto, em vez de marcar outro por cima. */}
+                                        <div onClick={hofModo === 'alterar' ? (ev) => { ev.stopPropagation(); setPontoHof(m); } : undefined} className={`h-4 w-4 cursor-pointer rounded-full border-2 border-white/90 ring-2 ring-offset-1 transition-transform hover:scale-150 ${ti.ring}`} style={{ background: ti.color, boxShadow: '0 1px 3px rgba(0,0,0,0.35)' }}/>
                                         {/* Tooltip */}
                                         <div className="absolute z-30 bottom-full left-1/2 -translate-x-1/2 mb-2 hidden group-hover:block pointer-events-none">
                                             <div className="w-max max-w-[15rem] rounded-md bg-neutral-900 px-3 py-2.5 text-[11px] text-white">
@@ -3970,15 +3063,15 @@ export default function PacienteDetalhe() {
                                                 <div className="whitespace-normal leading-snug">{m.texto}</div>
                                                 {(m.dosagem || m.produto) && (
                                                     <div className="mt-1 flex flex-wrap gap-x-3 border-t border-white/15 pt-1 text-[11px] text-white/70">
-                                                        {m.dosagem && <span>Dose: <span className="font-medium text-white">{m.dosagem} {m.unidade}</span></span>}
+                                                        {m.dosagem && <span>Dose: <span className="font-medium text-white">{doseDoPonto(m)}</span></span>}
                                                         {m.produto && <span>Produto: <span className="font-medium text-white">{m.produto}</span></span>}
                                                     </div>
                                                 )}
-                                                <div className="mt-1 text-[11px] text-white/50">{new Date(m.data + 'T12:00:00').toLocaleDateString('pt-BR')}</div>
+                                                <div className="mt-1 text-[11px] text-white/50">{formatarDia(m.data || m.sessao)}</div>
                                                 <div className="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-neutral-900"/>
                                             </div>
                                         </div>
-                                        <button onClick={(ev) => { ev.stopPropagation(); excluirMarcacaoHof(m.id); }} className="absolute -right-1 -top-1 hidden h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-white transition-colors hover:bg-rose-600 group-hover:flex" title="Excluir"><X size={10}/></button>
+                                        <button onClick={(ev) => { ev.stopPropagation(); void excluirMarcacaoHof(m); }} className="absolute -right-1 -top-1 hidden h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-white transition-colors hover:bg-rose-600 group-hover:flex" title="Excluir"><X size={10}/></button>
                                     </div>
                                     );
                                 })}
@@ -4044,13 +3137,13 @@ export default function PacienteDetalhe() {
                                 {hofAlertas.length === 0 ? <p className="text-xs text-neutral-400">Nenhuma reaplicação prevista.</p> : hofAlertas.map(alerta => (
                                     <div key={alerta.tipo} className="flex items-start justify-between gap-3 border-b border-neutral-100 py-2 text-sm text-neutral-800">
                                         <span className="flex min-w-0 items-start gap-2"><span className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: alerta.cor }}/><span>{alerta.label} — {alerta.diasRestantes <= 0 ? 'reaplicação vencida' : `próxima em ${alerta.diasRestantes} dias (${alerta.vencimento.toLocaleDateString('pt-BR')})`}</span></span>
-                                        <span className="shrink-0 text-xs text-neutral-400">Última {new Date(alerta.ultimaSessao + 'T12:00:00').toLocaleDateString('pt-BR')}</span>
+                                        <span className="shrink-0 text-xs text-neutral-400">Última {formatarDia(alerta.ultimaSessao)}</span>
                                     </div>
                                 ))}
                             </div>
                             <div className="mt-4 flex flex-wrap items-end gap-2 border-t border-neutral-200 pt-3 lg:mt-auto">
                                 {/* Abaixo de lg o campo Sessão fica acima do mapa. */}
-                                <div className="hidden w-40 lg:block"><label className={campoLabel}>Sessão</label><CampoData value={hofSessaoAtiva} onChange={setHofSessaoAtiva} /></div>
+                                <div className="hidden w-40 lg:block"><label className={campoLabel}>Sessão</label><CampoData value={campoSessaoHof} onChange={mudarSessaoHof} /></div>
                                 <button type="button" onClick={() => setModalProtocolo(true)} className="inline-flex h-10 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium text-neutral-500 hover:bg-neutral-50 max-sm:flex-1 max-sm:border max-sm:border-neutral-200 sm:h-8"><Zap size={12}/> Protocolos</button>
                                 <button type="button" onClick={gerarTermoConsentimentoHof} className="inline-flex h-10 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium text-neutral-500 hover:bg-neutral-50 max-sm:flex-1 max-sm:border max-sm:border-neutral-200 sm:h-8"><ShieldCheck size={12}/> Termo</button>
                                 <button type="button" onClick={imprimirMapaHof} className="inline-flex h-10 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium text-neutral-500 hover:bg-neutral-50 max-sm:flex-1 max-sm:border max-sm:border-neutral-200 sm:h-8"><Printer size={12}/> PDF</button>
@@ -4067,7 +3160,7 @@ export default function PacienteDetalhe() {
                                     {['Frontal', 'Perfil E', 'Perfil D', '45° E', '45° D'].map(angulo => (
                                         <label key={angulo} className={`inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-50 sm:h-8 sm:px-2.5 ${enviandoFoto === angulo ? 'cursor-wait opacity-60' : enviandoFoto ? 'cursor-not-allowed opacity-40' : ''}`}>
                                             {enviandoFoto === angulo ? <><Loader2 size={12} className="animate-spin"/> Enviando...</> : <><Camera size={12}/> {angulo}</>}
-                                            <input type="file" accept="image/*" className="hidden" disabled={!!enviandoFoto} onChange={e => uploadHofFoto(e, angulo)}/>
+                                            <input type="file" accept="image/*" className="hidden" disabled={!!enviandoFoto} onChange={(e) => void acompanharGravacao(`hof:${id}`, () => uploadHofFoto(e, angulo))}/>
                                         </label>
                                     ))}
                                 </div>
@@ -4076,7 +3169,7 @@ export default function PacienteDetalhe() {
                                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5">
                                     {hofFotos.filter(f => f.sessao === hofSessaoAtiva).map(f => (
                                         <div key={f.id} className="group/foto relative aspect-[3/4] overflow-hidden rounded-xl border border-neutral-200 bg-neutral-50">
-                                            <img src={f.dataUrl} alt={f.angulo} className="h-full w-full object-cover"/>
+                                            {f.dataUrl ? <img src={f.dataUrl} alt={f.angulo} className="h-full w-full object-cover"/> : <span className="flex h-full w-full items-center justify-center bg-neutral-100 text-neutral-400"><Camera size={16} aria-label="Foto ainda não carregada"/></span>}
                                             <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent p-2">
                                                 <span className="text-[11px] font-medium text-white">{f.angulo}</span>
                                             </div>
@@ -4095,18 +3188,18 @@ export default function PacienteDetalhe() {
                                     {hofSessoes.map(sessao => {
                                         const itens = marcacoesHof.filter(m => (m.sessao || m.data) === sessao);
                                         const fotosSessao = hofFotos.filter(f => f.sessao === sessao);
-                                        const totalDoseToxina = itens.filter(m => m.tipo === 'toxina' && m.dosagem).reduce((s, m) => s + (parseFloat(m.dosagem) || 0), 0);
+                                        const totalDoseToxina = itens.filter(m => m.tipo === 'toxina').reduce((s, m) => s + lerDose(m.dosagem), 0);
                                         return (
                                             <div key={sessao} className="overflow-hidden rounded-xl border border-neutral-200">
                                                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-neutral-200 bg-[#f8f8f6] px-3 py-2.5 sm:px-4">
                                                     <div className="flex min-w-0 items-center gap-2">
                                                         <Calendar size={14} className="shrink-0 text-neutral-600"/>
-                                                        <span className="truncate text-sm font-semibold text-neutral-900">{new Date(sessao + 'T12:00:00').toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' })}</span>
+                                                        <span className="truncate text-sm font-semibold text-neutral-900">{sessao ? new Date(sessao + 'T12:00:00').toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' }) : 'Sem data'}</span>
                                                     </div>
                                                     <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-neutral-500">
                                                         {itens.length > 0 && <span>{itens.length} ponto{itens.length > 1 ? 's' : ''}</span>}
                                                         {fotosSessao.length > 0 && <span className="text-neutral-600">{fotosSessao.length} foto{fotosSessao.length > 1 ? 's' : ''}</span>}
-                                                        {totalDoseToxina > 0 && <span className="text-red-500">Toxina: {totalDoseToxina}U</span>}
+                                                        {totalDoseToxina > 0 && <span className="text-red-500">Toxina: {escreverDose(totalDoseToxina)} U</span>}
                                                     </div>
                                                 </div>
                                                 {/* Fotos da sessão */}
@@ -4114,7 +3207,7 @@ export default function PacienteDetalhe() {
                                                     <div className="flex gap-2 overflow-x-auto border-b border-neutral-100 p-3">
                                                         {fotosSessao.map(f => (
                                                             <div key={f.id} className="relative h-20 w-16 shrink-0 overflow-hidden rounded-md border border-neutral-200">
-                                                                <img src={f.dataUrl} alt={f.angulo} className="h-full w-full object-cover"/>
+                                                                {f.dataUrl ? <img src={f.dataUrl} alt={f.angulo} className="h-full w-full object-cover"/> : <span className="flex h-full w-full items-center justify-center bg-neutral-100 text-neutral-400"><Camera size={16} aria-label="Foto ainda não carregada"/></span>}
                                                                 <div className="absolute inset-x-0 bottom-0 bg-black/50 py-0.5 text-center text-[10px] font-medium text-white">{f.angulo}</div>
                                                             </div>
                                                         ))}
@@ -4134,12 +3227,13 @@ export default function PacienteDetalhe() {
                                                                     </div>
                                                                     {(m.dosagem || m.produto) && (
                                                                         <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-neutral-500">
-                                                                            {m.dosagem && <span>Dose: {m.dosagem} {m.unidade}</span>}
+                                                                            {m.dosagem && <span>Dose: {doseDoPonto(m)}</span>}
                                                                             {m.produto && <span>Produto: {m.produto}</span>}
                                                                         </div>
                                                                     )}
                                                                 </div>
-                                                                <button type="button" onClick={() => excluirMarcacaoHof(m.id)} className="-my-1 -mr-1.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-opacity hover:bg-neutral-100 hover:text-rose-600 sm:m-0 sm:h-auto sm:w-auto sm:p-1.5 sm:opacity-0 sm:group-hover/item:opacity-100" aria-label="Excluir ponto"><Trash2 size={14}/></button>
+                                                                <button type="button" onClick={() => setPontoHof(m)} className="-my-1 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-opacity hover:bg-neutral-100 hover:text-neutral-900 sm:m-0 sm:h-auto sm:w-auto sm:p-1.5 sm:opacity-0 sm:focus-visible:opacity-100 sm:group-hover/item:opacity-100" aria-label="Editar ponto"><Edit size={14}/></button>
+                                                                <button type="button" onClick={() => void excluirMarcacaoHof(m)} className="-my-1 -mr-1.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-opacity hover:bg-neutral-100 hover:text-rose-600 sm:m-0 sm:h-auto sm:w-auto sm:p-1.5 sm:opacity-0 sm:group-hover/item:opacity-100" aria-label="Excluir ponto"><Trash2 size={14}/></button>
                                                             </div>
                                                         );
                                                     })}
@@ -4157,12 +3251,16 @@ export default function PacienteDetalhe() {
                 {abaAtiva === 'historico' && (() => {
                     const termo = buscaHistorico.trim().toLowerCase();
                     const lista = historico.filter((h: any) => !termo || String(h.procedimento || '').toLowerCase().includes(termo));
-                    const rotuloStatus = (status: string) => status === 'fiado' ? 'Em débito' : status === 'concluido' ? 'Concluído' : status === 'agendado' ? 'Agendado' : status === 'cancelado' ? 'Cancelado' : (status || 'Registrado');
+                    const rotuloStatus = (status: string) => status === 'fiado' ? 'Em débito' : status === 'concluido' ? 'Concluído' : status === 'agendado' ? 'Agendado' : status === 'cancelado' ? 'Cancelado' : status === 'faltou' ? 'Faltou' : (status || 'Registrado');
                     const formatarQuando = (valor: string) => new Date(valor).toLocaleString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
                     const formatarQuandoCurto = (valor: string) => new Date(valor).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
                     const marcos: Array<{ id: string; ref: string; ancora?: string; quando: string; titulo: string; detalhe: string; valor?: number }> = [];
+                    // Consulta paga em parte ou deixada em aberto: o dinheiro dela mora no débito ligado.
+                    const comDebito = new Set(debitos.filter((d) => d.agendamento_id && d.status !== 'cancelado').map((d) => String(d.agendamento_id)));
+                    const fiadas = new Set(historico.filter((h) => h.status === 'fiado').map((h) => String(h.id)));
                     historico.forEach((h: any) => {
-                        const valor = Number(h.valor_final ?? h.valor ?? 0);
+                        const emDebitos = comDebito.has(String(h.id)) && h.status !== 'fiado' && !Number(h.valor_liquido);
+                        const valor = emDebitos ? 0 : Number(h.valor_final ?? h.valor ?? 0);
                         const nome = h.procedimento || 'Atendimento';
                         marcos.push({
                             id: `ag-${h.id}`,
@@ -4170,7 +3268,7 @@ export default function PacienteDetalhe() {
                             ancora: String(h.id),
                             quando: h.data_hora,
                             titulo: nome,
-                            detalhe: `${h.profissionais?.nome || 'Profissional'} · ${rotuloStatus(h.status)}${h.observacoes ? ` · ${h.observacoes}` : ''}`,
+                            detalhe: `${h.profissionais?.nome || 'Profissional'} · ${rotuloStatus(h.status)}${emDebitos ? ' · Cobrança em Débitos' : ''}${h.observacoes ? ` · ${h.observacoes}` : ''}`,
                             valor,
                         });
                         const inicio = new Date(h.data_hora).getTime();
@@ -4183,12 +3281,14 @@ export default function PacienteDetalhe() {
                             marcos.push({ id: `out-${h.id}`, ref: String(h.id), quando: h.data_pagamento, titulo: 'Foi retirado um débito', detalhe: nome, valor });
                         }
                     });
-                    registrosDebito.forEach((d: any) => {
-                        if (d.agendamento_id) return;
+                    debitos.forEach((d: any) => {
+                        // Fiado antigo já aparece pela própria consulta.
+                        if (d.agendamento_id && fiadas.has(String(d.agendamento_id))) return;
                         const valor = Number(d.valor) || 0;
                         const nome = d.descricao || 'Débito manual';
                         if (d.created_at) marcos.push({ id: `man-add-${d.id}`, ref: `deb-${d.id}`, quando: d.created_at, titulo: 'Foi adicionado um débito', detalhe: `${nome}${valor ? ` · ${formatarMoeda(valor)}` : ''}`, valor });
                         if (d.status === 'pago' && d.data_pagamento) marcos.push({ id: `man-out-${d.id}`, ref: `deb-${d.id}`, quando: d.data_pagamento, titulo: 'Foi retirado um débito', detalhe: nome, valor });
+                        if (d.status === 'cancelado' && d.cancelado_em) marcos.push({ id: `man-can-${d.id}`, ref: `deb-${d.id}`, quando: d.cancelado_em, titulo: 'Foi cancelado um débito', detalhe: `${nome}${d.cancelado_motivo ? ` · ${d.cancelado_motivo}` : ''}`, valor });
                     });
                     marcos.sort((a, b) => String(b.quando || '').localeCompare(String(a.quando || '')));
                     return (
@@ -4260,117 +3360,34 @@ export default function PacienteDetalhe() {
                     </div>
                     );
                 })()}
+                </>)}
 
             </div>
         </div>
 
-        {/* MODAL TRATAMENTO */}
-        {/* Título e botões ficam parados; só os campos rolam. `relative` no miolo faz os checkboxes sr-only rolarem junto com ele. */}
-        <Modal open={modalTrat} onClose={() => setModalTrat(false)} maxWidth="lg" hideCloseButton panelClassName="flex max-h-[90vh] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white max-sm:max-h-[92dvh]">
-                    <div className="flex shrink-0 items-center justify-between px-5 pb-4 pt-5">
-                        <h3 className="text-base font-semibold text-neutral-900">{tratEdit.id ? 'Editar' : 'Novo'} tratamento</h3>
-                        <button type="button" onClick={() => setModalTrat(false)} className={botaoFecharModal} aria-label="Fechar"><X size={16}/></button>
-                    </div>
-                    <div className="relative min-h-0 flex-1 space-y-3 overflow-y-auto px-5 pb-1">
-                        {!tratEdit.id && marcacoesOdonto.length > 0 && (
-                            <div className="overflow-hidden rounded-xl border border-neutral-200 bg-white">
-                                <p className="border-b border-neutral-100 px-3 py-2 text-xs font-medium text-neutral-500">Do odontograma</p>
-                                {/* No celular o miolo do modal já rola: a lista não ganha uma segunda rolagem. */}
-                                <div className="sm:max-h-44 sm:overflow-y-auto">
-                                    {marcacoesOdonto.map((m) => {
-                                        const ativo = (tratEdit.dentesSelecionados || parseDentesCampo(tratEdit.dente).map(String)).includes(String(m.num));
-                                        return (
-                                            <button
-                                                key={m.num}
-                                                type="button"
-                                                onClick={() => toggleDenteTratamento(String(m.num))}
-                                                aria-pressed={ativo}
-                                                className={`flex w-full items-center gap-3 border-b border-neutral-100 px-3 py-2.5 text-left last:border-b-0 sm:py-2 ${ativo ? 'bg-neutral-900 text-white' : 'bg-white hover:bg-neutral-50'}`}
-                                            >
-                                                <span className="w-10 shrink-0 text-sm font-semibold">#{m.num}</span>
-                                                <span className={`min-w-0 flex-1 break-words text-xs font-medium sm:truncate ${ativo ? 'text-white/75' : 'text-neutral-500'}`}>{textoMarcacao(m.cond, m.faces)}</span>
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                                <label className="relative flex cursor-pointer items-start gap-2 border-t border-neutral-100 px-3 py-2.5">
-                                    <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-md border ${tratEdit.atualizarOdontograma ? 'border-neutral-900 bg-neutral-900 text-white' : 'border-neutral-300 bg-white'}`}>
-                                        {tratEdit.atualizarOdontograma && <Check size={11} strokeWidth={3} />}
-                                    </span>
-                                    <input type="checkbox" className="sr-only" checked={!!tratEdit.atualizarOdontograma} onChange={(e) => setTratEdit({ ...tratEdit, atualizarOdontograma: e.target.checked })} />
-                                    <span className="text-xs text-neutral-600">Ao concluir, marcar cáries desses dentes como tratado no odontograma</span>
-                                </label>
-                            </div>
-                        )}
-                        <div className="grid grid-cols-2 gap-3">
-                            <div>
-                                <label className={campoLabel}>Dente</label>
-                                <input placeholder="16, 26" value={tratEdit.dente} onChange={e => setTratEdit({...tratEdit, dente: e.target.value, dentesSelecionados: parseDentesCampo(e.target.value).map(String)})} className={campoClass(true)}/>
-                            </div>
-                            <div>
-                                <label className={campoLabel}>Data</label>
-                                <CampoData value={tratEdit.data} onChange={v => setTratEdit({...tratEdit, data: v})} />
-                            </div>
-                        </div>
-                        <div>
-                            <label className={campoLabel}>Procedimento</label>
-                            <input placeholder="Restauração em resina" value={tratEdit.procedimento} onChange={e => setTratEdit({...tratEdit, procedimento: e.target.value})} className={campoClass(true)}/>
-                        </div>
-                        <div className="grid grid-cols-2 gap-3">
-                            <div>
-                                <label className={campoLabel}>Status</label>
-                                <CustomSelect value={tratEdit.status} onChange={v => setTratEdit({...tratEdit, status: v})} options={[{value:'planejado',label:'Planejado'},{value:'andamento',label:'Em Andamento'},{value:'concluido',label:'Concluído'}]}/>
-                            </div>
-                            <div>
-                                <label className={campoLabel}>Valor (R$)</label>
-                                <input type="number" step="0.01" value={tratEdit.valor} onChange={e => setTratEdit({...tratEdit, valor: e.target.value})} className={campoClass(true)}/>
-                            </div>
-                        </div>
-                        <div>
-                            <label className={campoLabel}>Observações</label>
-                            <textarea value={tratEdit.observacoes} onChange={e => setTratEdit({...tratEdit, observacoes: e.target.value})} className="h-20 w-full resize-none rounded-md border border-neutral-200 bg-white p-3 text-sm text-neutral-900 outline-none focus:border-neutral-900 max-sm:text-base" />
-                        </div>
-                        {/* Agendar na Agenda — o respiro fica no label, para a caixa inteira (44px) ser o alvo do toque. */}
-                        <div className={`rounded-md border ${tratEdit.agendarNaAgenda ? 'border-neutral-900 bg-neutral-50' : 'border-neutral-200 bg-white'}`}>
-                            <label className="flex cursor-pointer items-center gap-3 p-3">
-                                <div className={`flex h-5 w-5 items-center justify-center rounded-md border ${tratEdit.agendarNaAgenda ? 'border-neutral-900 bg-neutral-900 text-white' : 'border-neutral-300 bg-white'}`}>
-                                    {tratEdit.agendarNaAgenda && <Check size={14}/>}
-                                </div>
-                                <input type="checkbox" className="hidden" checked={tratEdit.agendarNaAgenda || false} onChange={e => setTratEdit({...tratEdit, agendarNaAgenda: e.target.checked})} />
-                                <div className="flex items-center gap-2">
-                                    <CalendarPlus size={16} className="text-neutral-500"/>
-                                    <span className="text-sm font-medium text-neutral-800">Agendar consulta na agenda</span>
-                                </div>
-                            </label>
-                            {tratEdit.agendarNaAgenda && (
-                                <div className="pb-3 pl-11 pr-3">
-                                    <label className={campoLabel}>Horário</label>
-                                    <input type="time" value={tratEdit.horaAgendamento || '09:00'} onChange={e => setTratEdit({...tratEdit, horaAgendamento: e.target.value})} className="box-border h-10 w-full max-w-[160px] rounded-md border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none focus:border-neutral-900"/>
-                                    <p className="mt-1.5 text-xs text-neutral-500">Consulta em {tratEdit.data ? new Date(tratEdit.data + 'T12:00:00').toLocaleDateString('pt-BR') : '—'} às {tratEdit.horaAgendamento || '09:00'}.</p>
-                                </div>
-                            )}
-                        </div>
-                        {/* Pagamento pendente */}
-                        {parseFloat(tratEdit.valor) > 0 && (
-                        <div className={`rounded-md border ${tratEdit.pagamentoPendente ? 'border-neutral-900 bg-neutral-50' : 'border-neutral-200 bg-white'}`}>
-                            <label className="flex cursor-pointer items-center gap-3 p-3">
-                                <div className={`flex h-5 w-5 items-center justify-center rounded-md border ${tratEdit.pagamentoPendente ? 'border-neutral-900 bg-neutral-900 text-white' : 'border-neutral-300 bg-white'}`}>
-                                    {tratEdit.pagamentoPendente && <Check size={14}/>}
-                                </div>
-                                <input type="checkbox" className="hidden" checked={tratEdit.pagamentoPendente || false} onChange={e => setTratEdit({...tratEdit, pagamentoPendente: e.target.checked})} />
-                                <span className="text-sm font-medium text-neutral-800">Pagamento pendente</span>
-                            </label>
-                            {tratEdit.pagamentoPendente && (
-                                <p className="-mt-1 pb-3 pl-11 pr-3 text-xs text-neutral-500">O valor fica na aba Débitos até ser recebido.</p>
-                            )}
-                        </div>
-                        )}
-                    </div>
-                    <div className="flex shrink-0 justify-end gap-2 px-5 pb-5 pt-4">
-                        <button type="button" onClick={() => setModalTrat(false)} className="h-10 rounded-md px-3 text-sm font-medium text-neutral-500 hover:bg-neutral-50 sm:h-9">Cancelar</button>
-                        <button type="button" onClick={salvarTratamento} disabled={salvandoTrat} className="inline-flex h-10 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-60 sm:h-9"><Save size={14}/> {salvandoTrat ? 'Salvando...' : 'Salvar'}</button>
-                    </div>
-        </Modal>
+        {tratamentoAberto && !loading && (
+            <ModalTratamento
+                key={tratamentoAberto.original?.id ?? 'novo'}
+                pacienteId={id}
+                clinicaId={clinicaId}
+                original={tratamentoAberto.original}
+                dentesIniciais={tratamentoAberto.dentes}
+                marcacoes={marcacoesOdonto}
+                cobradoPor={cobradoPor(tratamentoAberto.original)}
+                onFechar={() => setTratamentoAberto(null)}
+                onSalvo={(r) => { void aoSalvarTratamento(r); }}
+                aoMudarFora={relerListas}
+            />
+        )}
+
+        {pontoHof && (
+            <ModalPontoHof
+                ponto={pontoHof}
+                tipos={HOF_TIPOS}
+                onFechar={() => setPontoHof(null)}
+                onSalvar={(mudancas) => mudarMarcacoesHof((prev) => prev.map((m) => (m.id === pontoHof.id ? { ...m, ...mudancas } : m)))}
+            />
+        )}
 
         {/* MODAL PROTOCOLOS HOF */}
         <Modal open={modalProtocolo} onClose={() => setModalProtocolo(false)} maxWidth="lg" hideCloseButton panelClassName="flex max-h-[80vh] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white max-sm:max-h-[92dvh]">
@@ -4379,7 +3396,7 @@ export default function PacienteDetalhe() {
                         <h3 className="text-base font-semibold text-neutral-900">Protocolos</h3>
                         <button type="button" onClick={() => setModalProtocolo(false)} className={botaoFecharModal} aria-label="Fechar"><X size={16}/></button>
                     </div>
-                    <p className="text-xs text-neutral-500">Aplica os pontos na sessão ativa. Doses e produtos continuam editáveis.</p>
+                    <p className="text-xs text-neutral-500">Aplica os pontos na sessão escolhida. Para mudar a dose ou o produto depois, use o lápis do ponto em Histórico de sessões.</p>
                     </div>
                     <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 pb-5">
                         {HOF_PROTOCOLOS.map((proto, idx) => {
@@ -4399,8 +3416,8 @@ export default function PacienteDetalhe() {
                                         {tipos.map(t => {
                                             const ti = hofTipoInfo(t);
                                             const pontosT = proto.pontos.filter(p => p.tipo === t);
-                                            const dose = pontosT.reduce((s, p) => s + (parseFloat(p.dosagem) || 0), 0);
-                                            return <span key={t} style={{ color: ti.color }}>{ti.label}: {dose}{ti.unidadePadrao}</span>;
+                                            const dose = pontosT.reduce((s, p) => s + lerDose(p.dosagem), 0);
+                                            return <span key={t} style={{ color: ti.color }}>{ti.label}: {escreverDose(dose)} {ti.unidadePadrao}</span>;
                                         })}
                                     </div>
                                 </button>
@@ -4409,128 +3426,59 @@ export default function PacienteDetalhe() {
                     </div>
         </Modal>
 
-        {/* Fecha pelo X do cabeçalho, igual aos outros modais da ficha (o X padrão do componente tem 32px e cor slate). */}
-        <Modal open={!!anamnesePreview} onClose={() => setAnamnesePreview(null)} maxWidth="2xl" hideCloseButton panelClassName="flex flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white max-sm:max-h-[92dvh]">
-            {anamnesePreview && (
-                <div className="flex min-h-0 flex-1 flex-col">
-                    <div className="flex shrink-0 items-start justify-between gap-3 border-b border-neutral-200 p-5">
-                        <div className="min-w-0">
-                        <h3 className="break-words text-base font-semibold text-neutral-900">{anamnesePreview.modelo_nome}</h3>
-                        <p className="mt-1 text-xs text-neutral-500">
-                            {anamnesePreview.data ? new Date(anamnesePreview.data).toLocaleDateString('pt-BR') : '—'}
-                            {' · '}
-                            {anamnesePreview.preenchido_por === 'paciente' ? 'Paciente' : 'Profissional'}
-                            {anamnesePreview.criado_em ? ` · Criado ${formatarDataAnamnese(anamnesePreview.criado_em)}` : ''}
-                        </p>
-                        </div>
-                        <button type="button" onClick={() => setAnamnesePreview(null)} className={`${botaoFecharModal} -mt-1.5`} aria-label="Fechar"><X size={16}/></button>
-                    </div>
-                    <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5 sm:max-h-[60vh]">
-                        {(anamnesePreview.perguntas_snapshot || []).map((p: { id: string; label: string }, i: number) => (
-                            <div key={p.id}>
-                                <p className="text-xs font-medium text-neutral-500">{i + 1}. {p.label}</p>
-                                <p className="mt-1 whitespace-pre-wrap text-sm text-neutral-800">
-                                    {formatarRespostaAnamnese(anamnesePreview.respostas?.[p.id])}
-                                </p>
-                            </div>
-                        ))}
-                    </div>
-                    <div className="flex shrink-0 justify-end gap-2 border-t border-neutral-200 p-4">
-                        <button type="button" onClick={() => setAnamnesePreview(null)} className="h-10 rounded-md px-3 text-sm font-medium text-neutral-500 hover:bg-neutral-50 sm:h-9">Fechar</button>
-                        <button type="button" onClick={() => { editarAnamnese(anamnesePreview); }} className="inline-flex h-10 items-center gap-1.5 rounded-md border border-neutral-200 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50 sm:h-9"><Edit size={14}/> Editar</button>
-                        <button type="button" onClick={() => emitirAnamnese(anamnesePreview)} className="inline-flex h-10 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 sm:h-9"><Printer size={14}/> Imprimir</button>
-                    </div>
-                </div>
-            )}
-        </Modal>
-
-        <Modal open={modalDebitoManual} onClose={() => setModalDebitoManual(false)} maxWidth="md" hideCloseButton panelClassName="flex max-h-[90vh] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white max-sm:max-h-[92dvh]">
-            <div className="shrink-0 border-b border-neutral-200 p-5">
-                <h3 className="text-base font-semibold text-neutral-900">Adicionar débito</h3>
-                <p className="mt-1 text-xs text-neutral-500">Descrição livre, ou marque atendimentos e tratamentos como não pagos.</p>
-            </div>
-            <div className="relative min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
-                <div>
-                    <label className={campoLabel}>Descrição</label>
-                    <input value={formDebito.descricao} onChange={(e) => setFormDebito({ ...formDebito, descricao: e.target.value })} className={campoClass(true)} placeholder="Restauração, consulta, material" />
-                </div>
-                <div>
-                    <label className={campoLabel}>Valor (R$)</label>
-                    <input type="number" min="0" step="0.01" value={formDebito.valor} onChange={(e) => setFormDebito({ ...formDebito, valor: e.target.value })} className={campoClass(true)} />
-                </div>
-                {(debitoOpcoes.agendamentos.length > 0 || debitoOpcoes.tratamentos.length > 0) && (
-                    <div className="space-y-3 border-t border-neutral-200 pt-3">
-                        <p className="text-xs font-medium text-neutral-500">Marcar como não pago</p>
-                        {debitoOpcoes.agendamentos.length > 0 && (
-                            <div className="space-y-1.5 rounded-md border border-neutral-200 p-2 sm:max-h-52 sm:overflow-y-auto">
-                                <p className="bg-white py-1 text-xs font-medium text-neutral-500 sm:sticky sm:top-0">Agendamentos ({debitoOpcoes.agendamentos.length})</p>
-                                {debitoOpcoes.agendamentos.map((a) => (
-                                    <label key={a.id} className="relative flex min-h-[40px] cursor-pointer items-center gap-2 rounded-md border border-neutral-100 px-2 py-1.5 hover:bg-neutral-50 sm:min-h-0">
-                                        <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-md border ${formDebito.agendamentosMarcados.includes(a.id) ? 'border-neutral-900 bg-neutral-900 text-white' : 'border-neutral-300 bg-white'}`}>
-                                            {formDebito.agendamentosMarcados.includes(a.id) && <Check size={11} strokeWidth={3} />}
-                                        </span>
-                                        <input
-                                            type="checkbox"
-                                            className="sr-only"
-                                            checked={formDebito.agendamentosMarcados.includes(a.id)}
-                                            onChange={(e) => setFormDebito((prev) => ({
-                                                ...prev,
-                                                agendamentosMarcados: e.target.checked
-                                                    ? [...prev.agendamentosMarcados, a.id]
-                                                    : prev.agendamentosMarcados.filter((id) => id !== a.id),
-                                            }))}
-                                        />
-                                        <span className="min-w-0 flex-1 break-words text-xs font-medium text-neutral-800 sm:truncate">{a.procedimento}</span>
-                                        <span className="shrink-0 text-[11px] text-neutral-400">{formatarMoeda(Number(a.valor_final ?? a.valor ?? 0))}</span>
-                                    </label>
-                                ))}
-                            </div>
-                        )}
-                        {debitoOpcoes.tratamentos.length > 0 && (
-                            <div className="space-y-1.5 rounded-md border border-neutral-200 p-2 sm:max-h-52 sm:overflow-y-auto">
-                                <p className="bg-white py-1 text-xs font-medium text-neutral-500 sm:sticky sm:top-0">Tratamentos ({debitoOpcoes.tratamentos.length})</p>
-                                {debitoOpcoes.tratamentos.map((t) => (
-                                    <label key={t.id} className="relative flex min-h-[40px] cursor-pointer items-center gap-2 rounded-md border border-neutral-100 px-2 py-1.5 hover:bg-neutral-50 sm:min-h-0">
-                                        <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-md border ${formDebito.tratamentosMarcados.includes(String(t.id)) ? 'border-neutral-900 bg-neutral-900 text-white' : 'border-neutral-300 bg-white'}`}>
-                                            {formDebito.tratamentosMarcados.includes(String(t.id)) && <Check size={11} strokeWidth={3} />}
-                                        </span>
-                                        <input
-                                            type="checkbox"
-                                            className="sr-only"
-                                            checked={formDebito.tratamentosMarcados.includes(String(t.id))}
-                                            onChange={(e) => setFormDebito((prev) => ({
-                                                ...prev,
-                                                tratamentosMarcados: e.target.checked
-                                                    ? [...prev.tratamentosMarcados, String(t.id)]
-                                                    : prev.tratamentosMarcados.filter((id) => id !== String(t.id)),
-                                            }))}
-                                        />
-                                        <span className="min-w-0 flex-1 break-words text-xs font-medium text-neutral-800 sm:truncate">{t.procedimento}</span>
-                                        <span className="shrink-0 text-[11px] text-neutral-400">{formatarMoeda(Number(t.valor ?? 0))}</span>
-                                    </label>
-                                ))}
-                            </div>
-                        )}
-                    </div>
-                )}
-            </div>
-            <div className="flex shrink-0 justify-end gap-2 border-t border-neutral-200 p-4">
-                <button type="button" onClick={() => setModalDebitoManual(false)} className="h-10 rounded-md px-3 text-sm font-medium text-neutral-500 hover:bg-neutral-50 sm:h-9">Cancelar</button>
-                <button type="button" onClick={salvarDebitoManual} disabled={salvandoDebito} className="inline-flex h-10 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-50 sm:h-9">
-                    {salvandoDebito && <Loader2 size={14} className="animate-spin"/>} Salvar
-                </button>
-            </div>
-        </Modal>
+        {emitir && !loading && daClinica && (
+            <ModalEmitirDocumento
+                pacienteId={id}
+                clinicaId={clinicaId}
+                quem={meuNome}
+                paciente={{ nome: form.nome || '', cpf: form.cpf || '' }}
+                contexto={contextoDocumento()}
+                cabecalho={cabecalho}
+                modelos={daClinica.modelosDocumentos}
+                alertas={alertas}
+                mencoes={mencoes}
+                conferencia={conferencia}
+                onConferirDeNovo={conferirAlergias}
+                alergiasQueChegaram={alergiasQueChegaram}
+                partida={emitir.partida}
+                onFechar={() => setEmitir(null)}
+                onEmitido={(doc) => setDocumentos((atuais) => [doc, ...atuais])}
+            />
+        )}
+        {cancelandoDoc && (
+            <ModalMotivo
+                titulo="Cancelar documento"
+                assunto={`${cancelandoDoc.emitido?.titulo || cancelandoDoc.nome} · ${dataHora(cancelandoDoc.emitido?.emitido_em)}`}
+                explicacao="A cópia continua em Documentos, riscada, com seu nome e o motivo. Não dá para desfazer."
+                exemplo="Ex.: dose errada, emitido de novo."
+                confirmar="Cancelar documento"
+                falha="Não foi possível cancelar agora. Confira a internet e tente de novo."
+                onConfirmar={async (motivo) => {
+                    const novo = await cancelarDocumento(cancelandoDoc.id, motivo, meuNome);
+                    setDocumentos((atuais) => atuais.map((d) => (d.id === novo.id ? novo : d)));
+                }}
+                onFalhou={relerListas}
+                onClose={() => setCancelandoDoc(null)}
+            />
+        )}
+        <ModalConcluirAtendimento
+            agendamentoId={concluirConsulta}
+            onClose={() => setConcluirConsulta(null)}
+            onConcluido={(mensagem) => { setConcluirConsulta(null); void recarregarDinheiro(); showAlert(mensagem, { type: 'success' }); }}
+        />
         <ModalNovoAgendamento
-            open={!!agendaHof}
-            onClose={() => setAgendaHof(null)}
-            pacienteId={String(id)}
+            open={agendar !== null}
+            onClose={() => setAgendar(null)}
+            pacienteId={id}
             pacienteNome={form.nome || ''}
-            clinicaId={form.clinica_id ? String(form.clinica_id) : ''}
-            procedimento={agendaHof?.procedimento || ''}
-            observacoes={agendaHof?.observacoes || ''}
-            data={agendaHof?.data}
-            onSaved={() => showAlert('Agendamento salvo na agenda.', { type: 'success' })}
+            clinicaId={clinicaId ? String(clinicaId) : ''}
+            profissionalId={agendar?.profissionalId}
+            procedimento={agendar?.procedimento || ''}
+            observacoes={agendar?.observacoes || ''}
+            data={agendar?.data}
+            tratamentoId={agendar?.tratamentoId}
+            valor={agendar?.valor}
+            onSaved={() => { void recarregarDinheiro(); showAlert('Agendamento salvo na agenda.', { type: 'success' }); }}
         />
         <Modal open={!!docAberto} onClose={fecharDocumento} maxWidth="4xl" hideCloseButton panelClassName="flex flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white max-sm:max-h-[92dvh]">
             <div className="flex shrink-0 items-center justify-between gap-3 border-b border-neutral-200 px-4 py-3">

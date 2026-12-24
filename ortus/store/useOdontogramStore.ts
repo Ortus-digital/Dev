@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { normalizeFdi } from '@/lib/odontogram/teeth3dConfig';
 import { ODONTO_TOOLS } from '@/lib/odontogram/constants';
+import { condicaoQueSeFaz } from '@/lib/odontogram/marcacoes';
 import type {
   LegacyToothState,
   OdontoFace,
@@ -22,6 +23,8 @@ function mergeTooth(existing: OdontoTooth | undefined, incoming: OdontoTooth): O
   const status =
     incoming.status !== 'normal' ? incoming.status : existing.status;
   return {
+    ...existing,
+    ...incoming,
     status,
     faces: { ...existing.faces, ...incoming.faces },
   };
@@ -39,16 +42,18 @@ function legacyRecordToTeeth(data: Record<string, LegacyToothState>): Record<num
 }
 
 function legacyToTooth(data: LegacyToothState): OdontoTooth {
+  const { feito, ...faces } = data.faces ?? {};
   return {
     status: data.cond ?? 'normal',
-    faces: { ...(data.faces ?? {}) },
+    faces,
+    ...(feito ? { feito } : {}),
   };
 }
 
 function toothToLegacy(tooth: OdontoTooth): LegacyToothState {
   return {
     cond: tooth.status,
-    faces: { ...tooth.faces },
+    faces: { ...tooth.faces, ...(tooth.feito ? { feito: tooth.feito } : {}) },
   };
 }
 
@@ -63,6 +68,8 @@ interface OdontogramStore {
 
   setActiveTool: (tool: string) => void;
   setToothStatus: (toothId: number, status: OdontoToothStatus) => void;
+  /** Coroa ou implante que o paciente já tem: a marcação fica, e o dente sai de "Para tratar". */
+  setFeito: (toothId: number, feito: boolean) => void;
   toggleToothFace: (toothId: number, face: OdontoFace) => void;
   resetTooth: (toothId: number) => void;
   applyTool: (toothId: number, face?: OdontoFace | null) => void;
@@ -101,11 +108,21 @@ export const useOdontogramStore = create<OdontogramStore>((set, get) => ({
   setToothStatus: (toothId, status) => {
     set((state) => {
       const current = state.teeth[toothId] ?? createEmptyTooth();
-      const updated: OdontoTooth = { ...current, status };
+      // Condição nova começa por fazer: o "feito" era da outra.
+      const updated: OdontoTooth = { status, faces: current.faces };
       const next = { ...state.teeth };
       if (isEmptyTooth(updated)) delete next[toothId];
       else next[toothId] = updated;
       return { teeth: next };
+    });
+  },
+
+  setFeito: (toothId, feito) => {
+    set((state) => {
+      const current = state.teeth[toothId];
+      if (!current || !condicaoQueSeFaz(current.status)) return state;
+      const updated: OdontoTooth = { status: current.status, faces: current.faces, ...(feito ? { feito: current.status } : {}) };
+      return { teeth: { ...state.teeth, [toothId]: updated } };
     });
   },
 
@@ -158,7 +175,7 @@ export const useOdontogramStore = create<OdontogramStore>((set, get) => ({
         updated = { ...current, faces };
       } else if (tool.tipo === 'cond') {
         updated = {
-          ...current,
+          faces: current.faces,
           status: current.status === tool.key ? 'normal' : (tool.key as OdontoToothStatus),
         };
       } else if (tool.tipo === 'face') {

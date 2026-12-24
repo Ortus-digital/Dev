@@ -1,77 +1,54 @@
+import { supabase } from '@/lib/supabase';
 import { dados as tabelas } from '@/lib/local/consulta';
-import { atualizar, listar, modoDados } from '@/lib/local/cliente';
-import type { FichaClinicaJson } from '@/lib/db/types';
+import { modoDados } from '@/lib/local/cliente';
+import { aplicarAlteracoes, type AlteracaoFicha, type ConflitoFicha, type FichaJson } from '@/lib/fichaMescla';
+import { bancoDesatualizado } from '@/lib/fraseDeErro';
 
-const CHAVES_CLINICAS = ['odontograma', 'texto_livre', 'marcacoes_hof', 'hof_fotos'] as const;
+export type FichaGravada = { ficha: FichaJson; updated_at: string | null; conflitos: ConflitoFicha[] };
 
-/** Extrai só os campos clínicos gráficos do JSON legado. */
-export function extrairFichaClinica(ficha: Record<string, unknown> | null | undefined): FichaClinicaJson {
-  const fm = ficha || {};
-  return {
-    odontograma: (fm.odontograma as Record<string, unknown>) || {},
-    texto_livre: (fm.texto_livre as string) || '',
-    marcacoes_hof: (fm.marcacoes_hof as unknown[]) || [],
-    hof_fotos: (fm.hof_fotos as unknown[]) || [],
-  };
+const TENTATIVAS = 5;
+
+function frase(texto: string, code = 'P0001') {
+  return Object.assign(new Error(texto), { code });
 }
 
-/** Mescla campos clínicos no JSON existente (preserva outras chaves legadas). */
-export function mesclarFichaClinica(
-  atual: Record<string, unknown> | null | undefined,
-  parcial: Partial<FichaClinicaJson>,
-): Record<string, unknown> {
-  const base = { ...(atual || {}) };
-  for (const k of CHAVES_CLINICAS) {
-    if (parcial[k] !== undefined) base[k] = parcial[k];
-  }
-  return base;
-}
-
-async function carregarFichaLocal(pacienteId: string): Promise<Record<string, unknown> | null> {
-  const linhas = await listar<{ ficha_medica?: Record<string, unknown> | null }>('pacientes', {
-    filtros: [{ col: 'id', op: 'eq', valor: pacienteId }],
-    limite: 1,
-  });
-  if (!linhas.length) throw new Error('Paciente não encontrado no banco local.');
-  return linhas[0].ficha_medica || null;
-}
-
-export async function carregarFichaClinica(pacienteId: string): Promise<FichaClinicaJson> {
-  const modo = await modoDados();
-  if (modo === 'local') {
-    return extrairFichaClinica(await carregarFichaLocal(pacienteId));
-  }
-
-  const { data, error } = await tabelas.from('pacientes')
-    .select('ficha_medica')
-    .eq('id', pacienteId)
-    .single();
-
+/** Só a ficha clínica do paciente, com o carimbo da versão. */
+export async function lerFicha(pacienteId: string): Promise<{ ficha: FichaJson; updated_at: string | null }> {
+  const { data, error } = await tabelas.from('pacientes').select('ficha_medica, updated_at').eq('id', pacienteId).maybeSingle();
   if (error) throw error;
-  return extrairFichaClinica(data?.ficha_medica as Record<string, unknown>);
+  if (!data) throw frase('Paciente não encontrado, ou você não tem acesso a esta ficha.');
+  return { ficha: (data.ficha_medica as FichaJson | null) || {}, updated_at: (data.updated_at as string | null) ?? null };
 }
 
-export async function salvarFichaClinica(
-  pacienteId: string,
-  parcial: Partial<FichaClinicaJson>,
-  atual?: Record<string, unknown> | null,
-): Promise<FichaClinicaJson> {
-  const modo = await modoDados();
-  if (modo === 'local') {
-    const base = atual ?? (await carregarFichaLocal(pacienteId));
-    const merged = mesclarFichaClinica(base, parcial);
-    const salvo = await atualizar('pacientes', pacienteId, { ficha_medica: merged });
-    if (!salvo) throw new Error('Paciente não encontrado no banco local.');
-    return extrairFichaClinica(merged);
+/**
+ * Grava só o que mudou na ficha clínica (ver lib/fichaMescla.ts).
+ *
+ * No site quem mescla é o banco, com a linha travada. No aplicativo (o banco local não tem
+ * função) e no banco que ainda não recebeu `ficha_mesclar`, a mescla é feita aqui: lê a linha,
+ * aplica e grava só se ela continua como foi lida; se alguém gravou no meio, lê de novo.
+ */
+export async function mesclarFicha(pacienteId: string, alteracoes: AlteracaoFicha[]): Promise<FichaGravada> {
+  if ((await modoDados()) !== 'local') {
+    const { data, error } = await supabase.rpc('ficha_mesclar', { p_paciente: pacienteId, p_alteracoes: alteracoes });
+    if (!error) return { conflitos: [], ...(data as Omit<FichaGravada, 'conflitos'>) };
+    if (!bancoDesatualizado(error)) throw error;
   }
 
-  let base = atual;
-  if (!base) {
-    const { data } = await tabelas.from('pacientes').select('ficha_medica').eq('id', pacienteId).single();
-    base = (data?.ficha_medica as Record<string, unknown>) || {};
+  let recusada: string | null | undefined;
+  for (let i = 0; i < TENTATIVAS; i += 1) {
+    const lida = await lerFicha(pacienteId);
+    // Ninguém gravou no meio e mesmo assim a linha não mudou: é recusa, não disputa.
+    if (i > 0 && lida.updated_at === recusada) throw frase('Você não pode alterar esta ficha.', '42501');
+    const { ficha, conflitos, mudou } = aplicarAlteracoes(lida.ficha, alteracoes);
+    if (!mudou) return { ...lida, conflitos };
+    let gravar = tabelas.from('pacientes').update({ ficha_medica: ficha }).eq('id', pacienteId);
+    gravar = lida.updated_at ? gravar.eq('updated_at', lida.updated_at) : gravar.is('updated_at', null);
+    const { data, error } = await gravar.select('id, updated_at');
+    if (error) throw error;
+    const linha = (data as Array<{ updated_at?: string | null }> | null)?.[0];
+    if (linha) return { ficha, updated_at: linha.updated_at ?? null, conflitos };
+    recusada = lida.updated_at;
   }
-  const merged = mesclarFichaClinica(base, parcial);
-  const { error } = await tabelas.from('pacientes').update({ ficha_medica: merged }).eq('id', pacienteId);
-  if (error) throw error;
-  return extrairFichaClinica(merged);
+  // Passa sozinho: a tela tenta de novo sem a pessoa pedir.
+  throw Object.assign(frase('Outra pessoa está mudando esta ficha agora. O Ortus tenta de novo em instantes.'), { passageiro: true });
 }
