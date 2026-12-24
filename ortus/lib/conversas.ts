@@ -7,6 +7,7 @@
  * aqui só há leitura, gravação e a montagem para a tela.
  */
 import { supabase } from '@/lib/supabase';
+import { fraseDeErro } from '@/lib/fraseDeErro';
 
 export type Canal = {
   id: string;
@@ -50,7 +51,8 @@ export type MensagemSuporte = {
 };
 
 export const TEXTO_MAX = 4000;
-const LOTE = 80;
+/** Mensagens lidas por vez: ao abrir, e a cada "Ver mensagens anteriores". */
+export const MENSAGENS_POR_VEZ = 80;
 
 export function semInternet(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -58,7 +60,15 @@ export function semInternet(): boolean {
 
 function falha(e: { message?: string } | null, padrao: string): Error {
   if (semInternet()) return new Error('Sem internet: as conversas voltam quando a conexão voltar.');
-  return new Error(e?.message || padrao);
+  return new Error(fraseDeErro(e, padrao));
+}
+
+/** Junta as que chegaram às que já estão na tela, sem repetir e em ordem. A que ainda está indo fica no fim. */
+export function juntarMensagens<M extends { id: string; created_at: string; enviando?: boolean }>(atuais: M[], novas: M[]): M[] {
+  const ids = new Set(novas.map((m) => m.id));
+  const gravadas = [...atuais.filter((m) => !m.enviando && !ids.has(m.id)), ...novas];
+  gravadas.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
+  return [...gravadas, ...atuais.filter((m) => m.enviando)];
 }
 
 // ------------------------------------------------------------------ equipe
@@ -87,23 +97,27 @@ export async function criarCanal(clinicaId: number, nome: string): Promise<Canal
 }
 
 export async function renomearCanal(id: string, nome: string): Promise<void> {
-  const { error } = await supabase.from('conversa_canais').update({ nome: nome.trim() }).eq('id', id);
+  const { data, error } = await supabase.from('conversa_canais').update({ nome: nome.trim() }).eq('id', id).select('id');
   if (error) {
     if (error.code === '23505') throw new Error('Já existe um canal com esse nome.');
     throw falha(error, 'Não foi possível renomear o canal.');
   }
+  if (!data?.length) throw new Error('O canal não mudou de nome. Só quem administra a clínica pode renomear.');
 }
 
 export async function arquivarCanal(id: string): Promise<void> {
-  const { error } = await supabase.from('conversa_canais').update({ arquivado: true }).eq('id', id);
+  const { data, error } = await supabase.from('conversa_canais').update({ arquivado: true }).eq('id', id).select('id');
   if (error) throw falha(error, 'Não foi possível arquivar o canal.');
+  // O banco recusa em silêncio: nenhuma linha de volta é "não".
+  if (!data?.length) throw new Error('O canal não foi arquivado. Só quem administra a clínica pode arquivar.');
 }
 
-/** As últimas mensagens do canal (ordem do mais antigo para o mais novo), ou só as novas desde um instante. */
-export async function listarMensagens(canalId: string, desde?: string | null): Promise<MensagemEquipe[]> {
+/** As últimas mensagens do canal, da mais antiga para a mais nova: todas, só as de depois de um instante ou só as de antes. */
+export async function listarMensagens(canalId: string, desde?: string | null, antes?: string | null): Promise<MensagemEquipe[]> {
   let q = supabase.from('conversa_mensagens').select('id, canal_id, autor_id, texto, created_at').eq('canal_id', canalId);
   if (desde) q = q.gt('created_at', desde);
-  const { data, error } = await q.order('created_at', { ascending: false }).limit(LOTE);
+  if (antes) q = q.lt('created_at', antes);
+  const { data, error } = await q.order('created_at', { ascending: false }).limit(MENSAGENS_POR_VEZ);
   if (error) throw falha(error, 'Não foi possível carregar as mensagens.');
   return ((data || []) as MensagemEquipe[]).reverse();
 }
@@ -118,8 +132,9 @@ export async function enviarMensagem(clinicaId: number, canalId: string, texto: 
 }
 
 export async function apagarMensagem(id: string): Promise<void> {
-  const { error } = await supabase.from('conversa_mensagens').delete().eq('id', id);
+  const { data, error } = await supabase.from('conversa_mensagens').delete().eq('id', id).select('id');
   if (error) throw falha(error, 'Não foi possível apagar a mensagem.');
+  if (!data?.length) throw new Error('A mensagem não foi apagada. Atualize a tela e tente de novo.');
 }
 
 export async function marcarCanalLido(clinicaId: number, canalId: string, profissionalId: number): Promise<void> {
@@ -145,10 +160,11 @@ export async function abrirSuporte(clinicaId: number): Promise<string> {
   return String(data);
 }
 
-export async function listarMensagensSuporte(conversaId: string, desde?: string | null): Promise<MensagemSuporte[]> {
+export async function listarMensagensSuporte(conversaId: string, desde?: string | null, antes?: string | null): Promise<MensagemSuporte[]> {
   let q = supabase.from('suporte_mensagens').select('id, conversa_id, lado, autor_nome, autor_user_id, texto, created_at').eq('conversa_id', conversaId);
   if (desde) q = q.gt('created_at', desde);
-  const { data, error } = await q.order('created_at', { ascending: false }).limit(LOTE);
+  if (antes) q = q.lt('created_at', antes);
+  const { data, error } = await q.order('created_at', { ascending: false }).limit(MENSAGENS_POR_VEZ);
   if (error) throw falha(error, 'Não foi possível carregar a conversa.');
   return ((data || []) as MensagemSuporte[]).reverse();
 }
@@ -204,6 +220,13 @@ export async function baterPresencaSuporte(): Promise<void> {
 
 export function naoLidaPelaOrtus(c: ConversaSuporte): boolean {
   return Boolean(c.ultima_da_clinica_em) && (!c.ortus_leu_ate || c.ultima_da_clinica_em! > c.ortus_leu_ate);
+}
+
+/** O suporte respondeu e ninguém da clínica leu ainda? Falha de leitura conta como não. */
+export async function suporteRespondeu(clinicaId: number): Promise<boolean> {
+  const { data, error } = await supabase.from('suporte_conversas')
+    .select('ultima_da_ortus_em, clinica_leu_ate').eq('clinica_id', clinicaId).maybeSingle();
+  return !error && data ? naoLidaPelaClinica(data) : false;
 }
 
 export function naoLidaPelaClinica(c: Pick<ConversaSuporte, 'ultima_da_ortus_em' | 'clinica_leu_ate'>): boolean {

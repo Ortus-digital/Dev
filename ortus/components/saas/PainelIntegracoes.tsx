@@ -6,11 +6,12 @@
  * assinaturas). Os segredos vão cifrados ao banco e nunca voltam para a tela
  * (aparecem só os 4 últimos caracteres).
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink, KeyRound, Loader2 } from 'lucide-react';
 import Switch from '@/components/ui/Switch';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
 import { chamarApi } from '@/lib/apiAutenticada';
+import { formatarDataHora } from '@/lib/saas';
 
 type Estado = {
   google: {
@@ -24,12 +25,16 @@ type Estado = {
   };
   mercadopago: {
     ativo: boolean;
+    /** Dá para cobrar agora, com o que está em uso. */
+    pronto: boolean;
     origem: 'painel' | 'ambiente' | null;
     tokenDefinido: boolean;
     tokenFinal: string;
     webhookDefinido: boolean;
     webhookFinal: string;
     modoTeste: boolean;
+    /** O Mercado Pago não aceita o Access Token em uso (errado ou revogado). */
+    tokenRecusado: boolean;
     urlWebhook: string;
     atualizadoEm: string | null;
     painelTokenDefinido: boolean;
@@ -39,6 +44,12 @@ type Estado = {
   };
   cifraDisponivel: boolean;
 };
+
+const SEM_ENDERECO = (
+  <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+    Este servidor ainda não sabe o próprio endereço, por isso ele não aparece aqui. Peça a quem cuida do servidor para definir e abra esta tela de novo.
+  </p>
+);
 
 const campo = 'box-border h-10 w-full rounded-md border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none focus:border-neutral-900';
 
@@ -59,16 +70,24 @@ export default function PainelIntegracoes() {
 
   const [copiado, setCopiado] = useState<string | null>(null);
 
-  const carregar = useCallback(async () => {
+  const cartaoRelido = useRef<'google' | 'mercadopago' | undefined>(undefined);
+
+  /** Depois de salvar um cartão só os campos dele voltam ao que está no banco: o outro pode estar pela metade. */
+  const carregar = useCallback(async (qual?: 'google' | 'mercadopago') => {
+    cartaoRelido.current = qual;
     const r = await chamarApi<Estado>('/api/super-admin/integracoes');
     if (!r.ok) { setErro(r.dados.error || 'Não foi possível carregar as integrações.'); return; }
     setEstado(r.dados);
-    setAtivo(r.dados.google.ativo);
-    setClientId(r.dados.google.clientId);
-    setSegredo('');
-    setMpAtivo(r.dados.mercadopago.ativo);
-    setMpToken('');
-    setMpSegredo('');
+    if (qual !== 'mercadopago') {
+      setAtivo(r.dados.google.ativo);
+      setClientId(r.dados.google.clientId);
+      setSegredo('');
+    }
+    if (qual !== 'google') {
+      setMpAtivo(r.dados.mercadopago.ativo);
+      setMpToken('');
+      setMpSegredo('');
+    }
     setErro(null);
   }, []);
 
@@ -80,7 +99,7 @@ export default function PainelIntegracoes() {
     setSalvando(false);
     if (!r.ok) { void showAlert(r.dados.error || 'Não foi possível salvar.', { type: 'error' }); return; }
     void showAlert('Integração do Google Agenda salva.', { type: 'success' });
-    void carregar();
+    void carregar('google');
   }
 
   async function salvarMercadoPago() {
@@ -92,7 +111,7 @@ export default function PainelIntegracoes() {
     setMpSalvando(false);
     if (!r.ok) { void showAlert(r.dados.error || 'Não foi possível salvar.', { type: 'error' }); return; }
     void showAlert('Integração do Mercado Pago salva.', { type: 'success' });
-    void carregar();
+    void carregar('mercadopago');
   }
 
   async function copiar(qual: string, texto: string) {
@@ -105,16 +124,22 @@ export default function PainelIntegracoes() {
     }
   }
 
-  if (erro) return <p className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">{erro}</p>;
-  if (!estado) return <div className="h-40 animate-pulse rounded-xl bg-white" />;
+  const avisoDeErro = erro && (
+    <div role="alert" className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2">
+      <p className="text-sm text-rose-700">{erro}</p>
+      <button type="button" onClick={() => void carregar(cartaoRelido.current)} className="inline-flex h-10 items-center rounded-md border border-rose-200 bg-white px-3 text-sm font-medium text-rose-700 hover:bg-rose-50">Tentar de novo</button>
+    </div>
+  );
+  if (!estado) return avisoDeErro || <div className="h-40 animate-pulse rounded-xl bg-white" />;
   const g = estado.google;
   const mp = estado.mercadopago;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+      {avisoDeErro}
       {!estado.cifraDisponivel && (
         <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          O servidor está sem <code className="font-mono text-xs">ORTUS_CHAVE_CIFRA</code>. Sem ela os segredos não podem ser guardados. Defina a variável (openssl rand -hex 32) e reinicie o site.
+          Este servidor ainda não tem a chave que protege os segredos. Sem ela as credenciais não podem ser guardadas. Peça a quem cuida do servidor para definir a chave; o passo a passo está em docs/SEGURANCA.md.
         </p>
       )}
 
@@ -148,22 +173,24 @@ export default function PainelIntegracoes() {
               value={segredo}
               onChange={(e) => setSegredo(e.target.value)}
               className={campo}
-              placeholder={g.segredoDefinido ? `guardado (termina em ${g.segredoFinal}) — deixe vazio para manter` : 'GOCSPX-…'}
+              placeholder={g.segredoDefinido ? `Guardado (termina em ${g.segredoFinal}). Deixe vazio para manter.` : 'GOCSPX-…'}
               autoComplete="new-password"
             />
             <span className="mt-1 block text-xs text-neutral-400">Vai cifrado para o banco e não aparece de novo.</span>
           </label>
           <div>
             <span className="mb-1.5 block text-xs font-medium text-neutral-500">URI de redirecionamento (cadastre no Google Cloud)</span>
-            <div className="flex gap-2">
-              <code className="flex min-h-10 flex-1 items-center break-all rounded-md border border-neutral-200 bg-neutral-50 px-3 py-2 font-mono text-xs text-neutral-800">{g.urlRetorno}</code>
-              <button type="button" onClick={() => void copiar('google', g.urlRetorno)} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md border border-neutral-200 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50" aria-label="Copiar URI">
-                {copiado === 'google' ? <Check size={14} /> : <Copy size={14} />}
-              </button>
-            </div>
+            {g.urlRetorno ? (
+              <div className="flex gap-2">
+                <code className="flex min-h-10 flex-1 items-center break-all rounded-md border border-neutral-200 bg-neutral-50 px-3 py-2 font-mono text-xs text-neutral-800">{g.urlRetorno}</code>
+                <button type="button" onClick={() => void copiar('google', g.urlRetorno)} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md border border-neutral-200 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50" aria-label="Copiar URI">
+                  {copiado === 'google' ? <Check size={14} /> : <Copy size={14} />}
+                </button>
+              </div>
+            ) : SEM_ENDERECO}
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-neutral-400">{g.atualizadoEm ? `Alterado em ${new Date(g.atualizadoEm).toLocaleString('pt-BR')}` : 'Ainda não configurado'}</span>
+            <span className="text-xs text-neutral-400">{g.atualizadoEm ? `Alterado em ${formatarDataHora(g.atualizadoEm)}` : 'Ainda não configurado'}</span>
             <button type="button" onClick={salvarGoogle} disabled={salvando} className="inline-flex h-10 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-40">
               {salvando && <Loader2 size={14} className="animate-spin" />} Salvar
             </button>
@@ -201,22 +228,29 @@ export default function PainelIntegracoes() {
           )}
           {mp.origem === 'ambiente' && (
             <p className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900">
-              Em uso agora: as variáveis de ambiente do servidor (terminam em <code className="font-mono text-xs">{mp.tokenFinal || mp.webhookFinal || '—'}</code>). Preencha abaixo e ligue para o painel passar a mandar.
+              Em uso agora: as credenciais definidas no próprio servidor (terminam em <code className="font-mono text-xs">{mp.tokenFinal || mp.webhookFinal || '—'}</code>). Preencha abaixo e ligue para as do painel passarem a valer.
             </p>
           )}
           {mp.origem === null && (
             <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-              Ainda não configurado. Sem as credenciais, a página de planos não oferece assinatura pela internet.
+              Ainda não configurado. Sem as credenciais, a página de planos não oferece assinatura, e a fatura é criada mas o e-mail dela só sai depois.
+            </p>
+          )}
+          {mp.origem !== null && !mp.pronto && (
+            <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              {mp.tokenRecusado
+                ? 'Não dá para cobrar pela internet: o Mercado Pago não aceita o Access Token em uso. Copie o das credenciais de produção, cole abaixo e salve. Até lá a venda fica fechada e ninguém entra em modo de consulta por atraso.'
+                : <>Ainda não dá para cobrar pela internet: {!mp.tokenDefinido ? 'falta o Access Token.' : !mp.webhookDefinido ? 'falta o segredo do webhook.' : !mp.urlWebhook ? 'o servidor não sabe o próprio endereço.' : mp.modoTeste ? 'o Access Token é de teste, e este é o Ortus de verdade.' : 'peça a quem cuida do servidor para conferir.'}</>}
             </p>
           )}
           {mp.modoTeste && (
             <p className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900">
-              Access Token de teste (TEST-…): pagamentos de teste só são aceitos fora de produção ou com <code className="font-mono text-xs">MERCADOPAGO_ACEITAR_TESTE=1</code> no servidor.
+              Access Token de teste (TEST-…): serve só para o ambiente de teste. No Ortus de verdade, use o de produção.
             </p>
           )}
 
           <Switch checked={mpAtivo} onChange={setMpAtivo}>
-            <span className="text-sm text-neutral-700">Usar as credenciais do painel (vale mais que as variáveis de ambiente)</span>
+            <span className="text-sm text-neutral-700">Usar as credenciais do painel (valem mais que as do servidor)</span>
           </Switch>
           <label>
             <span className="mb-1.5 block text-xs font-medium text-neutral-500">Access Token {mpAtivo && <span className="text-red-500">*</span>}</span>
@@ -225,7 +259,7 @@ export default function PainelIntegracoes() {
               value={mpToken}
               onChange={(e) => setMpToken(e.target.value.trim())}
               className={campo}
-              placeholder={mp.painelTokenDefinido ? `guardado (termina em ${mp.painelTokenFinal}) — deixe vazio para manter` : 'APP_USR-… (produção) ou TEST-… (teste)'}
+              placeholder={mp.painelTokenDefinido ? `Guardado (termina em ${mp.painelTokenFinal}). Deixe vazio para manter.` : 'APP_USR-… (produção) ou TEST-… (teste)'}
               autoComplete="new-password"
               spellCheck={false}
             />
@@ -238,23 +272,25 @@ export default function PainelIntegracoes() {
               value={mpSegredo}
               onChange={(e) => setMpSegredo(e.target.value.trim())}
               className={campo}
-              placeholder={mp.painelWebhookDefinido ? `guardado (termina em ${mp.painelWebhookFinal}) — deixe vazio para manter` : 'assinatura secreta de Suas integrações → Webhooks'}
+              placeholder={mp.painelWebhookDefinido ? `Guardado (termina em ${mp.painelWebhookFinal}). Deixe vazio para manter.` : 'Assinatura secreta de Suas integrações → Webhooks'}
               autoComplete="new-password"
               spellCheck={false}
             />
-            <span className="mt-1 block text-xs text-neutral-400">Confere a assinatura de cada aviso de pagamento (x-signature).</span>
+            <span className="mt-1 block text-xs text-neutral-400">Confere se cada aviso de pagamento veio mesmo do Mercado Pago.</span>
           </label>
           <div>
             <span className="mb-1.5 block text-xs font-medium text-neutral-500">URL do webhook (cadastre no Mercado Pago, evento “Pagamentos”)</span>
-            <div className="flex gap-2">
-              <code className="flex min-h-10 flex-1 items-center break-all rounded-md border border-neutral-200 bg-neutral-50 px-3 py-2 font-mono text-xs text-neutral-800">{mp.urlWebhook}</code>
-              <button type="button" onClick={() => void copiar('mp', mp.urlWebhook)} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md border border-neutral-200 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50" aria-label="Copiar URL do webhook">
-                {copiado === 'mp' ? <Check size={14} /> : <Copy size={14} />}
-              </button>
-            </div>
+            {mp.urlWebhook ? (
+              <div className="flex gap-2">
+                <code className="flex min-h-10 flex-1 items-center break-all rounded-md border border-neutral-200 bg-neutral-50 px-3 py-2 font-mono text-xs text-neutral-800">{mp.urlWebhook}</code>
+                <button type="button" onClick={() => void copiar('mp', mp.urlWebhook)} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md border border-neutral-200 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50" aria-label="Copiar URL do webhook">
+                  {copiado === 'mp' ? <Check size={14} /> : <Copy size={14} />}
+                </button>
+              </div>
+            ) : SEM_ENDERECO}
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-neutral-400">{mp.atualizadoEm ? `Alterado em ${new Date(mp.atualizadoEm).toLocaleString('pt-BR')}` : 'Ainda não configurado no painel'}</span>
+            <span className="text-xs text-neutral-400">{mp.atualizadoEm ? `Alterado em ${formatarDataHora(mp.atualizadoEm)}` : 'Ainda não configurado no painel'}</span>
             <button type="button" onClick={salvarMercadoPago} disabled={mpSalvando} className="inline-flex h-10 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-40">
               {mpSalvando && <Loader2 size={14} className="animate-spin" />} Salvar
             </button>
@@ -269,7 +305,7 @@ export default function PainelIntegracoes() {
             <li>Em <strong>Suas integrações → Webhooks</strong> (ou na seção <strong>Webhooks</strong> da aplicação), cadastre a URL ao lado, marque o evento <strong>Pagamentos</strong> e copie a <strong>assinatura secreta</strong>.</li>
             <li>Cole o Access Token e o segredo nos campos ao lado, ligue “Usar as credenciais do painel” e salve.</li>
           </ol>
-          <p className="text-xs text-neutral-500">Ligado o painel, as variáveis <code className="font-mono text-xs">MERCADOPAGO_ACCESS_TOKEN</code> e <code className="font-mono text-xs">MERCADOPAGO_WEBHOOK_SECRET</code> do servidor deixam de ser necessárias. Sem credenciais, a página de planos mostra o contato do suporte em vez de “Assinar”.</p>
+          <p className="text-xs text-neutral-500">Com as do painel ligadas, as que foram definidas no servidor deixam de ser necessárias. Sem credenciais, a página de planos mostra o contato do suporte em vez de “Assinar”.</p>
         </section>
       </div>
     </div>

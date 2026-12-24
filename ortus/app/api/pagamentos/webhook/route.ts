@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { aplicarPagamento } from '@/lib/assinaturasServidor';
 import { provedorDePagamento } from '@/lib/pagamentos';
-import { registrarFalha } from '@/lib/registro';
+import { ERRO_INTERNO, registrarFalha } from '@/lib/registro';
 import { createSupabaseAdmin } from '@/lib/supabaseAdmin';
 
 export const runtime = 'nodejs';
@@ -44,7 +44,16 @@ export async function POST(req: Request) {
     corpo = null;
   }
 
-  const aviso = await provedor.conferirAviso({ url: endereco, cabecalhos: req.headers, corpo });
+  let aviso: Awaited<ReturnType<typeof provedor.conferirAviso>>;
+  let leitura: Awaited<ReturnType<typeof provedor.lerPagamento>> | null = null;
+  try {
+    aviso = await provedor.conferirAviso({ url: endereco, cabecalhos: req.headers, corpo });
+    if (aviso.ok && aviso.pagamentoId) leitura = await provedor.lerPagamento(aviso.pagamentoId);
+  } catch (erro) {
+    // Banco sem devolver a credencial: não dá para dizer que a assinatura está errada, e o provedor avisa de novo.
+    await registrarFalha({ origem: 'api/pagamentos/webhook', extra: { etapa: 'credencial' } }, erro);
+    return NextResponse.json({ error: ERRO_INTERNO }, { status: 503 });
+  }
   if (!aviso.ok) {
     if (Date.now() - ultimoRegistroDeRecusa > 10 * 60_000) {
       ultimoRegistroDeRecusa = Date.now();
@@ -52,9 +61,8 @@ export async function POST(req: Request) {
     }
     return NextResponse.json({ error: 'Assinatura inválida.' }, { status: 401 });
   }
-  if (!aviso.pagamentoId) return NextResponse.json({ ok: true, tratado: false });
+  if (!leitura) return NextResponse.json({ ok: true, tratado: false });
 
-  const leitura = await provedor.lerPagamento(aviso.pagamentoId);
   if (!leitura.ok) {
     // Pagamento que o provedor não conhece (ex.: simulação do painel dele): nada a fazer. Se for
     // atraso do provedor logo depois de criar o pagamento, a conferência pela referência (página de

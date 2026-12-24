@@ -28,8 +28,16 @@ type Props = {
   bloqueado?: string | null;
   vazio?: ReactNode;
   placeholder?: string;
+  /**
+   * O que já estava escrito nesta conversa. Cada conversa tem o seu texto: quem usa passa `key` com o id
+   * dela, senão o que foi escrito para uma pessoa iria para outra.
+   */
+  textoInicial?: string;
+  onTexto?: (texto: string) => void;
   onEnviar: (texto: string) => Promise<void>;
   onApagar?: (id: string) => void;
+  /** Só quando há mensagem mais antiga para buscar. */
+  onAnteriores?: () => Promise<void>;
 };
 
 function hora(iso: string) {
@@ -46,21 +54,28 @@ function rotuloDia(iso: string) {
   return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: d.getFullYear() === hoje.getFullYear() ? undefined : 'numeric' });
 }
 
-export default function Conversa({ mensagens, carregando, bloqueado, vazio, placeholder = 'Escreva uma mensagem', onEnviar, onApagar }: Props) {
-  const [texto, setTexto] = useState('');
+export default function Conversa({ mensagens, carregando, bloqueado, vazio, placeholder = 'Escreva uma mensagem', textoInicial = '', onTexto, onEnviar, onApagar, onAnteriores }: Props) {
+  const [texto, setTexto] = useState(textoInicial);
   const [enviando, setEnviando] = useState(false);
+  const [buscando, setBuscando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const lista = useRef<HTMLDivElement>(null);
   const campo = useRef<HTMLTextAreaElement>(null);
   const perto = useRef(true);
-  const total = useRef(0);
+  const antes = useRef({ total: 0, primeira: '', altura: 0 });
+  const noCampo = useRef(textoInicial);
 
-  // Rola até o fim quando chegam mensagens, se a pessoa já estava perto dele.
+  // Rola até o fim quando chegam mensagens, se a pessoa já estava perto dele. As antigas entram por cima
+  // sem tirar do lugar o que está sendo lido.
   useLayoutEffect(() => {
     const el = lista.current;
     if (!el) return;
-    if (mensagens.length !== total.current && (perto.current || total.current === 0)) el.scrollTop = el.scrollHeight;
-    total.current = mensagens.length;
+    const { total, primeira, altura } = antes.current;
+    const agora = mensagens[0]?.id ?? '';
+    const entraramAntigas = total > 0 && agora !== primeira && mensagens.some((m) => m.id === primeira);
+    if (entraramAntigas) el.scrollTop += el.scrollHeight - altura;
+    else if (mensagens.length !== total && (perto.current || total === 0)) el.scrollTop = el.scrollHeight;
+    antes.current = { total: mensagens.length, primeira: agora, altura: el.scrollHeight };
   }, [mensagens]);
 
   useEffect(() => {
@@ -70,15 +85,35 @@ export default function Conversa({ mensagens, carregando, bloqueado, vazio, plac
     el.style.height = `${Math.min(el.scrollHeight, 5 * 22 + 16)}px`;
   }, [texto]);
 
+  function escrever(novo: string) {
+    noCampo.current = novo;
+    setTexto(novo);
+    onTexto?.(novo);
+  }
+
+  async function verAnteriores() {
+    if (!onAnteriores || buscando) return;
+    setBuscando(true);
+    setErro(null);
+    try {
+      await onAnteriores();
+    } catch (e) {
+      setErro(e instanceof Error ? e.message : 'Não foi possível buscar as mensagens anteriores.');
+    } finally {
+      setBuscando(false);
+    }
+  }
+
   async function enviar() {
     const limpo = texto.trim();
     if (!limpo || enviando) return;
     setEnviando(true);
     setErro(null);
+    perto.current = true;
     try {
       await onEnviar(limpo);
-      setTexto('');
-      perto.current = true;
+      // O que a pessoa escreveu enquanto a mensagem ia continua no campo.
+      if (noCampo.current === texto) escrever('');
     } catch (e) {
       setErro(e instanceof Error ? e.message : 'Não foi possível enviar.');
     } finally {
@@ -102,9 +137,16 @@ export default function Conversa({ mensagens, carregando, bloqueado, vazio, plac
         {carregando && mensagens.length === 0 ? (
           <div className="flex h-full items-center justify-center"><Loader2 size={18} className="animate-spin text-neutral-400" /></div>
         ) : mensagens.length === 0 ? (
-          <div className="flex h-full items-center justify-center px-6 text-center text-sm text-neutral-500">{vazio || 'Nenhuma mensagem ainda.'}</div>
+          <div className="flex h-full items-center justify-center px-6 text-center text-sm text-neutral-500"><p>{vazio || 'Nenhuma mensagem ainda.'}</p></div>
         ) : (
           <div className="flex flex-col gap-1.5">
+            {onAnteriores && (
+              <div className="flex justify-center">
+                <button type="button" onClick={() => void verAnteriores()} disabled={buscando} className="inline-flex h-10 items-center gap-1.5 rounded-full border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-600 hover:bg-neutral-50 disabled:opacity-50 sm:h-8">
+                  {buscando && <Loader2 size={13} className="animate-spin" />} Ver mensagens anteriores
+                </button>
+              </div>
+            )}
             {mensagens.map((m) => {
               const dia = rotuloDia(m.created_at);
               const separador = dia !== diaAnterior;
@@ -144,7 +186,7 @@ export default function Conversa({ mensagens, carregando, bloqueado, vazio, plac
             <textarea
               ref={campo}
               value={texto}
-              onChange={(e) => setTexto(e.target.value.slice(0, TEXTO_MAX))}
+              onChange={(e) => escrever(e.target.value.slice(0, TEXTO_MAX))}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && window.matchMedia('(pointer: fine)').matches) {
                   e.preventDefault();

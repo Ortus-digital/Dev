@@ -3,17 +3,22 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Loader2, Mail, RefreshCw, RotateCcw, Search } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { chamarApi } from '@/lib/apiAutenticada';
 import {
   formatarDataHora,
   mensagemDeErro,
   moeda,
+  motivoLegivel,
   MOTIVO_CONTA_NAO_CRIADA,
   MOTIVO_REVISAR,
+  ROTULO_AVISO_COBRANCA,
   type PendenciasAssinaturaSaaS,
   type ResumoAssinaturasSaaS,
 } from '@/lib/saas';
 import { ESTADO_PAGAMENTO_META, STATUS_PEDIDO_META, motivoDoPagamento, rotuloMeio } from '@/lib/assinaturas';
+import ConferirPagamento from './ConferirPagamento';
 import { ErroInline, SkeletonBloco, SucessoInline } from './Feedback';
+import TentarAviso from './TentarAviso';
 
 /**
  * Aba "Assinaturas" do painel SaaS: a visão da plataforma inteira.
@@ -21,7 +26,8 @@ import { ErroInline, SkeletonBloco, SucessoInline } from './Feedback';
  * Indicadores (em atraso, modo de consulta, compras paradas, pagamentos a
  * conferir, e-mails de cobrança que não saíram), as compras pela página
  * pública com o que aconteceu em cada uma, e os pagamentos que pedem
- * conferência humana. A conferência em si é feita na aba Assinatura da rede.
+ * conferência humana, inclusive os que não chegaram a ter clínica. O dono
+ * confere no Mercado Pago, anota o que fez e dá por conferido aqui mesmo.
  */
 
 const BOTAO = 'inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-50';
@@ -69,25 +75,19 @@ export default function PainelAssinaturas({
     setOcupado(id);
     setErro(null);
     setSucesso(null);
-    try {
-      const { data } = await supabase.auth.getSession();
-      const r = await fetch('/api/super-admin/assinaturas', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${data.session?.access_token || ''}` },
-        body: JSON.stringify(corpo),
-      });
-      const d = (await r.json().catch(() => null)) as { error?: string } | null;
-      if (!r.ok) setErro(d?.error || 'Não foi possível concluir.');
-      else {
-        setSucesso(ok);
-        await carregar();
-        await onAtualizar();
-      }
-    } catch {
-      setErro('Sem conexão com o servidor.');
+    const r = await chamarApi('/api/super-admin/assinaturas', { metodo: 'POST', corpo });
+    if (!r.ok) setErro(motivoLegivel(r.dados.error) || 'Não foi possível concluir.');
+    else {
+      setSucesso(ok);
+      await carregar();
+      await onAtualizar();
     }
     setOcupado(null);
   }
+
+  /** Lista que não carregou não pode dizer "Nada a conferir". */
+  const semLeitura = !dados && !carregando;
+  const naoLeu = <p className="px-3 py-8 text-center text-sm text-neutral-500">Não foi possível carregar.</p>;
 
   const t = resumo?.totais;
   const cartoes = [
@@ -117,6 +117,11 @@ export default function PainelAssinaturas({
       {t && <p className="shrink-0 text-xs text-neutral-500">Recebido pela cobrança nos últimos 30 dias: <span className="font-medium text-neutral-800">{moeda(t.recebido_30d_centavos)}</span></p>}
 
       <ErroInline mensagem={erro} />
+      {semLeitura && (
+        <button type="button" onClick={() => { setCarregando(true); void carregar(); }} className="inline-flex h-10 shrink-0 items-center self-start rounded-md bg-neutral-900 px-4 text-sm font-medium text-white hover:bg-neutral-800">
+          Tentar de novo
+        </button>
+      )}
       <SucessoInline mensagem={sucesso} />
 
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-2">
@@ -129,10 +134,11 @@ export default function PainelAssinaturas({
           </div>
           {carregando && !dados ? (
             <div className="p-3"><SkeletonBloco className="h-32 w-full" /></div>
-          ) : !dados?.pedidos.length ? (
+          ) : !dados ? naoLeu : !dados.pedidos.length ? (
             <p className="px-3 py-10 text-center text-sm text-neutral-500">Nenhuma compra pela página ainda.</p>
           ) : (
             <ul className="min-h-0 flex-1 divide-y divide-neutral-100 overflow-y-auto overscroll-contain">
+              {/* O banco manda primeiro as que esperam alguém; dentro de cada grupo, as mais novas. */}
               {dados.pedidos.map((p) => {
                 const problema = (p.status === 'pago' && p.provisionamento_erro) || (p.status === 'provisionado' && !p.email_acesso_em);
                 return (
@@ -155,16 +161,16 @@ export default function PainelAssinaturas({
                       </p>
                     )}
                     {p.status === 'pago' && p.provisionamento_erro && (
-                      <p className="mt-1 text-rose-700">A conta não foi criada ({p.provisionamento_tentativas ?? 0}×): {MOTIVO_CONTA_NAO_CRIADA[p.provisionamento_erro] || p.provisionamento_erro}</p>
+                      <p className="mt-1 text-rose-700">A conta não foi criada ({p.provisionamento_tentativas ?? 0}×): {MOTIVO_CONTA_NAO_CRIADA[p.provisionamento_erro] || motivoLegivel(p.provisionamento_erro) || 'motivo desconhecido'}</p>
                     )}
                     {p.status === 'provisionado' && !p.email_acesso_em && (
-                      <p className="mt-1 text-rose-700">O link de acesso não saiu{p.email_acesso_erro ? `: ${p.email_acesso_erro}` : '.'}</p>
+                      <p className="mt-1 text-rose-700">O link de acesso não saiu{motivoLegivel(p.email_acesso_erro) ? `: ${motivoLegivel(p.email_acesso_erro)}` : '.'}</p>
                     )}
                     <div className="mt-2 flex flex-wrap gap-2">
                       {p.status === 'aguardando_pagamento' && (
-                        <button type="button" disabled={ocupado !== null} onClick={() => void acao(`conferir-${p.id}`, { acao: 'conferir_pedido', pedido: p.id }, 'Compra conferida com o provedor.')} className={BOTAO}>
+                        <button type="button" disabled={ocupado !== null} onClick={() => void acao(`conferir-${p.id}`, { acao: 'conferir_pedido', pedido: p.id }, 'Compra conferida no Mercado Pago.')} className={BOTAO}>
                           {ocupado === `conferir-${p.id}` ? <Loader2 size={13} className="animate-spin" /> : <Search size={13} />}
-                          Conferir no provedor
+                          Conferir no Mercado Pago
                         </button>
                       )}
                       {p.status === 'pago' && (
@@ -180,7 +186,7 @@ export default function PainelAssinaturas({
                         </button>
                       )}
                       {p.rede_id && (
-                        <button type="button" onClick={() => onAbrirRede(String(p.rede_id))} className={BOTAO}>Abrir rede</button>
+                        <button type="button" onClick={() => onAbrirRede(String(p.rede_id))} className={BOTAO}>Abrir clínica</button>
                       )}
                     </div>
                   </li>
@@ -193,39 +199,66 @@ export default function PainelAssinaturas({
         <div className="flex min-h-0 flex-col gap-3">
           <section aria-labelledby="titulo-revisar" className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white">
             <h2 id="titulo-revisar" className="shrink-0 border-b border-neutral-100 px-3 py-3 text-base font-semibold text-neutral-900">Pagamentos a conferir</h2>
-            {!dados?.revisar.length ? (
+            {carregando && !dados ? (
+              <div className="p-3"><SkeletonBloco className="h-16 w-full" /></div>
+            ) : !dados ? naoLeu : !dados.revisar.length ? (
               <p className="px-3 py-8 text-center text-sm text-neutral-500">Nada a conferir.</p>
             ) : (
               <ul className="min-h-0 flex-1 divide-y divide-neutral-100 overflow-y-auto overscroll-contain">
-                {dados.revisar.map((e) => (
+                {dados.revisar.map((e) => {
+                  // Sem clínica, é a compra que diz de quem é o dinheiro.
+                  const compra = e.rede_id ? undefined : dados.pedidos.find((p) => p.id === e.pedido_id);
+                  return (
                   <li key={e.id} className="px-3 py-3 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-medium text-neutral-900">{MOTIVO_REVISAR[e.motivo || ''] || e.motivo || 'Revisão'}</span>
+                      <span className="font-medium text-neutral-900">{MOTIVO_REVISAR[e.motivo || ''] || 'Pagamento a conferir'}</span>
                       <Meta meta={ESTADO_PAGAMENTO_META[e.estado]} />
                     </div>
                     <p className="mt-1 text-neutral-500">
                       {e.valor_centavos != null ? moeda(e.valor_centavos) : '—'} · {rotuloMeio(e.meio)} · {formatarDataHora(e.criado_em)} · nº {e.pagamento_ref}
                     </p>
-                    <p className="mt-0.5 text-neutral-500">{e.rede_nome || 'Sem rede'}{e.fatura_id ? ` · fatura ${e.fatura_id}` : e.alvo === 'pedido' ? ' · compra pela página' : ''}</p>
-                    {e.rede_id && (
-                      <button type="button" onClick={() => onAbrirRede(String(e.rede_id))} className={`${BOTAO} mt-2`}>Conferir na rede</button>
-                    )}
+                    <p className="mt-0.5 text-neutral-500">{e.rede_nome || 'Sem clínica'}{e.fatura_id ? ` · fatura ${e.fatura_id}` : e.alvo === 'pedido' ? ' · compra pela página' : ''}{compra ? ` · ${compra.responsavel_nome} · ${compra.email}` : ''}</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <ConferirPagamento eventoId={e.id} motivo={e.motivo} faturaId={e.fatura_id} botao={BOTAO} onConferido={async () => { await carregar(); await onAtualizar(); }} />
+                      {e.rede_id && (
+                        <button type="button" onClick={() => onAbrirRede(String(e.rede_id))} className={BOTAO}>Abrir clínica</button>
+                      )}
+                    </div>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             )}
           </section>
 
           <section aria-labelledby="titulo-avisos" className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white lg:max-h-[40%]">
             <h2 id="titulo-avisos" className="shrink-0 border-b border-neutral-100 px-3 py-3 text-base font-semibold text-neutral-900">E-mails de cobrança que não saíram</h2>
-            {!dados?.avisos_com_erro.length ? (
+            {carregando && !dados ? (
+              <div className="p-3"><SkeletonBloco className="h-10 w-full" /></div>
+            ) : !dados ? naoLeu : !dados.avisos_com_erro.length ? (
               <p className="px-3 py-6 text-center text-sm text-neutral-500">Todos os avisos saíram.</p>
             ) : (
               <ul className="min-h-0 flex-1 divide-y divide-neutral-100 overflow-y-auto overscroll-contain">
                 {dados.avisos_com_erro.map((a) => (
                   <li key={a.id} className="px-3 py-2.5 text-xs">
-                    <p className="font-medium text-neutral-900">{a.rede_nome || 'Rede'} · {a.tipo.replace(/_/g, ' ')}</p>
-                    <p className="mt-0.5 text-rose-700">{a.tentativas}× — {a.erro || 'motivo desconhecido'}</p>
+                    <p className="font-medium text-neutral-900">{a.rede_nome || 'Clínica'} · {ROTULO_AVISO_COBRANCA[a.tipo] ?? 'Aviso de cobrança'}</p>
+                    <p className="mt-0.5 text-rose-700">Tentado {a.tentativas}×. {motivoLegivel(a.erro) || 'Motivo desconhecido.'}</p>
+                    {a.rede_id && (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <TentarAviso
+                          avisoId={a.id}
+                          redeId={String(a.rede_id)}
+                          className={BOTAO}
+                          onFeito={async (frase, deu) => {
+                            await carregar();
+                            setErro(deu ? null : frase);
+                            setSucesso(deu ? frase : null);
+                            await onAtualizar();
+                          }}
+                        />
+                        <button type="button" onClick={() => onAbrirRede(String(a.rede_id))} className={BOTAO}>Abrir clínica</button>
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>

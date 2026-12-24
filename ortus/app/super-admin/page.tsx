@@ -6,8 +6,12 @@ import { AlertTriangle, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { dados as tabelas } from '@/lib/local/consulta';
 import Modal from '@/components/ui/Modal';
+import SegmentedControl from '@/components/ui/SegmentedControl';
+import { useCustomAlert } from '@/components/ui/CustomAlert';
+import ClinicasSemRede from '@/components/saas/ClinicasSemRede';
 import ModalNovoCliente from '@/components/saas/ModalNovoCliente';
-import PainelClinica from '@/components/saas/PainelClinica';
+import MoverUnidade, { type UnidadeMovida } from '@/components/saas/MoverUnidade';
+import PainelClinica, { type AbaClinica } from '@/components/saas/PainelClinica';
 import PainelIntegracoes from '@/components/saas/PainelIntegracoes';
 import PainelAssinaturas from '@/components/saas/PainelAssinaturas';
 import PainelOperacao from '@/components/saas/PainelOperacao';
@@ -16,17 +20,22 @@ import FilaRelatos from '@/components/saas/FilaRelatos';
 import { SkeletonBloco } from '@/components/saas/Feedback';
 import { listarConversasSuporte, naoLidaPelaOrtus } from '@/lib/conversas';
 import {
+  comAtraso,
+  limparCnpj,
   mensagemDeErro,
   moeda,
   normalizarBusca,
   pluralizar,
   rotuloPlano,
+  semCobrancaAutomatica,
+  situacaoDaCobranca,
+  type ClinicaSemRedeSaaS,
+  type FaturaSaaS,
   type RedeDetalheSaaS,
   type RedeSaaS,
   type ResumoAssinaturasSaaS,
   type VisaoGeralSaaS,
 } from '@/lib/saas';
-import { ESTADO_ASSINATURA_META } from '@/lib/assinaturas';
 
 type StatusAcesso = 'verificando' | 'autorizado' | 'negado' | 'erro';
 
@@ -39,6 +48,10 @@ const ABAS_PAINEL = [
   { id: 'integracoes', label: 'Integrações' },
 ] as const;
 type AbaPainel = (typeof ABAS_PAINEL)[number]['id'];
+type FiltroCobranca = 'todas' | 'sem_automatica' | 'atraso';
+
+/** No celular os três filtros só cabem numa linha sem a contagem. */
+const rotuloDoFiltro = (nome: string, total: number) => <span className="whitespace-nowrap">{nome}<span className="max-sm:sr-only"> ({total})</span></span>;
 
 function codigoDoErro(erro: unknown): string {
   if (!erro || typeof erro !== 'object') return '';
@@ -48,6 +61,7 @@ function codigoDoErro(erro: unknown): string {
 
 export default function SuperAdminPage() {
   const router = useRouter();
+  const { showAlert, showConfirm } = useCustomAlert();
   const [statusAcesso, setStatusAcesso] = useState<StatusAcesso>('verificando');
   const [erroAcesso, setErroAcesso] = useState<string | null>(null);
   const [tentativaAcesso, setTentativaAcesso] = useState(0);
@@ -56,9 +70,11 @@ export default function SuperAdminPage() {
   const [assinaturas, setAssinaturas] = useState<ResumoAssinaturasSaaS | null>(null);
   const [carregandoVisao, setCarregandoVisao] = useState(true);
   const [erroVisao, setErroVisao] = useState<string | null>(null);
+  const [erroResumo, setErroResumo] = useState(false);
   const requisicaoVisao = useRef(0);
 
   const [busca, setBusca] = useState('');
+  const [filtro, setFiltro] = useState<FiltroCobranca>('todas');
   const [redeSelecionada, setRedeSelecionada] = useState<string | null>(null);
   const [detalhe, setDetalhe] = useState<RedeDetalheSaaS | null>(null);
   const [carregandoDetalhe, setCarregandoDetalhe] = useState(false);
@@ -66,10 +82,13 @@ export default function SuperAdminPage() {
   const requisicaoDetalhe = useRef(0);
   const selecionadaRef = useRef<string | null>(null);
 
+  const [abaClinica, setAbaClinica] = useState<AbaClinica>('unidades');
+  const [unidadeSolta, setUnidadeSolta] = useState<ClinicaSemRedeSaaS | null>(null);
   const [drawerMobile, setDrawerMobile] = useState(false);
   const [novaAberta, setNovaAberta] = useState(false);
   const [abaPainel, setAbaPainel] = useState<AbaPainel>('clinicas');
   const [conversaInicial, setConversaInicial] = useState<string | null>(null);
+  const abasRef = useRef<HTMLDivElement>(null);
   // Conversas de suporte com mensagem da clínica ainda não lida pela Ortus (o número da aba).
   const [suporteNovas, setSuporteNovas] = useState(0);
 
@@ -93,6 +112,11 @@ export default function SuperAdminPage() {
     const timer = window.setInterval(contar, 30_000);
     return () => { vivo = false; window.clearInterval(timer); };
   }, [statusAcesso]);
+
+  // No celular as últimas abas ficam fora da tela: quem chega pelo e-mail de alerta precisa ver qual está aberta.
+  useEffect(() => {
+    abasRef.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  }, [abaPainel, statusAcesso]);
 
   function trocarAba(id: AbaPainel) {
     setAbaPainel(id);
@@ -132,9 +156,10 @@ export default function SuperAdminPage() {
       setVisao(payload);
       setErroVisao(null);
       const resumo = await supabase.rpc('saas_assinaturas_resumo');
-      if (geracao === requisicaoVisao.current && !resumo.error && resumo.data) {
-        setAssinaturas(resumo.data as unknown as ResumoAssinaturasSaaS);
-      }
+      if (geracao !== requisicaoVisao.current) return;
+      // Sem o resumo a lista não sabe quem é cobrado: isso é dito, em vez de sumir com as etiquetas.
+      setErroResumo(Boolean(resumo.error) || !resumo.data);
+      if (!resumo.error && resumo.data) setAssinaturas(resumo.data as unknown as ResumoAssinaturasSaaS);
     } catch (falha) {
       if (geracao !== requisicaoVisao.current) return;
       if (tratarAcessoNegado(falha)) return;
@@ -148,11 +173,16 @@ export default function SuperAdminPage() {
     const geracao = ++requisicaoDetalhe.current;
     if (!opcoes?.silencioso) setCarregandoDetalhe(true);
     try {
-      const { data, error } = await supabase.rpc('saas_rede_detalhe', { p_rede: id });
+      const [{ data, error }, faturas] = await Promise.all([
+        supabase.rpc('saas_rede_detalhe', { p_rede: id }),
+        supabase.rpc('saas_rede_faturas', { p_rede: id }),
+      ]);
       if (geracao !== requisicaoDetalhe.current) return;
       if (error) throw error;
       const payload = data as unknown as RedeDetalheSaaS | null;
       if (!payload?.rede) throw new Error('A clínica não foi encontrada.');
+      // Com a origem e a situação do pagamento. Se esta leitura falhar, ficam as faturas do próprio detalhe, sem isso.
+      if (!faturas.error && Array.isArray(faturas.data)) payload.faturas = faturas.data as unknown as FaturaSaaS[];
       setDetalhe(payload);
       setErroDetalhe(null);
     } catch (falha) {
@@ -214,17 +244,30 @@ export default function SuperAdminPage() {
     return () => consulta.removeEventListener('change', aoMudar);
   }, []);
 
-  const redes = visao?.redes ?? [];
+  const redes = useMemo(() => visao?.redes ?? [], [visao]);
+  const situacoes = useMemo(
+    () => new Map(redes.map((rede) => [rede.id, situacaoDaCobranca(rede, assinaturas?.redes?.[rede.id])])),
+    [redes, assinaturas],
+  );
+  const semAutomatica = redes.filter((rede) => semCobrancaAutomatica(situacoes.get(rede.id) ?? null)).length;
+  const emAtraso = redes.filter((rede) => comAtraso(situacoes.get(rede.id) ?? null)).length;
   const redesFiltradas = useMemo(() => {
     const termo = normalizarBusca(busca);
-    const lista = termo
-      ? redes.filter((rede) => [rede.nome, rede.plano, rede.contato_nome, rede.contato_email].some((campo) => normalizarBusca(campo).includes(termo)))
-      : [...redes];
-    return lista.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR', { sensitivity: 'base' }));
-  }, [redes, busca]);
+    const cnpj = limparCnpj(busca);
+    return redes
+      .filter((rede) => !termo
+        || [rede.nome, rotuloPlano(rede.plano), rede.contato_nome, rede.contato_email].some((campo) => normalizarBusca(campo).includes(termo))
+        // Com ou sem a pontuação. Três caracteres no mínimo, com número: "ana" não é pedaço de CNPJ.
+        || (cnpj.length >= 3 && /\d/.test(cnpj) && limparCnpj(rede.cnpj).includes(cnpj)))
+      .filter((rede) => filtro === 'todas'
+        || (filtro === 'atraso' ? comAtraso : semCobrancaAutomatica)(situacoes.get(rede.id) ?? null))
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR', { sensitivity: 'base' }));
+  }, [redes, busca, filtro, situacoes]);
 
-  function abrir(id: string) {
+  function abrir(id: string, aba: AbaClinica = 'unidades') {
     const telaPequena = typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches;
+    // Antes do atalho de baixo: a mesma clínica pode ser pedida de novo em outra aba.
+    setAbaClinica(aba);
     if (id === redeSelecionada && detalhe) {
       if (telaPequena) setDrawerMobile(true);
       return;
@@ -244,14 +287,40 @@ export default function SuperAdminPage() {
     setErroDetalhe(null);
   }
 
-  async function aoCriar(rede: { id: string; nome: string }) {
-    const telaPequena = typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches;
-    setNovaAberta(false);
-    setRedeSelecionada(rede.id);
-    setDetalhe(null);
-    setDrawerMobile(telaPequena);
+  /** A unidade chegou ao destino. Clínica nova abre em Cobrança, porque nasce sem ninguém cobrar. */
+  async function aoMoverUnidade(unidade: string, destino: UnidadeMovida) {
+    if (destino.nova) {
+      abrir(destino.redeId, 'cobranca');
+      await carregarVisao({ silencioso: true });
+    } else await atualizarTudo();
+    void showAlert(
+      destino.nova
+        ? `"${unidade}" agora é a clínica "${destino.redeNome}". Ela ainda não é cobrada: defina o valor em Cobrança.`
+        : `"${unidade}" agora faz parte de "${destino.redeNome}". Quem trabalha lá só entra nela depois de marcado em Acessos.`,
+      { title: 'Unidade movida', type: 'success' },
+    );
+  }
+
+  async function excluirClinica() {
+    const id = redeSelecionada;
+    if (!id) return;
+    const nome = detalhe?.rede.nome ?? 'esta clínica';
+    const confirmado = await showConfirm(`Apagar a clínica "${nome}"? Não dá para desfazer.`, {
+      title: 'Apagar clínica', confirmLabel: 'Apagar', cancelLabel: 'Cancelar', type: 'warning',
+    });
+    if (!confirmado) return;
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session?.access_token) throw new Error('Sua sessão expirou. Entre de novo para continuar.');
+    const resposta = await fetch('/api/super-admin/rede', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify({ id }),
+    });
+    const json = (await resposta.json().catch(() => ({}))) as { error?: string };
+    if (!resposta.ok) throw new Error(json.error || 'Não foi possível apagar a clínica.');
+    fechar();
     await carregarVisao({ silencioso: true });
-    await carregarDetalhe(rede.id);
+    void showAlert(`A clínica "${nome}" foi apagada.`, { title: 'Clínica apagada', type: 'success' });
   }
 
   if (statusAcesso !== 'autorizado') {
@@ -281,30 +350,32 @@ export default function SuperAdminPage() {
     );
   }
 
-  const painel = (
-    <PainelClinica
-      redeId={redeSelecionada}
-      detalhe={detalhe}
-      estado={redeSelecionada ? assinaturas?.redes?.[redeSelecionada] ?? null : null}
-      carregando={carregandoDetalhe}
-      erro={erroDetalhe}
-      modo="inline"
-      onFechar={fechar}
-      onAtualizar={atualizarTudo}
-      onTentarNovamente={() => { if (redeSelecionada) void carregarDetalhe(redeSelecionada); }}
-    />
-  );
+  const propsDoPainel = {
+    redeId: redeSelecionada,
+    detalhe,
+    estado: redeSelecionada ? assinaturas?.redes?.[redeSelecionada] ?? null : null,
+    redes,
+    aba: abaClinica,
+    onAba: setAbaClinica,
+    carregando: carregandoDetalhe,
+    erro: erroDetalhe,
+    onFechar: fechar,
+    onAtualizar: atualizarTudo,
+    onTentarNovamente: () => { if (redeSelecionada) void carregarDetalhe(redeSelecionada); },
+    onUnidadeMovida: aoMoverUnidade,
+    onExcluir: excluirClinica,
+  };
 
   return (
     <div className="flex flex-col gap-3 px-2.5 pb-3 pt-2.5 font-poppins sm:px-3 md:px-4 md:pt-3 lg:h-full lg:min-h-0 lg:flex-1 lg:overflow-hidden lg:pb-4 lg:pt-3.5">
       <header className="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold tracking-tight text-neutral-900 md:text-[2rem]">Painel SaaS</h1>
-          <p className="mt-1 text-sm text-neutral-500 sm:text-base">Clínicas, filiais, acessos e assinatura.</p>
+          <p className="mt-1 text-sm text-neutral-500 sm:text-base">Clínicas, filiais, acessos e cobrança.</p>
         </div>
         {abaPainel === 'clinicas' && (
           <div className="flex items-center gap-2">
-            <button type="button" onClick={() => void carregarVisao()} disabled={carregandoVisao} aria-label="Atualizar" className="flex h-10 w-10 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-500 hover:bg-neutral-50 disabled:opacity-50">
+            <button type="button" onClick={() => { void carregarVisao(); if (redeSelecionada) void carregarDetalhe(redeSelecionada, { silencioso: true }); }} disabled={carregandoVisao} aria-label="Atualizar" className="flex h-10 w-10 items-center justify-center rounded-md border border-neutral-200 bg-white text-neutral-500 hover:bg-neutral-50 disabled:opacity-50">
               <RefreshCw size={15} className={carregandoVisao ? 'animate-spin' : ''} />
             </button>
             <button type="button" onClick={() => setNovaAberta(true)} className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800">
@@ -314,7 +385,7 @@ export default function SuperAdminPage() {
         )}
       </header>
 
-      <div role="tablist" aria-label="Seções do painel" className="flex shrink-0 gap-1 overflow-x-auto">
+      <div ref={abasRef} role="tablist" aria-label="Seções do painel" className="flex shrink-0 gap-1 overflow-x-auto">
         {ABAS_PAINEL.map((item) => {
           const ativa = abaPainel === item.id;
           const contagem =
@@ -356,6 +427,14 @@ export default function SuperAdminPage() {
           </button>
         </div>
       )}
+      {abaPainel === 'clinicas' && !erroVisao && erroResumo && (
+        <div role="alert" className="flex shrink-0 items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-1">
+          <p className="min-w-0 text-xs font-medium text-amber-900">Não deu para conferir a cobrança das clínicas. A lista pode não mostrar quem é cobrado.</p>
+          <button type="button" onClick={() => void carregarVisao()} disabled={carregandoVisao} className="inline-flex h-10 shrink-0 items-center px-2 text-xs font-medium text-amber-900 underline underline-offset-2 disabled:opacity-50">
+            Tentar de novo
+          </button>
+        </div>
+      )}
 
       {abaPainel === 'clinicas' ? (
       <div className="flex min-h-0 flex-1 flex-col gap-3 md:grid md:grid-cols-2 md:items-stretch">
@@ -371,25 +450,44 @@ export default function SuperAdminPage() {
                 className="h-10 w-full rounded-md border border-neutral-200 bg-white pl-9 pr-3 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-neutral-900"
               />
             </label>
+            {assinaturas && redes.length > 0 && (
+              <div role="group" aria-label="Filtrar pela cobrança" className="mt-2">
+                <SegmentedControl
+                  size="sm"
+                  value={filtro}
+                  onChange={setFiltro}
+                  className="w-full"
+                  options={[
+                    { value: 'todas', label: rotuloDoFiltro('Todas', redes.length) },
+                    { value: 'sem_automatica', label: rotuloDoFiltro('Sem automática', semAutomatica) },
+                    { value: 'atraso', label: rotuloDoFiltro('Em atraso', emAtraso) },
+                  ]}
+                />
+              </div>
+            )}
           </div>
           <Lista
             redes={redesFiltradas}
-            assinaturas={assinaturas}
-            carregando={carregandoVisao && redes.length === 0}
-            busca={busca}
+            situacoes={situacoes}
+            carregando={carregandoVisao && !visao}
+            falhou={!visao}
+            filtrando={busca.trim() !== '' || filtro !== 'todas'}
             selecionadaId={redeSelecionada}
-            onSelecionar={abrir}
-            onLimparBusca={() => setBusca('')}
+            onSelecionar={(id) => abrir(id, id === redeSelecionada ? abaClinica : 'unidades')}
+            onLimpar={() => { setBusca(''); setFiltro('todas'); }}
             onCriar={() => setNovaAberta(true)}
+            onTentarDeNovo={() => void carregarVisao()}
           />
+          <ClinicasSemRede unidades={visao?.sem_rede ?? []} onResolver={setUnidadeSolta} />
         </section>
 
-        <div className="hidden min-h-0 md:flex">{painel}</div>
+        {/* No celular o painel é a janela de tela cheia lá embaixo: montar os dois leria tudo duas vezes. */}
+        <div className="hidden min-h-0 md:flex">{!drawerMobile && <PainelClinica {...propsDoPainel} modo="inline" />}</div>
       </div>
       ) : abaPainel === 'assinaturas' ? (
         <PainelAssinaturas
           resumo={assinaturas}
-          onAbrirRede={(id) => { trocarAba('clinicas'); abrir(id); }}
+          onAbrirRede={(id) => { trocarAba('clinicas'); abrir(id, 'cobranca'); }}
           onAtualizar={() => carregarVisao({ silencioso: true })}
         />
       ) : abaPainel === 'suporte' ? (
@@ -401,7 +499,7 @@ export default function SuperAdminPage() {
           <FilaRelatos className="lg:flex-1" />
         </div>
       ) : abaPainel === 'operacao' ? (
-        <PainelOperacao />
+        <PainelOperacao onAbrirAba={trocarAba} />
       ) : (
         <PainelIntegracoes />
       )}
@@ -417,43 +515,56 @@ export default function SuperAdminPage() {
         panelClassName="!h-[100dvh] !max-h-[100dvh] !max-w-none !rounded-none !border-0 bg-[#f3f4f1]"
       >
         <div className="flex h-full min-h-0 flex-col p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-[max(0.5rem,env(safe-area-inset-top))]">
-          <PainelClinica
-            redeId={redeSelecionada}
-            detalhe={detalhe}
-            estado={redeSelecionada ? assinaturas?.redes?.[redeSelecionada] ?? null : null}
-            carregando={carregandoDetalhe}
-            erro={erroDetalhe}
-            modo="tela"
-            onFechar={fechar}
-            onAtualizar={atualizarTudo}
-            onTentarNovamente={() => { if (redeSelecionada) void carregarDetalhe(redeSelecionada); }}
-          />
+          <PainelClinica {...propsDoPainel} modo="tela" />
         </div>
       </Modal>
 
-      <ModalNovoCliente open={novaAberta} onClose={() => setNovaAberta(false)} onCriado={(rede) => void aoCriar(rede)} />
+      <ModalNovoCliente
+        open={novaAberta}
+        onClose={() => setNovaAberta(false)}
+        onNascida={() => void carregarVisao({ silencioso: true })}
+        onCriado={(rede) => { setNovaAberta(false); abrir(rede.id); }}
+      />
+
+      {unidadeSolta && (
+        <MoverUnidade
+          unidade={unidadeSolta}
+          origem={null}
+          redes={redes}
+          onFechar={() => setUnidadeSolta(null)}
+          onMovida={async (destino) => {
+            const nome = unidadeSolta.nome;
+            setUnidadeSolta(null);
+            await aoMoverUnidade(nome, destino);
+          }}
+        />
+      )}
     </div>
   );
 }
 
 function Lista({
   redes,
-  assinaturas,
+  situacoes,
   carregando,
-  busca,
+  falhou,
+  filtrando,
   selecionadaId,
   onSelecionar,
-  onLimparBusca,
+  onLimpar,
   onCriar,
+  onTentarDeNovo,
 }: {
   redes: RedeSaaS[];
-  assinaturas: ResumoAssinaturasSaaS | null;
+  situacoes: Map<string, ReturnType<typeof situacaoDaCobranca>>;
   carregando: boolean;
-  busca: string;
+  falhou: boolean;
+  filtrando: boolean;
   selecionadaId: string | null;
   onSelecionar: (id: string) => void;
-  onLimparBusca: () => void;
+  onLimpar: () => void;
   onCriar: () => void;
+  onTentarDeNovo: () => void;
 }) {
   if (carregando) {
     return (
@@ -463,13 +574,21 @@ function Lista({
       </div>
     );
   }
+  if (falhou) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center px-6 py-10 text-center">
+        <p className="text-sm font-medium text-neutral-900">A lista de clínicas não carregou</p>
+        <button type="button" onClick={onTentarDeNovo} className="mt-3 inline-flex h-10 items-center rounded-md bg-neutral-900 px-4 text-sm font-medium text-white hover:bg-neutral-800">Tentar de novo</button>
+      </div>
+    );
+  }
   if (redes.length === 0) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center px-6 py-10 text-center">
-        <p className="text-sm font-medium text-neutral-900">{busca.trim() ? 'Nenhuma clínica encontrada' : 'Nenhuma clínica ainda'}</p>
-        <p className="mt-1 text-sm text-neutral-500">{busca.trim() ? 'Tente outro nome.' : 'Crie a primeira clínica raiz.'}</p>
-        {busca.trim() ? (
-          <button type="button" onClick={onLimparBusca} className="mt-3 inline-flex h-10 items-center rounded-md border border-neutral-200 px-3 text-sm text-neutral-700">Limpar busca</button>
+        <p className="text-sm font-medium text-neutral-900">{filtrando ? 'Nenhuma clínica encontrada' : 'Nenhuma clínica ainda'}</p>
+        <p className="mt-1 text-sm text-neutral-500">{filtrando ? 'Tente outro nome ou outro filtro.' : 'Crie a primeira clínica raiz.'}</p>
+        {filtrando ? (
+          <button type="button" onClick={onLimpar} className="mt-3 inline-flex h-10 items-center rounded-md border border-neutral-200 px-3 text-sm text-neutral-700">Ver todas</button>
         ) : (
           <button type="button" onClick={onCriar} className="mt-3 inline-flex h-10 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white">
             <Plus size={14} /> Nova clínica
@@ -481,8 +600,7 @@ function Lista({
   return (
     <ul className="min-h-0 flex-1 overflow-y-auto p-2">
       {redes.map((rede) => {
-        const estado = assinaturas?.redes?.[rede.id];
-        const meta = estado && estado.estado !== 'sem_cobranca' && estado.estado !== 'ativa' ? ESTADO_ASSINATURA_META[estado.estado] : null;
+        const situacao = situacoes.get(rede.id);
         const ativa = rede.id === selecionadaId;
         return (
           <li key={rede.id}>
@@ -495,10 +613,10 @@ function Lista({
               <span className={`mt-0.5 w-full truncate text-xs ${ativa ? 'text-white/70' : 'text-neutral-500'}`}>
                 {rotuloPlano(rede.plano)} · {moeda(rede.valor_mensal_centavos)}/mês · {pluralizar(rede.clinicas, 'unidade', 'unidades')}
               </span>
-              {meta && (
-                <span className={`mt-1 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${ativa ? 'border-white/20 text-white' : meta.chip}`}>
-                  <span className={`h-1.5 w-1.5 rounded-full ${ativa ? 'bg-white' : meta.ponto}`} />
-                  {meta.rotulo}
+              {situacao && (
+                <span className={`mt-1 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${ativa ? 'border-white/20 text-white' : situacao.chip}`}>
+                  <span className={`h-1.5 w-1.5 rounded-full ${ativa ? 'bg-white' : situacao.ponto}`} />
+                  {situacao.rotulo}
                 </span>
               )}
             </button>

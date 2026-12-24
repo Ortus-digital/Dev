@@ -9,6 +9,7 @@ import { useCustomAlert } from '@/components/ui/CustomAlert';
 import {
   ESTADO_ASSINATURA_META,
   ESTADO_PAGAMENTO_META,
+  FATURA_EM_DIVIDA,
   STATUS_FATURA_ASSINATURA_META,
   dataCurta,
   diasEntre,
@@ -23,13 +24,16 @@ import {
 } from '@/lib/assinaturas';
 import { avisarMudancaNaAssinatura, buscarSituacao, clinicaPorRede, piorSituacao } from '@/lib/assinaturaCliente';
 import { supabase } from '@/lib/supabase';
+import { useVoltaDaPagina } from '@/lib/useVoltaDaPagina';
 
 /**
  * Assinatura do Ortus — tela do administrador da clínica.
  *
  * Mostra o plano, a situação, a próxima cobrança e as faturas, com o estado
  * do pagamento de cada uma. "Pagar" leva à página do provedor (Pix ou
- * cartão); na volta a tela confere o pagamento sem esperar o webhook.
+ * cartão); na volta a tela confere o pagamento sem esperar o webhook. No
+ * aplicativo de computador ela abre no navegador, e a volta é a janela do
+ * Ortus ganhar o foco de novo.
  */
 
 const SEM_FATURAS: FaturaDaAssinatura[] = [];
@@ -70,6 +74,11 @@ function redeAMostrar(respostas: (SituacaoAssinatura | null)[], anterior: string
   return escolhida?.rede_id ?? null;
 }
 
+/** Encerrada ou suspensa: pagar quita a dívida, mas quem devolve o acesso é o suporte. */
+const semVolta = (s: SituacaoAssinatura) => s.estado === 'cancelada' || s.estado === 'suspensa';
+const comoVoltar = (s: SituacaoAssinatura) =>
+  s.fatura_pendente ? 'Pagar quita a fatura em aberto; para voltar a usar, fale com o suporte.' : 'Para voltar a usar, fale com o suporte.';
+
 function explicacao(s: SituacaoAssinatura): string {
   const hoje = s.hoje || new Date().toISOString().slice(0, 10);
   switch (s.estado) {
@@ -84,9 +93,9 @@ function explicacao(s: SituacaoAssinatura): string {
     case 'bloqueada':
       return 'Sistema em modo de consulta: tudo pode ser lido, nada é gravado. Volta ao normal assim que o pagamento for confirmado. Nenhum dado foi apagado.';
     case 'suspensa':
-      return 'O acesso foi suspenso pelo suporte do Ortus. O sistema está em modo de consulta; os dados continuam guardados.';
+      return `O acesso foi suspenso pelo suporte do Ortus. O sistema está em modo de consulta; os dados continuam guardados. ${comoVoltar(s)}`;
     case 'cancelada':
-      return 'Assinatura encerrada. O sistema está em modo de consulta; os dados continuam guardados.';
+      return `Assinatura encerrada. O sistema está em modo de consulta; os dados continuam guardados. ${comoVoltar(s)}`;
     default:
       return 'A cobrança desta clínica é combinada direto com a equipe do Ortus.';
   }
@@ -114,7 +123,7 @@ function UsoDoPlanoResumo({ uso }: { uso: UsoDoPlano | null }) {
 
 function Assinatura() {
   const { clinics, activeClinicId, loading: carregandoClinicas } = useClinica();
-  const { showAlert } = useCustomAlert();
+  const { showAlert, showConfirm } = useCustomAlert();
   const router = useRouter();
   const busca = useSearchParams();
   const faturaDeVolta = Number(busca.get('fatura')) || null;
@@ -135,6 +144,9 @@ function Assinatura() {
   const [carga, setCarga] = useState<Carga | null>(null);
   const [pagando, setPagando] = useState<number | null>(null);
   const [conferindo, setConferindo] = useState(false);
+  /** A fatura cujo pagamento abriu fora daqui, até ela deixar de ser dívida. */
+  const abertaFora = useRef<number | null>(null);
+  const [volta, setVolta] = useState<{ fatura: number; vez: number } | null>(null);
   const chaveAtual = useRef(chaveAlvos);
 
   useEffect(() => {
@@ -160,30 +172,41 @@ function Assinatura() {
     if (carregandoClinicas || !chaveAlvos) return;
     void carregar();
   }, [carregandoClinicas, chaveAlvos, carregar]);
+  const sair = useVoltaDaPagina(() => {
+    setPagando(null);
+    const fatura = abertaFora.current;
+    if (fatura) setVolta((v) => ({ fatura, vez: (v?.vez ?? 0) + 1 }));
+    else void carregar();
+  });
 
-  // Volta do provedor: confere o pagamento agora (até 5 vezes, uma a cada 4 s).
+  // Volta do provedor, pelo endereço (?fatura=) ou pela janela que ganhou o foco: confere o
+  // pagamento agora (até 5 vezes, uma a cada 4 s).
   // Sem trava por ref: no StrictMode, ou se a clínica mudar no meio, o efeito roda
   // de novo e a rodada nova termina o serviço; a antiga só para.
+  const faturaAConferir = faturaDeVolta ?? volta?.fatura ?? null;
+  const vez = volta?.vez ?? 0;
   useEffect(() => {
-    if (!faturaDeVolta || !chaveAlvos) return;
+    if (!faturaAConferir || !chaveAlvos) return;
     let cancelado = false;
     let avisarNaSaida = false;
     (async () => {
       setConferindo(true);
       for (let i = 0; i < 5 && !cancelado; i += 1) {
-        await chamar('/api/assinatura/conferir', { fatura_id: faturaDeVolta }).catch(() => null);
+        await chamar('/api/assinatura/conferir', { fatura_id: faturaAConferir }).catch(() => null);
         avisarNaSaida = true;
-        const lista = await carregar(faturaDeVolta);
+        const lista = await carregar(faturaAConferir);
         if (cancelado) return;
-        const fatura = lista?.flatMap((s) => s?.faturas ?? []).find((f) => f.id === faturaDeVolta);
-        if (!fatura || fatura.status === 'paga' || fatura.pagamento_status === 'recusado') break;
+        const fatura = lista?.flatMap((s) => s?.faturas ?? []).find((f) => f.id === faturaAConferir);
+        const fechou = fatura !== undefined && !FATURA_EM_DIVIDA.includes(fatura.status);
+        if (fechou) abertaFora.current = null;
+        if (!fatura || fechou || fatura.pagamento_status === 'recusado') break;
         await new Promise((resolve) => setTimeout(resolve, 4000));
       }
       if (cancelado) return;
       avisarNaSaida = false;
       setConferindo(false);
       avisarMudancaNaAssinatura();
-      router.replace('/assinatura');
+      if (faturaDeVolta) router.replace('/assinatura');
     })();
     return () => {
       cancelado = true;
@@ -191,16 +214,32 @@ function Assinatura() {
       // Parou no meio (troca de clínica, saída da tela): a faixa confere de novo.
       if (avisarNaSaida) avisarMudancaNaAssinatura();
     };
-  }, [faturaDeVolta, chaveAlvos, carregar, router]);
+  }, [faturaAConferir, vez, faturaDeVolta, chaveAlvos, carregar, router]);
+
+  // Só vale a resposta da clínica ativa: trocou de clínica, volta ao esqueleto em vez de mostrar a rede anterior.
+  const respostas = carga && carga.chave === chaveAlvos ? carga.respostas : null;
+  const administradas = (respostas ?? []).filter((s): s is SituacaoAssinatura => Boolean(s?.admin));
+  // Quem não administra nenhuma das redes recebe o aviso da primeira resposta.
+  const situacao = administradas.find((s) => s.rede_id === carga?.rede) ?? administradas[0] ?? respostas?.find(Boolean) ?? null;
+  const variasRedes = administradas.length > 1;
+  const carregando = !respostas && (carregandoClinicas || alvos.length > 0);
+
+  const faturas = situacao?.faturas ?? SEM_FATURAS;
+  const emDivida = (f: FaturaDaAssinatura) => FATURA_EM_DIVIDA.includes(f.status);
 
   async function pagar(fatura: FaturaDaAssinatura) {
     if (pagando) return;
+    if (situacao && semVolta(situacao) && !(await showConfirm(
+      'Este pagamento quita a fatura, mas não devolve o acesso. Para voltar a usar o Ortus, fale com o suporte.',
+      { title: situacao.estado === 'cancelada' ? 'Assinatura encerrada' : 'Acesso suspenso', confirmLabel: 'Pagar a fatura', cancelLabel: 'Voltar', type: 'warning' },
+    ))) return;
     setPagando(fatura.id);
     try {
       const r = await chamar('/api/assinatura/pagar', { fatura_id: fatura.id });
       const url = typeof r.dados?.url === 'string' ? r.dados.url : null;
       if (r.ok && url) {
-        window.location.assign(url);
+        abertaFora.current = fatura.id;
+        sair(url);
         return;
       }
       // Já paga (ex.: pelo link do e-mail, em outro aparelho) ou não existe mais: a lista e a faixa se atualizam.
@@ -214,17 +253,6 @@ function Assinatura() {
     }
     setPagando(null);
   }
-
-  // Só vale a resposta da clínica ativa: trocou de clínica, volta ao esqueleto em vez de mostrar a rede anterior.
-  const respostas = carga && carga.chave === chaveAlvos ? carga.respostas : null;
-  const administradas = (respostas ?? []).filter((s): s is SituacaoAssinatura => Boolean(s?.admin));
-  // Quem não administra nenhuma das redes recebe o aviso da primeira resposta.
-  const situacao = administradas.find((s) => s.rede_id === carga?.rede) ?? administradas[0] ?? respostas?.find(Boolean) ?? null;
-  const variasRedes = administradas.length > 1;
-  const carregando = !respostas && (carregandoClinicas || alvos.length > 0);
-
-  const faturas = situacao?.faturas ?? SEM_FATURAS;
-  const emDivida = (f: FaturaDaAssinatura) => f.status === 'aberta' || f.status === 'estornada' || f.status === 'contestada';
 
   return (
     // No celular a página cresce e a casca rola (a lista de faturas é o que rola);
@@ -248,13 +276,18 @@ function Assinatura() {
           {[0, 1, 2].map((i) => <div key={i} className={`h-24 animate-pulse rounded-xl bg-white ${i === 2 ? 'col-span-2 md:col-span-1' : ''}`} />)}
         </div>
       ) : !situacao ? (
-        <p className="rounded-xl border border-neutral-200 bg-white px-4 py-8 text-center text-sm text-neutral-500">
-          Não foi possível carregar a assinatura agora. Confira a internet e abra a tela de novo.
-        </p>
+        <div role="alert" className="flex flex-col items-center gap-3 rounded-xl border border-neutral-200 bg-white px-4 py-8 text-center text-sm text-neutral-500">
+          <p>Não foi possível carregar a assinatura agora. Confira a internet e tente de novo.</p>
+          {alvos.length > 0 && (
+            <button type="button" onClick={() => { setCarga(null); void carregar(); }} className="inline-flex h-11 items-center justify-center rounded-md border border-neutral-200 px-4 text-sm font-medium text-neutral-800 hover:bg-neutral-50 sm:h-10">
+              Tentar de novo
+            </button>
+          )}
+        </div>
       ) : !situacao.admin ? (
         <p className="rounded-xl border border-neutral-200 bg-white px-4 py-8 text-center text-sm text-neutral-600">
-          Só quem administra a clínica vê os dados da assinatura.
-          {!situacao.pode_gravar && ' O sistema está em modo de consulta: avise o administrador.'}
+          Só quem administra a clínica principal vê os dados da assinatura e paga as faturas.
+          {!situacao.pode_gravar && ' O sistema está em modo de consulta: avise essa pessoa.'}
         </p>
       ) : (
         <>
@@ -271,9 +304,9 @@ function Assinatura() {
             </div>
             <div className="min-w-0 rounded-xl border border-neutral-200 bg-white px-3 py-2.5 md:px-4 md:py-3">
               <p className="text-xs font-medium text-neutral-500">Próxima cobrança</p>
-              <p className="mt-0.5 text-sm font-semibold tabular-nums text-neutral-900 md:mt-1 md:text-base">{dataCurta(situacao.proxima_cobranca)}</p>
+              <p className="mt-0.5 text-sm font-semibold tabular-nums text-neutral-900 md:mt-1 md:text-base">{semVolta(situacao) ? '—' : dataCurta(situacao.proxima_cobranca)}</p>
               <p className="text-xs text-neutral-600 md:text-sm">
-                {situacao.cobranca_automatica ? (
+                {semVolta(situacao) ? 'Nenhuma fatura nova é criada.' : situacao.cobranca_automatica ? (
                   <>
                     Vence todo dia {situacao.dia_vencimento}.<span className="hidden md:inline"> A fatura chega por e-mail 5 dias antes.</span>
                   </>

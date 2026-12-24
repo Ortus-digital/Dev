@@ -1,13 +1,12 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
-import { Building2, Loader2, Save, Trash2, X } from 'lucide-react';
+import { Building2, Loader2, Save, X } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import Modal from '@/components/ui/Modal';
 import CustomSelect from '@/components/ui/CustomSelect';
-import { useCustomAlert } from '@/components/ui/CustomAlert';
 import { UF_OPTIONS } from '@/lib/formOptions';
-import { mascaraCep } from '@/lib/mascaras';
+import { mascaraCep, mascaraTelefone } from '@/lib/mascaras';
 import { mensagemDeErro, type ClinicaDaRedeSaaS } from '@/lib/saas';
 import { ErroInline } from './Feedback';
 
@@ -52,22 +51,21 @@ function deClinica(clinica: ClinicaDaRedeSaaS | null): Formulario {
     cidade: clinica.cidade ?? '',
     uf: clinica.uf ?? '',
     limiteGb: clinica.limite_armazenamento_mb
-      ? String(Math.round((clinica.limite_armazenamento_mb / 1024) * 10) / 10).replace('.', ',')
+      ? String(Math.round((clinica.limite_armazenamento_mb / 1024) * 100) / 100).replace('.', ',')
       : '',
   };
 }
 
 /**
- * Cadastro e edição de uma unidade da rede.
+ * Endereço, contato e espaço de uma unidade. Na edição só vai ao banco o que
+ * mudou. Renomear, mover e apagar ficam na linha da unidade.
  *
  * A escrita passa por `saas_clinica_salvar`, que exige `is_super_admin()`
  * no banco — a tela não é a barreira de segurança.
  */
 export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }: Props) {
-  const { showConfirm } = useCustomAlert();
   const [form, setForm] = useState<Formulario>(VAZIO);
   const [salvando, setSalvando] = useState(false);
-  const [excluindo, setExcluindo] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
 
   useEffect(() => {
@@ -75,13 +73,12 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
     setForm(deClinica(clinica));
     setErro(null);
     setSalvando(false);
-    setExcluindo(false);
   }, [open, clinica]);
 
   const editando = clinica != null;
 
   function fechar() {
-    if (salvando || excluindo) return;
+    if (salvando) return;
     onClose();
   }
 
@@ -98,7 +95,8 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
       .then((r) => r.json())
       .then((dados) => {
         if (!dados || dados.erro) return;
-        setForm((atual) => ({
+        // Resposta atrasada de outro CEP (ou de outra unidade) não preenche este endereço.
+        setForm((atual) => (atual.cep !== cep ? atual : {
           ...atual,
           rua: dados.logradouro || atual.rua,
           bairro: dados.bairro || atual.bairro,
@@ -116,29 +114,33 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
 
     const nome = form.nome.trim();
     if (!nome) {
-      setErro('Informe o nome da clínica.');
+      setErro('Informe o nome da unidade.');
       return;
     }
 
-    const limiteMb = Number(form.limiteGb.replace(',', '.'));
-    const dados: Record<string, unknown> = {
-      nome,
-      telefone: form.telefone,
-      email: form.email,
-      cep: form.cep,
-      rua: form.rua,
-      numero: form.numero,
-      complemento: form.complemento,
-      bairro: form.bairro,
-      cidade: form.cidade,
-      uf: form.uf,
-    };
-    if (editando && Number.isFinite(limiteMb) && limiteMb > 0) {
-      dados.limite_armazenamento_mb = Math.round(limiteMb * 1024);
+    const inicial = deClinica(clinica);
+    const dados: Record<string, unknown> = { nome };
+    for (const chave of ['telefone', 'email', 'cep', 'rua', 'numero', 'complemento', 'bairro', 'cidade', 'uf'] as const) {
+      if (!editando || form[chave].trim() !== inicial[chave].trim()) dados[chave] = form[chave];
+    }
+    // O banco ignora um espaço fora da faixa sem avisar: quem avisa é a tela. E só vai se mudou, para não arredondar o que estava lá.
+    const limite = form.limiteGb.trim();
+    if (editando && limite !== inicial.limiteGb) {
+      const gb = Number(limite.replace(',', '.'));
+      if (!limite || !Number.isFinite(gb) || gb < 0.1 || gb > 1024) {
+        setErro('O espaço vai de 0,1 GB a 1024 GB.');
+        return;
+      }
+      dados.limite_armazenamento_mb = Math.max(100, Math.round(gb * 1024));
     }
 
     setSalvando(true);
     try {
+      if (editando) {
+        // O banco exige o nome: vai o de agora, para não desfazer uma troca feita por outra pessoa.
+        const { data: lida } = await supabase.from('clinicas').select('nome').eq('id', clinica.id).maybeSingle();
+        if (lida?.nome) dados.nome = lida.nome;
+      }
       const { error } = await supabase.rpc('saas_clinica_salvar', {
         p_id: editando ? clinica.id : null,
         p_rede: redeId,
@@ -148,31 +150,9 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
       await onSalvo();
       onClose();
     } catch (falha) {
-      setErro(mensagemDeErro(falha, 'Não foi possível salvar a clínica.'));
+      setErro(mensagemDeErro(falha, 'Não foi possível salvar a unidade.'));
     } finally {
       setSalvando(false);
-    }
-  }
-
-  async function excluir() {
-    if (!clinica || excluindo) return;
-    const ok = await showConfirm(
-      `Remover a unidade "${clinica.nome}"? Pacientes, agenda e arquivos vinculados a ela também saem do ar.`,
-      { title: 'Remover unidade', confirmLabel: 'Remover', cancelLabel: 'Voltar', type: 'error' },
-    );
-    if (!ok) return;
-
-    setErro(null);
-    setExcluindo(true);
-    try {
-      const { error } = await supabase.rpc('saas_clinica_excluir', { p_id: clinica.id });
-      if (error) throw error;
-      await onSalvo();
-      onClose();
-    } catch (falha) {
-      setErro(mensagemDeErro(falha, 'Não foi possível remover a clínica.'));
-    } finally {
-      setExcluindo(false);
     }
   }
 
@@ -185,6 +165,7 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
       open={open}
       onClose={fechar}
       maxWidth="lg"
+      zIndex={100}
       hideCloseButton
       panelClassName="max-h-[92dvh] overflow-hidden rounded-xl border border-neutral-200 bg-white sm:max-h-[90vh]"
     >
@@ -192,12 +173,12 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-black/5 px-4 py-4 sm:px-5">
           <div className="min-w-0">
             <h2 className="text-lg font-semibold text-neutral-900">
-              {editando ? 'Editar unidade' : 'Nova unidade'}
+              {editando ? 'Detalhes da unidade' : 'Nova unidade'}
             </h2>
             <p className="mt-0.5 text-xs font-medium text-neutral-400">
               {editando
-                ? 'Endereço, contato e limite de armazenamento desta clínica.'
-                : 'A nova filial entra nesta rede e já pode receber equipe e pacientes.'}
+                ? `${clinica.nome}: endereço, contato e espaço para arquivos.`
+                : 'A nova filial entra nesta clínica e já pode receber equipe e pacientes.'}
             </p>
           </div>
           <button
@@ -217,32 +198,34 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
             </span>
             <p className="text-[11px] leading-relaxed text-neutral-500">
               {editando
-                ? 'O limite de armazenamento é por clínica, em GB. A matriz não pode ser removida.'
-                : 'O nome aparece no seletor de clínicas da equipe.'}
+                ? 'O telefone e o endereço saem nos documentos da unidade. O espaço é só dela.'
+                : 'O nome aparece no seletor de unidades da equipe.'}
             </p>
           </div>
 
           <ErroInline mensagem={erro} className="mb-3" />
 
           <div className="grid grid-cols-1 gap-x-3 gap-y-3 sm:grid-cols-2">
-            <label className="sm:col-span-2">
-              <span className={rotuloClasse}>Nome da clínica <span className="text-rose-500">*</span></span>
-              <input
-                value={form.nome}
-                onChange={(e) => campo('nome', e.target.value)}
-                className={campoClasse}
-                placeholder="Ex.: Sorrir Centro"
-                required
-                autoFocus
-              />
-            </label>
+            {!editando && (
+              <label className="sm:col-span-2">
+                <span className={rotuloClasse}>Nome da unidade <span className="text-red-500">*</span></span>
+                <input
+                  value={form.nome}
+                  onChange={(e) => campo('nome', e.target.value)}
+                  className={campoClasse}
+                  placeholder="Ex.: Sorrir Centro"
+                  required
+                  autoFocus
+                />
+              </label>
+            )}
 
             <label>
               <span className={rotuloClasse}>Telefone</span>
               <input
                 inputMode="tel"
                 value={form.telefone}
-                onChange={(e) => campo('telefone', e.target.value)}
+                onChange={(e) => campo('telefone', mascaraTelefone(e.target.value))}
                 className={campoClasse}
                 placeholder="(11) 99999-0000"
               />
@@ -329,7 +312,7 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
 
             {editando && (
               <label>
-                <span className={rotuloClasse}>Armazenamento (GB)</span>
+                <span className={rotuloClasse}>Espaço para arquivos (GB)</span>
                 <input
                   inputMode="decimal"
                   value={form.limiteGb}
@@ -342,21 +325,7 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
           </div>
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-black/5 px-4 py-4 sm:px-5">
-          {editando && !clinica.is_matriz ? (
-            <button
-              type="button"
-              onClick={excluir}
-              disabled={excluindo || salvando}
-              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-3 text-sm font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
-            >
-              {excluindo ? <Loader2 size={15} className="animate-spin" /> : <Trash2 size={15} />}
-              Remover
-            </button>
-          ) : (
-            <span />
-          )}
-
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-black/5 px-4 py-4 sm:px-5">
           <div className="ml-auto flex items-center gap-2">
             <button
               type="button"
@@ -367,7 +336,7 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
             </button>
             <button
               type="submit"
-              disabled={salvando || excluindo}
+              disabled={salvando}
               className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-neutral-900 px-4 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-50"
             >
               {salvando ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}

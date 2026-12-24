@@ -31,6 +31,7 @@ const api = () => enderecoDoServico('PAGAMENTO', 'https://api.mercadopago.com');
 
 /** Mensagem única quando falta a credencial (a tela do painel é o caminho normal). */
 const FALTA_TOKEN = 'Mercado Pago não configurado: informe o Access Token em Painel SaaS → Integrações (ou defina MERCADOPAGO_ACCESS_TOKEN).';
+const TOKEN_RECUSADO = 'O Mercado Pago não aceita o Access Token em uso (errado ou revogado): informe outro em Painel SaaS → Integrações (ou defina MERCADOPAGO_ACCESS_TOKEN).';
 
 /** Estados do Mercado Pago → estados do Ortus. Desconhecido conta como pendente: nunca libera nada. */
 export function estadoDoMercadoPago(status: string): EstadoPagamento {
@@ -115,32 +116,62 @@ function dataComFuso(data: Date): string {
   return `${local.toISOString().slice(0, 23)}-03:00`;
 }
 
-const cacheTokenTeste = new Map<string, { valor: boolean; expira: number }>();
+/** O que o Mercado Pago diz de um Access Token: se ele vale e se a conta é de teste. */
+type Conta = { recusada: boolean; deTeste: boolean };
+
+const contas = new Map<string, Conta & { expira: number }>();
+const CONTA_VALE_MS = 10 * 60_000;
+/** A recusa vale pouco: quem reativa o token no Mercado Pago não espera dez minutos. */
+const RECUSA_VALE_MS = 60_000;
 
 /**
- * Credencial de teste? O prefixo `TEST-` vale; as credenciais de teste novas
- * do Mercado Pago começam com `APP_USR-` como as de produção, e a diferença
- * está no dono: `/users/me` traz `test_user` nas tags. Cache de 10 min.
+ * A conta de um Access Token. O prefixo `TEST-` já diz que é de teste; as credenciais de teste novas
+ * começam com `APP_USR-` como as de produção (e como a Public Key, que não é Access Token), e quem diz é
+ * `/users/me`: a de teste traz `test_user` nas tags, a errada ou revogada é recusada.
+ *
+ * Mercado Pago sem responder não é recusa: vale o que ele disse por último.
  */
-export async function credencialDeTeste(accessToken: string): Promise<boolean> {
-  if (!accessToken) return false;
-  if (accessToken.startsWith('TEST-')) return true;
-  const emCache = cacheTokenTeste.get(accessToken);
-  if (emCache && emCache.expira > Date.now()) return emCache.valor;
+async function lerConta(accessToken: string): Promise<Conta> {
+  const guardada = contas.get(accessToken);
+  if (guardada && guardada.expira > Date.now()) return guardada;
+  if (accessToken.startsWith('TEST-')) return { recusada: false, deTeste: true };
+  const perguntar = (caminho: string) => fetch(`${api()}${caminho}`, {
+    headers: { authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(5_000),
+    cache: 'no-store',
+  });
   try {
-    const resposta = await fetch(`${api()}/users/me`, {
-      headers: { authorization: `Bearer ${accessToken}` },
-      signal: AbortSignal.timeout(5_000),
-      cache: 'no-store',
-    });
-    if (!resposta.ok) return false;
-    const dados = await resposta.json() as { tags?: unknown };
-    const teste = Array.isArray(dados.tags) && dados.tags.includes('test_user');
-    cacheTokenTeste.set(accessToken, { valor: teste, expira: Date.now() + 10 * 60_000 });
-    return teste;
+    const resposta = await perguntar('/users/me');
+    // 403 pode ser só da consulta da conta: quem decide é a de pagamentos, que é a que o Ortus usa.
+    const recusada = resposta.status === 401
+      || (resposta.status === 403 && [401, 403].includes((await perguntar('/v1/payments/search?limit=1')).status));
+    if (recusada) return anotarRecusa(accessToken);
+    if (resposta.ok) {
+      const dados = await resposta.json() as { tags?: unknown };
+      const conta = { recusada: false, deTeste: Array.isArray(dados.tags) && dados.tags.includes('test_user') };
+      contas.set(accessToken, { ...conta, expira: Date.now() + CONTA_VALE_MS });
+      return conta;
+    }
   } catch {
-    return false;
+    /* sem resposta */
   }
+  return guardada ?? { recusada: false, deTeste: false };
+}
+
+function anotarRecusa(accessToken: string): Conta {
+  const conta = { recusada: true, deTeste: contas.get(accessToken)?.deTeste ?? accessToken.startsWith('TEST-') };
+  contas.set(accessToken, { ...conta, expira: Date.now() + RECUSA_VALE_MS });
+  return conta;
+}
+
+/** Credencial de teste? Em produção ela não cobra ninguém de verdade. */
+export async function credencialDeTeste(accessToken: string): Promise<boolean> {
+  return Boolean(accessToken) && (await lerConta(accessToken)).deTeste;
+}
+
+/** O Mercado Pago recusa este Access Token? Com ele fora do ar a resposta é não. */
+export async function credencialRecusada(accessToken: string): Promise<boolean> {
+  return Boolean(accessToken) && (await lerConta(accessToken)).recusada;
 }
 
 async function chamar<T>(
@@ -169,6 +200,8 @@ async function chamar<T>(
       dados = null;
     }
     if (!resposta.ok) {
+      // Token revogado no meio do caminho: a venda e a cobrança param já, sem esperar a conta ser relida.
+      if (resposta.status === 401) anotarRecusa(token);
       const motivo = (dados as { message?: unknown } | null)?.message;
       return {
         ok: false,
@@ -198,8 +231,10 @@ export const mercadoPago: ProvedorPagamento = {
     if (!credenciais.webhookSecret) {
       return 'Falta o segredo do webhook do Mercado Pago: informe em Painel SaaS → Integrações (ou defina MERCADOPAGO_WEBHOOK_SECRET).';
     }
+    const conta = await lerConta(credenciais.accessToken);
+    if (conta.recusada) return TOKEN_RECUSADO;
     // Credencial de teste em produção criaria contas com pagamento de mentira.
-    if (await credencialDeTeste(credenciais.accessToken) && !aceitaPagamentoDeTeste()) {
+    if (conta.deTeste && !aceitaPagamentoDeTeste()) {
       return 'O Access Token do Mercado Pago é de teste (conta de teste) e o servidor está em produção. Use a credencial de produção ou, só em homologação, MERCADOPAGO_ACEITAR_TESTE=1.';
     }
     return null;

@@ -55,7 +55,7 @@ export type AvisoConferido =
 
 export interface ProvedorPagamento {
   nome: string;
-  /** O que falta configurar para cobrar. null = pronto. */
+  /** O que falta configurar para cobrar, inclusive credencial que o provedor recusa. null = pronto. Lança se o banco não responder. */
   pendencia(): Promise<string | null>;
   criarCobranca(dados: NovaCobranca): Promise<Resultado<{ cobranca: CobrancaCriada }>>;
   lerPagamento(id: string): Promise<Resultado<{ pagamento: PagamentoLido }>>;

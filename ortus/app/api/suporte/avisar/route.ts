@@ -5,6 +5,7 @@ import { avisarSuportePendentes } from '@/lib/suporteAviso';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -21,26 +22,28 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export async function POST(req: Request) {
   try {
     const chamador = await identificarChamador(req);
-    if (!chamador) return NextResponse.json({ error: 'Não autenticado.' }, { status: 401 });
+    if (!chamador) return NextResponse.json({ error: 'Sua sessão expirou. Entre de novo.' }, { status: 401 });
 
     const corpo = (await req.json().catch(() => null)) as { conversaId?: unknown } | null;
     const conversaId = typeof corpo?.conversaId === 'string' ? corpo.conversaId : '';
     if (!UUID.test(conversaId)) return NextResponse.json({ error: 'Conversa inválida.' }, { status: 400 });
 
-    const { data: conversa } = await chamador.admin
+    const { data: conversa, error: erroConversa } = await chamador.admin
       .from('suporte_conversas')
       .select('id, clinica_id')
       .eq('id', conversaId)
       .maybeSingle();
+    if (erroConversa) throw erroConversa;
     if (!conversa) return NextResponse.json({ error: 'Conversa não encontrada.' }, { status: 404 });
 
     // Só quem trabalha na clínica dispara o aviso (o lado da Ortus não precisa avisar a si mesmo).
-    const { data: vinculo } = await chamador.admin
+    const { data: vinculo, error: erroVinculo } = await chamador.admin
       .from('profissionais_clinicas')
       .select('clinica_id')
       .eq('profissional_id', chamador.prof.id)
       .eq('clinica_id', (conversa as { clinica_id: number }).clinica_id)
       .maybeSingle();
+    if (erroVinculo) throw erroVinculo;
     if (!vinculo) return NextResponse.json({ error: 'Conversa não encontrada.' }, { status: 404 });
 
     const r = await avisarSuportePendentes(chamador.admin, { conversaId });

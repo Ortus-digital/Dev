@@ -16,14 +16,14 @@ export const maxDuration = 30;
  * existe uma cobrança válida para a fatura, devolve a mesma (não cria outra).
  */
 export async function POST(req: Request) {
-  const chamador = await identificarChamador(req);
-  if (!chamador) return NextResponse.json({ error: 'Não autenticado.' }, { status: 401 });
-
-  const corpo = (await req.json().catch(() => null)) as { fatura_id?: unknown } | null;
-  const faturaId = Number(corpo?.fatura_id);
-  if (!Number.isSafeInteger(faturaId) || faturaId <= 0) return NextResponse.json({ error: 'Fatura não encontrada.' }, { status: 404 });
-
   try {
+    const chamador = await identificarChamador(req);
+    if (!chamador) return NextResponse.json({ error: 'Sua sessão expirou. Entre de novo.' }, { status: 401 });
+
+    const corpo = (await req.json().catch(() => null)) as { fatura_id?: unknown } | null;
+    const faturaId = Number(corpo?.fatura_id);
+    if (!Number.isSafeInteger(faturaId) || faturaId <= 0) return NextResponse.json({ error: 'Fatura não encontrada.' }, { status: 404 });
+
     const redes = await redesPermitidasParaFatura(chamador, faturaId);
     if (!redes.size) return NextResponse.json({ error: 'Fatura não encontrada.' }, { status: 404 });
     if (!chamador.email) return NextResponse.json({ error: 'Sua conta não tem e-mail para identificar o pagamento.' }, { status: 409 });

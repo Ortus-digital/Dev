@@ -11,15 +11,16 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Search,
   X,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { chamarApi } from '@/lib/apiAutenticada';
 import CustomSelect from '@/components/ui/CustomSelect';
 import SegmentedControl from '@/components/ui/SegmentedControl';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
 import {
   centavosParaDigitacao,
-  competenciaAtualISO,
   diasAtraso,
   digitarMoeda,
   digitosParaCentavos,
@@ -29,17 +30,19 @@ import {
   formatarData,
   hojeISO,
   mensagemDeErro,
+  mesSemFatura,
   moeda,
+  motivoLegivel,
   OPCOES_STATUS_FATURA,
   pluralizar,
   STATUS_FATURA_META,
-  vencimentoSugerido,
+  vencimentoNoMes,
   type FaturaSaaS,
   type RedeComercialSaaS,
   type StatusFaturaSaaS,
 } from '@/lib/saas';
 import { ChipStatusFatura } from './StatusChips';
-import { motivoDoPagamento } from '@/lib/assinaturas';
+import { ESTADO_PAGAMENTO_META, motivoDoPagamento } from '@/lib/assinaturas';
 import { ErroInline, EstadoVazio } from './Feedback';
 
 type FiltroFatura = 'todas' | 'abertas' | 'vencidas' | 'pagas';
@@ -47,6 +50,8 @@ type FiltroFatura = 'todas' | 'abertas' | 'vencidas' | 'pagas';
 type Props = {
   rede: RedeComercialSaaS;
   faturas: FaturaSaaS[];
+  /** Com ela, fatura vencida que volta a ficar em aberto pode pôr a clínica em modo de consulta na hora. */
+  cobrancaAutomatica?: boolean;
   onAtualizar: () => Promise<void>;
 };
 
@@ -61,7 +66,7 @@ type FormFatura = {
 };
 
 const CAMPO =
-  'box-border h-11 w-full rounded-lg border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-neutral-900';
+  'box-border h-11 w-full rounded-lg border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-neutral-900 disabled:bg-neutral-50 disabled:text-neutral-500';
 const ROTULO = 'mb-1.5 block text-xs font-medium text-neutral-500';
 const BOTAO_ACAO =
   'inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50';
@@ -73,7 +78,7 @@ const OPCOES_FILTRO: { value: FiltroFatura; label: string }[] = [
   { value: 'pagas', label: 'Pagas' },
 ];
 
-function formularioInicial(rede: RedeComercialSaaS, fatura: FaturaSaaS | null): FormFatura {
+function formularioInicial(rede: RedeComercialSaaS, fatura: FaturaSaaS | null, faturas: FaturaSaaS[]): FormFatura {
   if (fatura) {
     return {
       competencia: fatura.competencia.slice(0, 7),
@@ -85,9 +90,10 @@ function formularioInicial(rede: RedeComercialSaaS, fatura: FaturaSaaS | null): 
       observacao: fatura.observacao ?? '',
     };
   }
+  const mes = mesSemFatura(faturas);
   return {
-    competencia: competenciaAtualISO().slice(0, 7),
-    vencimento: vencimentoSugerido(rede.dia_vencimento),
+    competencia: mes,
+    vencimento: vencimentoNoMes(mes, rede.dia_vencimento),
     valor: centavosParaDigitacao(rede.valor_mensal_centavos),
     status: 'aberta',
     pagoEm: hojeISO(),
@@ -96,19 +102,44 @@ function formularioInicial(rede: RedeComercialSaaS, fatura: FaturaSaaS | null): 
   };
 }
 
+async function lerFaturas(redeId: string): Promise<FaturaSaaS[]> {
+  const { data, error } = await supabase.rpc('saas_rede_faturas', { p_rede: redeId });
+  if (error) throw error;
+  return (data || []) as unknown as FaturaSaaS[];
+}
+
+/** A fatura pode ter mudado depois de a tela abrir (pagamento pela internet, outra pessoa no painel). */
+async function continuaIgual(redeId: string, fatura: FaturaSaaS): Promise<boolean> {
+  const atual = (await lerFaturas(redeId)).find((outra) => outra.id === fatura.id);
+  return atual !== undefined && atual.status === fatura.status && atual.valor_centavos === fatura.valor_centavos;
+}
+
+/** Dias de atraso antes do modo de consulta (`assinatura_tolerancia_dias` no banco). */
+const TOLERANCIA_DIAS = 7;
+
+/** Baixa feita à mão: sem pagamento confirmado pelo provedor, dá para desfazer. (undefined = a situação do pagamento não veio.) */
+const pagaAMao = (fatura: FaturaSaaS) => fatura.status === 'paga' && fatura.pagamento_status !== undefined && fatura.pagamento_status !== 'aprovado';
+
+const MUDOU = 'Esta fatura mudou depois que a tela abriu. A lista já mostra como ela está: confira antes de continuar.';
+const doMes = (faturas: FaturaSaaS[], mes: string) => faturas.some((outra) => outra.competencia.slice(0, 7) === mes);
+
 function FormularioFatura({
   rede,
   fatura,
+  faturas,
   onSalvo,
+  onMudou,
   onCancelar,
 }: {
   rede: RedeComercialSaaS;
   fatura: FaturaSaaS | null;
+  faturas: FaturaSaaS[];
   onSalvo: () => Promise<void>;
+  onMudou: (aviso: string) => Promise<void>;
   onCancelar: () => void;
 }) {
   const { showAlert } = useCustomAlert();
-  const [form, setForm] = useState<FormFatura>(() => formularioInicial(rede, fatura));
+  const [form, setForm] = useState<FormFatura>(() => formularioInicial(rede, fatura, faturas));
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   // Estornada e contestada vêm do provedor: só aparecem quando já são a situação
@@ -122,24 +153,48 @@ function FormularioFatura({
     setForm((atual) => ({ ...atual, [campo]: valor }));
   }
 
+  /** Trocar o mês leva o vencimento junto: é o mesmo dia combinado, no mês novo. */
+  function escolherMes(mes: string) {
+    setForm((atual) => ({ ...atual, competencia: mes, ...(/^\d{4}-\d{2}$/.test(mes) ? { vencimento: vencimentoNoMes(mes, rede.dia_vencimento) } : {}) }));
+  }
+
   async function salvar(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (salvando) return;
     setErro(null);
 
     if (!/^\d{4}-\d{2}$/.test(form.competencia)) {
-      setErro('Informe a competência da fatura.');
+      setErro('Informe o mês da fatura.');
+      return;
+    }
+    // Uma fatura por mês: lançar por cima trocaria o valor e a situação da que já existe.
+    const mesOcupado = `${formatarCompetencia(`${form.competencia}-01`)} já tem fatura. Use Editar na lista para mudar.`;
+    if (!fatura && doMes(faturas, form.competencia)) {
+      setErro(mesOcupado);
       return;
     }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(form.vencimento)) {
       setErro('Informe a data de vencimento.');
       return;
     }
+    if (!fatura && digitosParaCentavos(form.valor) <= 0) {
+      setErro('Informe o valor da fatura.');
+      return;
+    }
+    if (form.status === 'paga' && form.pagoEm > hojeISO()) {
+      setErro('A data do pagamento não pode ser depois de hoje.');
+      return;
+    }
 
     setSalvando(true);
     try {
+      if (fatura ? !(await continuaIgual(rede.id, fatura)) : doMes(await lerFaturas(rede.id), form.competencia)) {
+        await onMudou(fatura ? MUDOU : mesOcupado);
+        return;
+      }
       const { error } = await supabase.rpc('saas_fatura_salvar', {
         p_rede: rede.id,
-        p_competencia: `${form.competencia}-01`,
+        p_competencia: fatura ? fatura.competencia.slice(0, 10) : `${form.competencia}-01`,
         p_vencimento: form.vencimento,
         p_valor_centavos: digitosParaCentavos(form.valor),
         p_status: form.status,
@@ -152,7 +207,7 @@ function FormularioFatura({
       await showAlert(
         fatura
           ? 'A fatura foi atualizada.'
-          : `Fatura de ${formatarCompetencia(`${form.competencia}-01`)} criada para a rede ${rede.nome}.`,
+          : `Fatura de ${formatarCompetencia(`${form.competencia}-01`)} criada para ${rede.nome}.`,
         { title: 'Fatura salva', type: 'success' },
       );
     } catch (falha) {
@@ -173,7 +228,7 @@ function FormularioFatura({
             {fatura ? 'Editar fatura' : 'Nova fatura'}
           </p>
           <p className="mt-0.5 text-[11px] leading-relaxed text-neutral-500">
-            Uma fatura por competência — salvar a mesma competência atualiza o registro.
+            {fatura ? `Fatura de ${formatarCompetencia(fatura.competencia)}.` : 'Uma fatura por mês.'}
           </p>
         </div>
         <button
@@ -188,17 +243,18 @@ function FormularioFatura({
 
       <div className="mt-3 grid grid-cols-2 gap-2">
         <label className="block">
-          <span className={ROTULO}>Competência *</span>
+          <span className={ROTULO}>Mês <span className="text-red-500">*</span></span>
           <input
             type="month"
             value={form.competencia}
-            onChange={(event) => atualizar('competencia', event.target.value)}
+            onChange={(event) => escolherMes(event.target.value)}
+            disabled={fatura !== null}
             className={CAMPO}
             required
           />
         </label>
         <label className="block">
-          <span className={ROTULO}>Vencimento *</span>
+          <span className={ROTULO}>Vencimento <span className="text-red-500">*</span></span>
           <input
             type="date"
             value={form.vencimento}
@@ -210,7 +266,7 @@ function FormularioFatura({
       </div>
 
       <label className="mt-2 block">
-        <span className={ROTULO}>Valor</span>
+        <span className={ROTULO}>Valor <span className="text-red-500">*</span></span>
         <span className="relative block">
           <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-medium text-neutral-400">
             R$
@@ -244,12 +300,13 @@ function FormularioFatura({
             <input
               type="date"
               value={form.pagoEm}
+              max={hojeISO()}
               onChange={(event) => atualizar('pagoEm', event.target.value)}
               className={CAMPO}
             />
           </label>
           <label className="block">
-            <span className={ROTULO}>Método</span>
+            <span className={ROTULO}>Forma</span>
             <input
               value={form.metodo}
               onChange={(event) => atualizar('metodo', event.target.value)}
@@ -294,7 +351,7 @@ function FormularioFatura({
   );
 }
 
-export default function RedeFaturas({ rede, faturas, onAtualizar }: Props) {
+export default function RedeFaturas({ rede, faturas, cobrancaAutomatica = false, onAtualizar }: Props) {
   const { showConfirm, showAlert } = useCustomAlert();
   const [filtro, setFiltro] = useState<FiltroFatura>('todas');
   const [formAberto, setFormAberto] = useState(false);
@@ -348,6 +405,31 @@ export default function RedeFaturas({ rede, faturas, onAtualizar }: Props) {
     setFaturaEditando(null);
   }
 
+  async function aoMudar(aviso: string) {
+    fecharFormulario();
+    setErro(aviso);
+    await onAtualizar();
+  }
+
+  /** Pergunta ao Mercado Pago se já há pagamento desta fatura (o aviso dele pode ter se perdido). */
+  async function conferirNoProvedor(fatura: FaturaSaaS) {
+    setProcessandoId(fatura.id);
+    setErro(null);
+    const r = await chamarApi<{ aplicados?: number }>('/api/super-admin/assinaturas', {
+      metodo: 'POST',
+      corpo: { acao: 'conferir_fatura', fatura: fatura.id },
+    });
+    if (!r.ok) setErro(motivoLegivel(r.dados.error) || 'Não foi possível conferir a fatura.');
+    else {
+      await onAtualizar();
+      void showAlert(
+        r.dados.aplicados ? 'O pagamento foi encontrado e a fatura foi atualizada.' : 'O Mercado Pago não tem pagamento novo desta fatura.',
+        { title: 'Fatura conferida', type: r.dados.aplicados ? 'success' : 'info' },
+      );
+    }
+    setProcessandoId(null);
+  }
+
   async function alterarStatus(fatura: FaturaSaaS, status: StatusFaturaSaaS) {
     if (status === fatura.status) return;
     if (status === 'cancelada') {
@@ -357,10 +439,24 @@ export default function RedeFaturas({ rede, faturas, onAtualizar }: Props) {
       );
       if (!ok) return;
     }
+    if (status === 'aberta') {
+      const atraso = diasAtraso(fatura.vencimento);
+      const ok = await showConfirm(
+        `Reabrir a fatura de ${formatarCompetencia(fatura.competencia)}? O valor volta a contar como em aberto.${
+          atraso > 0 ? ` Ela venceu há ${pluralizar(atraso, 'dia', 'dias')}.` : ''}${
+          cobrancaAutomatica && atraso > TOLERANCIA_DIAS ? ' A clínica pode entrar em modo de consulta na hora: para evitar, dê antes um prazo extra, aqui em Cobrança.' : ''}`,
+        { title: 'Reabrir fatura', confirmLabel: 'Reabrir', cancelLabel: 'Voltar', type: 'warning' },
+      );
+      if (!ok) return;
+    }
 
     setProcessandoId(fatura.id);
     setErro(null);
     try {
+      if (!(await continuaIgual(rede.id, fatura))) {
+        await aoMudar(MUDOU);
+        return;
+      }
       const { error } = await supabase.rpc('saas_fatura_status', {
         p_id: fatura.id,
         p_status: status,
@@ -390,15 +486,13 @@ export default function RedeFaturas({ rede, faturas, onAtualizar }: Props) {
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
-          <p className="text-sm font-semibold text-neutral-900">Faturas da rede</p>
-          <p className="mt-0.5 text-[11px] text-neutral-500">
-            Cobranças por competência, com vencimento e situação.
-          </p>
+          <h3 className="text-base font-semibold text-neutral-900">Faturas</h3>
+          <p className="mt-0.5 text-sm text-neutral-500">Uma por mês, com vencimento e situação.</p>
         </div>
         <button
           type="button"
           onClick={abrirNova}
-          className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-lg bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800"
+          className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800"
         >
           <Plus size={15} /> Nova fatura
         </button>
@@ -446,6 +540,8 @@ export default function RedeFaturas({ rede, faturas, onAtualizar }: Props) {
             key={faturaEditando?.id ?? 'nova'}
             rede={rede}
             fatura={faturaEditando}
+            faturas={faturas}
+            onMudou={aoMudar}
             onCancelar={fecharFormulario}
             onSalvo={async () => {
               fecharFormulario();
@@ -459,7 +555,7 @@ export default function RedeFaturas({ rede, faturas, onAtualizar }: Props) {
         <EstadoVazio
           icone={<FileText size={20} />}
           titulo="Nenhuma fatura cadastrada"
-          descricao="A primeira fatura define a situação financeira da rede no painel — em aberto, em dia ou inadimplente."
+          descricao="Com a cobrança automática ela nasce sozinha. Sem ela, lance aqui a fatura de cada mês."
           acao={
             <button
               type="button"
@@ -474,7 +570,7 @@ export default function RedeFaturas({ rede, faturas, onAtualizar }: Props) {
         <EstadoVazio
           icone={<FileText size={20} />}
           titulo="Nenhuma fatura neste filtro"
-          descricao="Troque o filtro para ver as demais cobranças da rede."
+          descricao="Troque o filtro para ver as demais cobranças."
           acao={
             <button
               type="button"
@@ -493,6 +589,7 @@ export default function RedeFaturas({ rede, faturas, onAtualizar }: Props) {
             const ocupado = processandoId === fatura.id;
             // Estornada e contestada também podem ser quitadas (ou canceladas) à mão, como a aberta.
             const emDivida = faturaEmDivida(fatura);
+            const podeReabrir = fatura.status === 'cancelada' || pagaAMao(fatura);
             return (
               <li
                 key={fatura.id}
@@ -529,8 +626,8 @@ export default function RedeFaturas({ rede, faturas, onAtualizar }: Props) {
                   )}
                   {fatura.pagamento_status && fatura.pagamento_status !== 'aprovado' && fatura.status !== 'paga' && (
                     <span className="text-[11px] font-medium text-amber-700">
-                      Pagamento {fatura.pagamento_status}
-                      {motivoDoPagamento(fatura.pagamento_detalhe) ? ` — ${motivoDoPagamento(fatura.pagamento_detalhe)}` : ''}
+                      {ESTADO_PAGAMENTO_META[fatura.pagamento_status].rotulo}
+                      {motivoDoPagamento(fatura.pagamento_detalhe) ? `. ${motivoDoPagamento(fatura.pagamento_detalhe)}` : ''}
                     </span>
                   )}
                   {fatura.status === 'paga' && fatura.pago_em && (
@@ -567,7 +664,7 @@ export default function RedeFaturas({ rede, faturas, onAtualizar }: Props) {
                     type="button"
                     onClick={() => abrirEdicao(fatura)}
                     disabled={ocupado}
-                    className={`${BOTAO_ACAO} ${emDivida ? '' : 'col-span-2'} border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50`}
+                    className={`${BOTAO_ACAO} ${emDivida || podeReabrir ? '' : 'col-span-2'} border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50`}
                   >
                     <Pencil size={13} /> Editar
                   </button>
@@ -581,7 +678,17 @@ export default function RedeFaturas({ rede, faturas, onAtualizar }: Props) {
                       <Ban size={13} /> Cancelar
                     </button>
                   )}
-                  {fatura.status === 'cancelada' && (
+                  {emDivida && (fatura.tem_link || fatura.pagamento_status) && (
+                    <button
+                      type="button"
+                      onClick={() => void conferirNoProvedor(fatura)}
+                      disabled={ocupado}
+                      className={`${BOTAO_ACAO} col-span-2 border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50`}
+                    >
+                      <Search size={13} /> Conferir no Mercado Pago
+                    </button>
+                  )}
+                  {podeReabrir && (
                     <button
                       type="button"
                       onClick={() => alterarStatus(fatura, 'aberta')}

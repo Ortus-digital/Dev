@@ -11,6 +11,7 @@ import { useClinica, getClinicLabel } from '@/app/context/ClinicaContext';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
 import Modal from '@/components/ui/Modal';
 import Conversa, { type ItemConversa } from '@/components/chat/Conversa';
+import { useMensagens } from '@/components/chat/useMensagens';
 import { fetchUserEquipe, type ProfissionalEquipe } from '@/lib/clinicScoped';
 import {
   apagarMensagem,
@@ -21,13 +22,10 @@ import {
   listarMensagens,
   marcarCanalLido,
   naoLidasPorCanal,
-  semInternet,
   type Canal,
   type MensagemEquipe,
 } from '@/lib/conversas';
 import { useAdminDaClinica, useMeuProfissionalId } from '@/lib/meuProfissional';
-
-const INTERVALO_MS = 3000;
 
 export default function ConversasPage() {
   const { activeClinicId, activeClinic, loading: clinicLoading } = useClinica();
@@ -41,17 +39,19 @@ export default function ConversasPage() {
   const [naoLidas, setNaoLidas] = useState<Map<string, number>>(new Map());
   const [canalId, setCanalId] = useState<string | null>(null);
   const [mostrarLista, setMostrarLista] = useState(true);
-  const [mensagens, setMensagens] = useState<MensagemEquipe[]>([]);
-  const [carregando, setCarregando] = useState(false);
   const [equipe, setEquipe] = useState<ProfissionalEquipe[]>([]);
-  const [offline, setOffline] = useState(false);
+  const [erroCanais, setErroCanais] = useState<string | null>(null);
+  // Recado começado num canal fica nele: trocar de canal não o leva para o outro.
+  const [rascunhos] = useState(() => new Map<string, string>());
   const [novoCanal, setNovoCanal] = useState(false);
   const [nomeCanal, setNomeCanal] = useState('');
   const [criando, setCriando] = useState(false);
   const [erroCanal, setErroCanal] = useState<string | null>(null);
-  const versao = useRef(0);
 
   const canal = canais.find((c) => c.id === canalId) || null;
+
+  // Quem é a pessoa pode chegar depois das mensagens: o canal lido espera aqui e é marcado então.
+  const porMarcar = useRef<string | null>(null);
 
   const pedidoCanais = useRef(0);
   const carregarCanais = useCallback(async () => {
@@ -64,12 +64,12 @@ export default function ConversasPage() {
       setCanais(lista);
       setNaoLidas(contagem);
       setCanalId((atual) => (atual && lista.some((c) => c.id === atual) ? atual : lista[0]?.id ?? null));
-      setOffline(false);
+      setErroCanais(null);
       setCanaisProntos(true);
-    } catch {
+    } catch (e) {
       if (meu !== pedidoCanais.current) return;
-      setOffline(semInternet());
-      setCanaisProntos(true);
+      // Leitura que falhou não é "Nenhum canal ainda".
+      setErroCanais(e instanceof Error ? e.message : 'Não foi possível carregar os canais.');
     }
   }, [clinicaId]);
 
@@ -80,52 +80,34 @@ export default function ConversasPage() {
       clinicaCarregada.current = clinicaId;
       setCanais([]);
       setCanalId(null);
-      setMensagens([]);
+      setNaoLidas(new Map());
+      setErroCanais(null);
       setCanaisProntos(false);
+      porMarcar.current = null;
     }
     void carregarCanais();
   }, [clinicaId, carregarCanais]);
 
+  // Sem os canais não há conversa: tenta de novo sozinho até carregar.
+  useEffect(() => {
+    if (!erroCanais) return;
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void carregarCanais(); }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [erroCanais, carregarCanais]);
+
   useEffect(() => { void fetchUserEquipe().then(setEquipe).catch(() => setEquipe([])); }, []);
 
-  const meuIdRef = useRef(meuId);
-  meuIdRef.current = meuId;
+  const marcarLido = useCallback((id: string) => {
+    porMarcar.current = meuId ? null : id;
+    if (meuId && clinicaId) void marcarCanalLido(clinicaId, id, meuId).then(() => setNaoLidas((n) => new Map(n).set(id, 0)));
+  }, [clinicaId, meuId]);
+  useEffect(() => { if (meuId && porMarcar.current) marcarLido(porMarcar.current); }, [meuId, marcarLido]);
 
-  // Mensagens do canal aberto: carga inteira ao trocar de canal e, depois, só as novas a cada 3 s com a aba visível.
-  useEffect(() => {
-    if (!canalId || !clinicaId) return;
-    const minha = ++versao.current;
-    let ultima: string | null = null;
-    setMensagens([]);
-    setCarregando(true);
-
-    async function ciclo(inicial: boolean) {
-      if (!inicial && document.visibilityState !== 'visible') return;
-      try {
-        const novas = await listarMensagens(canalId!, inicial ? null : ultima);
-        if (minha !== versao.current) return;
-        setOffline(false);
-        if (inicial || novas.length > 0) {
-          setMensagens((atual) => {
-            const base = inicial ? [] : atual.filter((m) => !m.enviando);
-            const ids = new Set(base.map((m) => m.id));
-            return [...base, ...novas.filter((m) => !ids.has(m.id))];
-          });
-          if (novas.length > 0) ultima = novas[novas.length - 1].created_at;
-          const autor = meuIdRef.current;
-          if (autor) void marcarCanalLido(clinicaId!, canalId!, autor).then(() => setNaoLidas((n) => new Map(n).set(canalId!, 0)));
-        }
-      } catch {
-        if (minha === versao.current) setOffline(semInternet());
-      } finally {
-        if (inicial && minha === versao.current) setCarregando(false);
-      }
-    }
-
-    void ciclo(true);
-    const timer = window.setInterval(() => void ciclo(false), INTERVALO_MS);
-    return () => window.clearInterval(timer);
-  }, [canalId, clinicaId]);
+  const { mensagens, carregando, erro, enviar: mostrarEEnviar, remover, anteriores } = useMensagens<MensagemEquipe>({
+    chave: clinicaId ? canalId : null,
+    ler: (desde, antes) => listarMensagens(canalId!, desde, antes),
+    aoLer: () => marcarLido(canalId!),
+  });
 
   // Contagem de não lidas dos outros canais.
   useEffect(() => {
@@ -150,29 +132,21 @@ export default function ConversasPage() {
 
   async function enviar(texto: string) {
     if (!clinicaId || !canalId) return;
-    const temp: MensagemEquipe = { id: `local-${Date.now()}`, canal_id: canalId, autor_id: meuId, texto, created_at: new Date().toISOString(), enviando: true };
-    setMensagens((a) => [...a, temp]);
-    try {
-      const salva = await enviarMensagem(clinicaId, canalId, texto);
-      setMensagens((a) => (a.some((m) => m.id === salva.id) ? a.filter((m) => m.id !== temp.id) : a.map((m) => (m.id === temp.id ? salva : m))));
-    } catch (e) {
-      setMensagens((a) => a.filter((m) => m.id !== temp.id));
-      throw e;
-    }
+    await mostrarEEnviar({ canal_id: canalId, autor_id: meuId, texto }, () => enviarMensagem(clinicaId, canalId, texto));
   }
 
   async function apagar(id: string) {
     if (!(await showConfirm('A mensagem some para todos do canal.', { title: 'Apagar mensagem?', confirmLabel: 'Apagar', type: 'warning' }))) return;
     try {
       await apagarMensagem(id);
-      setMensagens((a) => a.filter((m) => m.id !== id));
+      remover(id);
     } catch (e) {
       void showAlert(e instanceof Error ? e.message : 'Não foi possível apagar.', { type: 'error' });
     }
   }
 
   async function salvarCanal() {
-    if (!clinicaId) return;
+    if (!clinicaId || criando) return;
     if (!nomeCanal.trim()) { setErroCanal('Dê um nome ao canal.'); return; }
     setCriando(true);
     setErroCanal(null);
@@ -251,14 +225,14 @@ export default function ConversasPage() {
                 </li>
               );
             })}
-            {!canaisProntos && canais.length === 0 && !offline && (
+            {!canaisProntos && canais.length === 0 && !erroCanais && (
               <li className="space-y-2 px-1 py-2" aria-busy="true" aria-label="Carregando canais">
                 <span className="block h-10 animate-pulse rounded-md bg-neutral-100" />
                 <span className="block h-10 animate-pulse rounded-md bg-neutral-100" />
               </li>
             )}
-            {canaisProntos && canais.length === 0 && !offline && <li className="px-2.5 py-6 text-center text-xs text-neutral-500">Nenhum canal ainda.</li>}
-            {offline && <li className="px-2.5 py-6 text-center text-xs text-neutral-500">Sem internet: as conversas voltam quando a conexão voltar.</li>}
+            {canaisProntos && canais.length === 0 && !erroCanais && <li className="px-2.5 py-6 text-center text-xs text-neutral-500">Nenhum canal ainda.</li>}
+            {erroCanais && <li role="alert" className="px-2.5 py-6 text-center text-xs text-neutral-500">{erroCanais}</li>}
           </ul>
         </aside>
 
@@ -278,9 +252,13 @@ export default function ConversasPage() {
           </div>
           {canal ? (
             <Conversa
+              key={canal.id}
               mensagens={itens}
               carregando={carregando}
-              bloqueado={offline ? 'Sem internet: não dá para enviar agora.' : null}
+              bloqueado={erro}
+              textoInicial={rascunhos.get(canal.id)}
+              onTexto={(texto) => rascunhos.set(canal.id, texto)}
+              onAnteriores={anteriores}
               vazio={<>Nenhuma mensagem em <strong className="font-medium">#{canal.nome}</strong> ainda. Comece a conversa.</>}
               placeholder={`Mensagem em #${canal.nome}`}
               onEnviar={enviar}

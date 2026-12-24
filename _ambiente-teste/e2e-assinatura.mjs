@@ -1,7 +1,7 @@
 // Assinatura de ponta a ponta: página pública → provedor → webhook → conta → uso → atraso → modo de consulta → pagamento.
 // Roda contra o app em http://localhost:3000 e o ambiente local (Supabase, Resend e Mercado Pago falsos).
 import crypto from 'node:crypto';
-import { SEGREDO_CRON, SENHA, api, emails, entrar, env, fim, limparEmails, novoCliente, ok, resendFalha, secao, sql } from './util.mjs';
+import { SEGREDO_CRON, TESTE, api, emails, entrar, env, fim, limparEmails, novoCliente, ok, resendFalha, secao, sql } from './util.mjs';
 
 const PROVEDOR = `${env.NEXT_PUBLIC_SUPABASE_URL}/provedor`;
 const marca = crypto.randomBytes(3).toString('hex');
@@ -97,6 +97,12 @@ const aprovadoFalso = await provedor('pagar', { referencia: `pedido_${pedidoId.r
 ok('aviso com assinatura errada: 401 e nada muda', aprovadoFalso.aviso?.status === 401 && (await pedidoDoBanco(pedidoId)).status === 'aguardando_pagamento', JSON.stringify(aprovadoFalso.aviso));
 // O pagamento "aprovado" acima existe no provedor; só o aviso era falso. Para o teste seguir limpo, ele vira recusado.
 await provedor('mudar', { id: aprovadoFalso.pagamento.id, status: 'rejected', avisar: false });
+const naAnalise = await provedor('pagar', { referencia: `pedido_${pedidoId.replace(/-/g, '')}`, status: 'in_process', tipo: 'cartao' });
+sit = await situacao(pedidoId);
+ok('cartão em análise: a página de retorno diz isso e não oferece pagar de novo', sit?.em_analise === true && sit?.link_pagamento === null && sit?.status === 'aguardando_pagamento', JSON.stringify(sit));
+await provedor('mudar', { id: naAnalise.pagamento.id, status: 'rejected', status_detail: 'cc_rejected_high_risk' });
+sit = await situacao(pedidoId);
+ok('a análise terminou em recusa: volta a dar para pagar', sit?.em_analise === false && Boolean(sit?.link_pagamento), JSON.stringify(sit));
 
 // ---------------------------------------------------------------------------
 secao('Pagamento aprovado → conta nasce sozinha');
@@ -142,7 +148,18 @@ const [contasDepois] = await sql(`SELECT count(*)::int AS n FROM auth.users WHER
 ok('a outra compra paga depois vai para conferência, sem segunda conta', eventoOutra?.resultado === 'revisar' && eventoOutra?.motivo === 'duplicado' && contasDepois.n === 1,
   JSON.stringify([eventoOutra, contasDepois]));
 const sitIntrusa = await situacao(pedidoIntruso);
-ok('a página dessa compra diz que o e-mail já tem assinatura (não diz que nada foi cobrado)', sitIntrusa?.status === 'cancelado' && sitIntrusa?.outra_compra_paga === true, JSON.stringify(sitIntrusa));
+ok('a página dessa compra diz que o e-mail já tem assinatura e que o pagamento chegou (não diz que nada foi cobrado)',
+  sitIntrusa?.status === 'cancelado' && sitIntrusa?.outra_compra_paga === true && sitIntrusa?.em_conferencia === true && sitIntrusa?.link_pagamento === null, JSON.stringify(sitIntrusa));
+
+// Pagou outro valor (link antigo, por exemplo): não nasce conta, não se oferece pagar de novo e o dono fica sabendo.
+await limparEmails();
+const emailTorto = `torta.${marca}@clinica.test`;
+const torta = await api(null, '/api/public/assinatura/checkout', { metodo: 'POST', corpo: { ...dados, email: emailTorto } });
+await provedor('pagar', { referencia: `pedido_${torta.dados?.pedido?.replace(/-/g, '')}`, status: 'approved', valor: 10, tipo: 'pix' });
+const sitTorta = await situacao(torta.dados?.pedido);
+ok('pagamento de valor diferente: a página diz que está em conferência e não oferece pagar', sitTorta?.em_conferencia === true && sitTorta?.link_pagamento === null && sitTorta?.conta_criada === false, JSON.stringify(sitTorta));
+const avisoTorta = (await emails()).filter((e) => /precisa de conferência/.test(e.text || ''));
+ok('o dono recebe o aviso na hora, sem dado de quem comprou', avisoTorta.length === 1 && !JSON.stringify(avisoTorta).includes(marca) && /aba=assinaturas/.test(avisoTorta[0].text), JSON.stringify(avisoTorta.map((e) => [e.to, e.subject])));
 
 // ---------------------------------------------------------------------------
 secao('Primeiro acesso, paciente e agenda — sem passo manual');
@@ -228,8 +245,30 @@ const abrir = await api(dona, '/api/assinatura/pagar', { metodo: 'POST', corpo: 
 ok('a dona abre o pagamento da mensalidade', abrir.status === 200 && /\/provedor\/pagar\?pref=/.test(abrir.dados?.url || ''), JSON.stringify(abrir.dados));
 const abrirDeNovo = await api(dona, '/api/assinatura/pagar', { metodo: 'POST', corpo: { fatura_id: faturaId } });
 ok('pedir de novo devolve a mesma cobrança', abrirDeNovo.dados?.url === abrir.dados?.url);
+await provedor('config', { fora: true });
+const semProvedor = await api(dona, '/api/assinatura/pagar', { metodo: 'POST', corpo: { fatura_id: faturaId } });
+await provedor('config', { fora: false });
+ok('com o provedor fora do ar, não entrega o link antigo sem conferir se já foi pago', semProvedor.status === 502 && !semProvedor.dados?.url, JSON.stringify(semProvedor.dados));
 const prefFatura = (await provedor('estado')).preferencias.find((p) => p.external_reference === `fatura_${faturaId}`);
 ok('cobrança da mensalidade com o valor da fatura', prefFatura?.items?.[0]?.unit_price === 197, JSON.stringify(prefFatura?.items));
+const emAnalise = await provedor('pagar', { pref: prefFatura?.id, status: 'in_process', tipo: 'cartao' });
+const comAnalise = await api(dona, '/api/assinatura/pagar', { metodo: 'POST', corpo: { fatura_id: faturaId } });
+ok('cartão em análise: pede para esperar em vez de cobrar de novo', comAnalise.status === 409 && /analisando/.test(comAnalise.dados?.error || ''), JSON.stringify(comAnalise.dados));
+const naEspera = await dona.c.rpc('assinatura_situacao', { p_clinica: clinicaNova.id, p_detalhe: false });
+ok('e, enquanto não dá para pagar de outro jeito, a clínica volta a gravar', naEspera.data?.pode_gravar === true, JSON.stringify(naEspera.data));
+// Prazo no fim e e-mail de atraso na fila: a passada renova um e segura o outro.
+await sql(`UPDATE redes SET bloqueio_suspenso_ate = current_date WHERE id = $1`, [ped.rede_id]);
+await sql(`UPDATE assinatura_avisos SET enviado_em = NULL, tentativas = 0, erro = NULL WHERE rede_id = $1 AND fatura_id = $2 AND tipo IN ('fatura_gerada', 'fatura_atrasada')`, [ped.rede_id, faturaId]);
+await sql(`INSERT INTO assinatura_avisos (rede_id, fatura_id, tipo) VALUES ($1, $2, 'fatura_atrasada') ON CONFLICT DO NOTHING`, [ped.rede_id, faturaId]);
+await limparEmails();
+await rotina();
+const [prazoRenovado] = await sql(`SELECT bloqueio_suspenso_ate > current_date + 3 AS ok FROM redes WHERE id = $1`, [ped.rede_id]);
+ok('a rotina renova o prazo enquanto a análise dura', prazoRenovado?.ok === true);
+ok('e não manda e-mail de fatura em atraso de quem já pagou', !(await emails()).some((e) => e.to?.includes(emailNovo)), JSON.stringify((await emails()).map((e) => [e.to, e.subject])));
+await provedor('mudar', { id: emAnalise.pagamento?.id, status: 'rejected', status_detail: 'cc_rejected_high_risk' });
+// Cartão recusado e o prazo acabou: a clínica está em modo de consulta quando paga.
+await sql(`UPDATE redes SET bloqueio_suspenso_ate = NULL WHERE id = $1`, [ped.rede_id]);
+await sql(`SELECT public.assinatura_recalcular($1)`, [ped.rede_id]);
 await limparEmails();
 const mensalidade = await provedor('pagar', { pref: prefFatura?.id, status: 'approved', tipo: 'cartao' });
 ok('pagamento da mensalidade avisado e aceito', mensalidade.aviso?.status === 200, JSON.stringify(mensalidade.aviso));
@@ -246,8 +285,30 @@ const [fat] = await sql(`SELECT status, pagamento_ref FROM faturas WHERE id = $1
 const [revisar] = await sql(`SELECT resultado, motivo FROM pagamento_eventos WHERE pagamento_ref = $1`, [String(dobro.pagamento.id)]);
 ok('segundo pagamento da mesma fatura não quita de novo e fica para conferência',
   fat?.pagamento_ref === String(mensalidade.pagamento.id) && revisar?.resultado === 'revisar' && revisar?.motivo === 'duplicado', JSON.stringify([fat, revisar]));
+const avisoDobro = (await emails()).filter((e) => new RegExp(`Pagamento nº ${dobro.pagamento.id}`).test(e.text || ''));
+ok('e o dono recebe o aviso para devolver o valor', avisoDobro.length === 1 && !JSON.stringify(avisoDobro).includes(emailNovo), JSON.stringify(avisoDobro.map((e) => [e.to, e.subject])));
 const conferir = await api(dona, '/api/assinatura/conferir', { metodo: 'POST', corpo: { fatura_id: faturaId } });
 ok('conferir na volta do provedor responde sem erro', conferir.status === 200, JSON.stringify(conferir.dados));
+
+secao('Mensalidade paga com valor diferente');
+const [torta2] = await sql(`INSERT INTO faturas (rede_id, competencia, vencimento, valor_centavos) VALUES ($1, date_trunc('month', current_date + interval '6 months')::date, current_date - 9, 19700) RETURNING id`, [ped.rede_id]);
+const abrirTorta = await api(dona, '/api/assinatura/pagar', { metodo: 'POST', corpo: { fatura_id: Number(torta2.id) } });
+const prefTorta = (await provedor('estado')).preferencias.find((p) => p.external_reference === `fatura_${torta2.id}`);
+await provedor('pagar', { pref: prefTorta?.id, status: 'approved', valor: 97, tipo: 'pix' });
+const pagarDeNovo = await api(dona, '/api/assinatura/pagar', { metodo: 'POST', corpo: { fatura_id: Number(torta2.id) } });
+ok('pagou outro valor: a tela pede para não pagar de novo', abrirTorta.status === 200 && pagarDeNovo.status === 409 && /não pague de novo/i.test(pagarDeNovo.dados?.error || ''), JSON.stringify(pagarDeNovo.dados));
+await rotina();
+const comPrazo = await dona.c.rpc('assinatura_situacao', { p_clinica: clinicaNova.id, p_detalhe: false });
+ok('quem pagou e espera a conferência não fica em modo de consulta', comPrazo.data?.pode_gravar === true, JSON.stringify(comPrazo.data));
+// O dono conferiu, e a fatura continua em aberto: a rotina relê o mesmo pagamento todo dia, e ele não dá mais prazo.
+await sql(`UPDATE pagamento_eventos SET resolvido_em = now(), resolucao = 'a clínica paga a diferença' WHERE fatura_id = $1`, [torta2.id]);
+await sql(`UPDATE redes SET bloqueio_suspenso_ate = current_date WHERE id = $1`, [ped.rede_id]);
+await sql(`UPDATE faturas SET conciliado_em = NULL WHERE id = $1`, [torta2.id]);
+await rotina();
+const [semMaisPrazo] = await sql(`SELECT bloqueio_suspenso_ate = current_date AS ok FROM redes WHERE id = $1`, [ped.rede_id]);
+ok('conferido pelo dono, o mesmo pagamento não renova mais o prazo', semMaisPrazo?.ok === true);
+await sql(`DELETE FROM faturas WHERE id = $1`, [torta2.id]);
+await sql(`UPDATE redes SET bloqueio_suspenso_ate = NULL WHERE id = $1`, [ped.rede_id]);
 
 secao('Estorno');
 await provedor('mudar', { id: mensalidade.pagamento.id, status: 'refunded' });
@@ -255,6 +316,27 @@ const [estornada] = await sql(`SELECT status, estornado_em FROM faturas WHERE id
 ok('estorno informado pelo provedor volta a fatura para dívida', estornada?.status === 'estornada' && estornada?.estornado_em, JSON.stringify(estornada));
 const sitEstorno = await dona.c.rpc('assinatura_situacao', { p_clinica: clinicaNova.id, p_detalhe: false });
 ok('a fatura estornada aparece como pendente na Assinatura', sitEstorno.data?.fatura_pendente?.status === 'estornada', JSON.stringify(sitEstorno.data?.fatura_pendente));
+
+// ---------------------------------------------------------------------------
+secao('Fatura paga depois de a assinatura ser encerrada');
+const [ultima] = await sql(`INSERT INTO faturas (rede_id, competencia, vencimento, valor_centavos) VALUES ($1, date_trunc('month', current_date + interval '8 months')::date, current_date - 3, 19700) RETURNING id`, [ped.rede_id]);
+await sql(`UPDATE redes SET cancelada_em = now() WHERE id = $1`, [ped.rede_id]);
+await limparEmails();
+const abrirEncerrada = await api(dona, '/api/assinatura/pagar', { metodo: 'POST', corpo: { fatura_id: Number(ultima.id) } });
+const prefEncerrada = (await provedor('estado')).preferencias.find((p) => p.external_reference === `fatura_${ultima.id}`);
+const depoisDoFim = await provedor('pagar', { pref: prefEncerrada?.id, status: 'approved', tipo: 'pix' });
+const [eventoDoFim] = await sql(`SELECT resultado, motivo, resolvido_em FROM pagamento_eventos WHERE pagamento_ref = $1`, [String(depoisDoFim.pagamento.id)]);
+const [faturaDoFim] = await sql(`SELECT status FROM faturas WHERE id = $1`, [ultima.id]);
+ok('dá para pagar, a fatura é quitada e o pagamento fica para o dono conferir', abrirEncerrada.status === 200 && faturaDoFim?.status === 'paga' && eventoDoFim?.resultado === 'revisar' && eventoDoFim?.motivo === 'assinatura_encerrada' && !eventoDoFim?.resolvido_em,
+  JSON.stringify([abrirEncerrada.status, faturaDoFim, eventoDoFim]));
+ok('o dono é avisado na hora', (await emails()).some((e) => new RegExp(`Pagamento nº ${depoisDoFim.pagamento.id}`).test(e.text || '')), JSON.stringify((await emails()).map((e) => [e.to, e.subject])));
+const aindaEncerrada = await dona.c.rpc('assinatura_situacao', { p_clinica: clinicaNova.id, p_detalhe: false });
+ok('pagar não devolve o acesso sozinho', aindaEncerrada.data?.estado === 'cancelada' && aindaEncerrada.data?.pode_gravar === false, JSON.stringify(aindaEncerrada.data));
+await provedor('avisar', { id: depoisDoFim.pagamento.id });
+ok('aviso repetido do provedor não manda outro e-mail ao dono', (await emails()).filter((e) => new RegExp(`Pagamento nº ${depoisDoFim.pagamento.id}`).test(e.text || '')).length === 1);
+await sql(`UPDATE pagamento_eventos SET resolvido_em = now(), resolucao = 'reativada' WHERE pagamento_ref = $1`, [String(depoisDoFim.pagamento.id)]);
+await sql(`UPDATE redes SET cancelada_em = NULL WHERE id = $1`, [ped.rede_id]);
+await sql(`DELETE FROM faturas WHERE id = $1`, [ultima.id]);
 
 // ---------------------------------------------------------------------------
 secao('Webhook perdido e e-mail que não saiu');
@@ -272,6 +354,49 @@ const reenvio = await api(null, '/api/public/assinatura/reenviar-acesso', { meto
 ok('pedir o link de novo envia, com o e-mail mascarado', reenvio.status === 200 && reenvio.dados?.enviado === true && reenvio.dados?.email === 'd***@outra-clinica.test', JSON.stringify(reenvio.dados));
 const logo = await api(null, '/api/public/assinatura/reenviar-acesso', { metodo: 'POST', corpo: { pedido: pedido2 } });
 ok('segundo pedido em seguida espera dois minutos', logo.status === 429, JSON.stringify(logo.dados));
+
+// Cota do dia no fim: nada disso é culpa do endereço, e as tentativas da pessoa continuam inteiras.
+const emailCota = `cota.${marca}@outra-clinica.test`;
+const compraCota = await api(null, '/api/public/assinatura/checkout', { metodo: 'POST', corpo: { ...dados, email: emailCota, plano: 'basico', clinica: `Consultório Cota ${marca}` } });
+const pedidoCota = compraCota.dados?.pedido;
+await fetch(`${TESTE}/resend-falha?ligar=1&modo=cota&cabem=0`);
+await provedor('pagar', { referencia: `pedido_${pedidoCota.replace(/-/g, '')}`, status: 'approved', tipo: 'pix' });
+await sql(`UPDATE assinatura_pedidos SET email_acesso_tentado_em = now() - interval '3 minutes' WHERE id = $1`, [pedidoCota]);
+const pediuNaCota = await api(null, '/api/public/assinatura/reenviar-acesso', { metodo: 'POST', corpo: { pedido: pedidoCota } });
+const depoisDaCota = await pedidoDoBanco(pedidoCota);
+ok('sem cota de e-mail: a tentativa não conta, e a página diz que o Ortus tenta sozinho',
+  depoisDaCota?.status === 'provisionado' && depoisDaCota?.email_acesso_envios === 0 && pediuNaCota.dados?.enviado === false && /tenta de novo sozinho/.test(pediuNaCota.dados?.error || ''), JSON.stringify([depoisDaCota?.email_acesso_envios, pediuNaCota.dados]));
+await resendFalha(false);
+await sql(`UPDATE assinatura_pedidos SET email_acesso_tentado_em = now() - interval '20 minutes' WHERE id = $1`, [pedidoCota]);
+await limparEmails();
+await rotina();
+ok('a passada seguinte manda o link', (await emails()).filter((e) => e.to?.[0] === emailCota).length === 1, JSON.stringify((await emails()).map((e) => [e.to, e.subject])));
+
+// ---------------------------------------------------------------------------
+secao('E-mail de cobrança que não saiu');
+const [parada] = await sql(`INSERT INTO faturas (rede_id, competencia, vencimento, valor_centavos) VALUES ($1, date_trunc('month', current_date + interval '7 months')::date, current_date + 5, 19700) RETURNING id`, [ped.rede_id]);
+const [avisoParado] = await sql(`INSERT INTO assinatura_avisos (rede_id, fatura_id, tipo) VALUES ($1, $2, 'fatura_gerada') RETURNING id`, [ped.rede_id, parada.id]);
+const lerParado = async () => (await sql(`SELECT enviado_em, tentativas, erro, destinatarios FROM assinatura_avisos WHERE id = $1`, [avisoParado.id]))[0];
+await sql(`DELETE FROM assinatura_avisos WHERE rede_id = $1 AND id <> $2 AND enviado_em IS NULL`, [ped.rede_id, avisoParado.id]);
+await resendFalha(true);
+for (let i = 0; i < 7; i += 1) await rotina();
+await resendFalha(false);
+await limparEmails();
+await rotina();
+ok('endereço recusado 6 vezes para de tentar, com o motivo guardado', (await lerParado())?.tentativas === 6 && /recusou/.test((await lerParado())?.erro || '') && !(await emails()).some((e) => e.to?.includes(emailNovo)), JSON.stringify(await lerParado()));
+const donoDoPainel = await entrar('gabriel@ortus.test');
+const tentar = await donoDoPainel.c.rpc('saas_aviso_tentar', { p_aviso: Number(avisoParado.id) });
+const tentarDeFora = await dona.c.rpc('saas_aviso_tentar', { p_aviso: Number(avisoParado.id) });
+const mandar = await api(donoDoPainel, '/api/super-admin/assinaturas', { metodo: 'POST', corpo: { acao: 'mandar_avisos', rede: ped.rede_id } });
+ok('"Tentar de novo" manda na hora', !tentar.error && mandar.dados?.enviados === 1 && Boolean((await lerParado())?.enviado_em) && (await emails()).some((e) => e.to?.includes(emailNovo)), JSON.stringify([tentar.error, mandar.dados, await lerParado()]));
+ok('e só o dono da plataforma pode', tentarDeFora.error?.code === '42501' && (await api(dona, '/api/super-admin/assinaturas', { metodo: 'POST', corpo: { acao: 'mandar_avisos', rede: ped.rede_id } })).status === 403, JSON.stringify(tentarDeFora.error));
+await sql(`UPDATE assinatura_avisos SET enviado_em = NULL, tentativas = 6, erro = 'A Resend recusou o envio (422)' WHERE id = $1`, [avisoParado.id]);
+await sql(`UPDATE faturas SET status = 'paga', pago_em = current_date WHERE id = $1`, [parada.id]);
+await limparEmails();
+await rotina();
+ok('fatura paga nesse meio-tempo: o aviso parado se encerra sem e-mail, dizendo por quê',
+  /^dispensado: a fatura já foi paga/.test((await lerParado())?.erro || '') && Boolean((await lerParado())?.enviado_em) && !(await emails()).some((e) => e.to?.includes(emailNovo)), JSON.stringify(await lerParado()));
+await sql(`DELETE FROM faturas WHERE id = $1`, [parada.id]);
 
 // ---------------------------------------------------------------------------
 secao('Convive com a cobrança manual');

@@ -1,6 +1,7 @@
 import 'server-only';
 import { mercadoPago } from '@/lib/pagamentos/mercadopago';
 import type { ProvedorPagamento } from '@/lib/pagamentos/tipos';
+import { pendenciaDoEmail } from '@/lib/email';
 import { origemParaEmail } from '@/lib/origemApp';
 
 export type { EstadoPagamento, PagamentoLido, ProvedorPagamento } from '@/lib/pagamentos/tipos';
@@ -16,8 +17,8 @@ export function provedorDePagamento(): ProvedorPagamento | null {
 }
 
 /**
- * O que falta para cobrar pela internet. null = pronto.
- * Enquanto houver pendência, a página pública não oferece assinatura.
+ * O que falta para cobrar pela internet (mensalidade de quem já é cliente). null = pronto.
+ * Lança quando a credencial não pôde ser lida no banco: não saber não é o mesmo que faltar.
  */
 export async function pendenciaDoPagamento(): Promise<string | null> {
   const provedor = provedorDePagamento();
@@ -28,6 +29,16 @@ export async function pendenciaDoPagamento(): Promise<string | null> {
   return null;
 }
 
-export async function pagamentoDisponivel(): Promise<boolean> {
-  return (await pendenciaDoPagamento()) === null;
+/**
+ * O que falta para vender para quem ainda não é cliente. Além do pagamento,
+ * precisa do e-mail: é por ele que a pessoa recebe o link para criar a senha.
+ * Enquanto houver pendência, a página pública não oferece assinatura.
+ */
+export async function pendenciaDaVenda(): Promise<string | null> {
+  const semEmail = pendenciaDoEmail();
+  return semEmail ? `${semEmail} (quem compra recebe o acesso por e-mail).` : pendenciaDoPagamento();
+}
+
+export async function vendaDisponivel(): Promise<boolean> {
+  return (await pendenciaDaVenda()) === null;
 }

@@ -31,6 +31,9 @@ type Situacao = {
   email_acesso: 'enviado' | 'falhou' | 'pendente';
   conta_com_problema?: boolean;
   outra_compra_paga?: boolean;
+  em_conferencia?: boolean;
+  em_analise?: boolean;
+  equipe_avisada?: boolean;
 };
 
 // Consultas automáticas: 4 s no começo; depois de dois minutos, a cada 15 s; param em ~22 minutos.
@@ -77,8 +80,9 @@ function Retorno() {
     tentativas.current = 0;
     setParou(false);
     const emAndamento = (s: Situacao | null) =>
-      !s || (s.status === 'pago' && !s.conta_com_problema) || (s.status === 'aguardando_pagamento' && s.pagamento_status !== 'recusado')
-      || (s.status === 'provisionado' && s.email_acesso === 'pendente');
+      // Em conferência quem resolve é a equipe: perguntar a cada poucos segundos não muda nada.
+      !s || (!s.em_conferencia && ((s.status === 'pago' && !s.conta_com_problema) || (s.status === 'aguardando_pagamento' && s.pagamento_status !== 'recusado')
+      || (s.status === 'provisionado' && s.email_acesso === 'pendente')));
     const rodada = async () => {
       const s = await consultar();
       if (cancelado) return;
@@ -144,8 +148,13 @@ function Retorno() {
     icone = <AlertTriangle size={22} aria-hidden />;
     tom = 'bg-amber-50 text-amber-700';
     titulo = 'Não deu para conferir';
-    corpo = <p>{falha}</p>;
-    acoes = <Link href="/checkout" className={BOTAO_CLARO}>Voltar aos planos</Link>;
+    corpo = <p>{parou ? 'O servidor não respondeu. Confira a internet e tente de novo.' : falha}</p>;
+    acoes = (
+      <>
+        {parou && <button type="button" onClick={() => setRodadaManual((n) => n + 1)} className={BOTAO}>Conferir de novo</button>}
+        <Link href="/checkout" className={BOTAO_CLARO}>Voltar aos planos</Link>
+      </>
+    );
   } else if (situacao) {
     const motivo = motivoDoPagamento(situacao.pagamento_detalhe);
     const resumo = (
@@ -188,13 +197,39 @@ function Retorno() {
           <Link href="/login" className={BOTAO}>Já criei a senha: entrar</Link>
         </>
       );
+    } else if (situacao.outra_compra_paga) {
+      icone = <AlertTriangle size={22} aria-hidden />;
+      titulo = 'Este e-mail já tem uma assinatura';
+      corpo = (
+        <>
+          <p>
+            Outra compra com o mesmo e-mail foi paga, e o acesso vai para {situacao.email}.{' '}
+            {situacao.em_conferencia
+              ? 'O pagamento desta também chegou. Fale com o suporte para receber o valor de volta.'
+              : 'Se você pagou também esta, fale com o suporte para receber o valor de volta.'}
+          </p>
+          {resumo}
+        </>
+      );
+      acoes = <Link href="/login" className={BOTAO}>Entrar</Link>;
+    } else if (situacao.em_conferencia) {
+      icone = <Clock size={22} aria-hidden />;
+      tom = 'bg-amber-50 text-amber-700';
+      titulo = 'Pagamento em conferência';
+      corpo = (
+        <>
+          <p>Recebemos um pagamento desta compra e ele precisa ser conferido pela equipe do Ortus antes de a clínica ser criada. <strong className="font-semibold text-neutral-900">Não pague de novo.</strong></p>
+          <p>Fale com o suporte para saber o resultado. O link de acesso vai para {situacao.email}.</p>
+          {resumo}
+        </>
+      );
     } else if (situacao.status === 'pago' && situacao.conta_com_problema) {
       icone = <AlertTriangle size={22} aria-hidden />;
       tom = 'bg-amber-50 text-amber-700';
       titulo = 'Pagamento confirmado. Falta concluir a sua conta.';
       corpo = (
         <>
-          <p>O pagamento está registrado, mas a criação da clínica não terminou. A equipe do Ortus já foi avisada; fale com o suporte para concluir. Nada será cobrado de novo.</p>
+          <p>O pagamento está registrado, mas a criação da clínica não terminou. {situacao.equipe_avisada ? 'A equipe do Ortus já foi avisada. ' : ''}Fale com o suporte para concluir. Nada será cobrado de novo.</p>
           {resumo}
         </>
       );
@@ -206,6 +241,18 @@ function Retorno() {
         icone = <Clock size={22} aria-hidden />;
         acoes = <button type="button" onClick={() => setRodadaManual((n) => n + 1)} className={BOTAO}>Conferir de novo</button>;
       }
+    } else if (situacao.status === 'aguardando_pagamento' && situacao.em_analise) {
+      icone = <Clock size={22} aria-hidden />;
+      tom = 'bg-amber-50 text-amber-700';
+      titulo = 'Pagamento em análise';
+      corpo = (
+        <>
+          <p>O Mercado Pago está analisando o seu pagamento, o que pode levar até dois dias úteis. <strong className="font-semibold text-neutral-900">Não pague de novo.</strong></p>
+          <p>A conta nasce assim que ele aprovar, e o link de acesso vai para {situacao.email}. Você pode fechar esta página.</p>
+          {resumo}
+        </>
+      );
+      acoes = parou ? <button type="button" onClick={() => setRodadaManual((n) => n + 1)} className={BOTAO}>Conferir de novo</button> : null;
     } else if (situacao.status === 'aguardando_pagamento' && situacao.pagamento_status === 'recusado') {
       icone = <XCircle size={22} aria-hidden />;
       tom = 'bg-rose-50 text-rose-700';
@@ -271,18 +318,6 @@ function Retorno() {
           {resumo}
         </>
       );
-    } else if (situacao.outra_compra_paga) {
-      icone = <AlertTriangle size={22} aria-hidden />;
-      titulo = 'Este e-mail já tem uma assinatura';
-      corpo = (
-        <>
-          <p>
-            Outra compra com o mesmo e-mail foi paga, e o acesso vai para {situacao.email}. Se você pagou também esta, fale com o suporte para receber o valor de volta.
-          </p>
-          {resumo}
-        </>
-      );
-      acoes = <Link href="/login" className={BOTAO}>Entrar</Link>;
     } else {
       icone = <AlertTriangle size={22} aria-hidden />;
       titulo = situacao.status === 'expirado' ? 'Esta compra expirou' : 'Esta compra foi encerrada';

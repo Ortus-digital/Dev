@@ -5,8 +5,13 @@
 // texto "id:<id>;request-id:<x-request-id>;ts:<ts>;"). A página /provedor/pagar
 // faz o papel da tela do Mercado Pago, com botões para cada desfecho.
 //
-// Controles de teste em /provedor/_teste/* (pagar sem navegador, mudar o estado
-// de um pagamento, reenviar o aviso, desligar o webhook, assinar errado).
+// Controles de teste em /provedor/_teste/*: pagar sem navegador (com outro
+// `valor`, em análise com status "in_process", ou `teste` = conta de teste),
+// mudar o estado de um pagamento, reenviar o aviso, e em `config` desligar o
+// webhook, assinar errado, recusar cobrança nova, tirar a API do ar (`fora`),
+// trocar o Access Token que ela aceita (`token`: o antigo passa a ser recusado)
+// ou não abrir a página de pagamento (`pagina: false`: quem clicou em Pagar fica
+// onde estava, como no aplicativo, em que ela abre no navegador).
 import crypto from 'node:crypto';
 
 export function criarProvedorFalso({ base, segredo = 'segredo-do-webhook-local', token = 'TEST-token-local-0001' }) {
@@ -14,20 +19,24 @@ export function criarProvedorFalso({ base, segredo = 'segredo-do-webhook-local',
   const porChave = new Map();
   const pagamentos = new Map();
   const avisos = [];
-  const config = { webhook: true, assinatura: 'certa', recusarPreferencia: false };
+  const NORMAL = { webhook: true, assinatura: 'certa', recusarPreferencia: false, fora: false, token, pagina: true };
+  const config = { ...NORMAL };
   let seq = 91000000;
   let seqAviso = 5000;
 
   const agora = () => new Date().toISOString();
-  const autorizado = (req) => String(req.headers.authorization || '') === `Bearer ${token}`;
+  const autorizado = (req) => String(req.headers.authorization || '') === `Bearer ${config.token}`;
 
-  function novoPagamento(pref, { status = 'approved', status_detail, valor, tipo = 'pix' } = {}) {
+  const DETALHE = { approved: 'accredited', rejected: 'cc_rejected_other_reason', pending: 'pending_waiting_transfer', in_process: 'pending_review_manual' };
+
+  function novoPagamento(pref, { status = 'approved', status_detail, valor, tipo = 'pix', teste = false } = {}) {
     const id = ++seq;
     const aprovado = status === 'approved';
     const pg = {
       id,
       status,
-      status_detail: status_detail ?? (aprovado ? 'accredited' : status === 'rejected' ? 'cc_rejected_other_reason' : status === 'pending' ? 'pending_waiting_transfer' : null),
+      status_detail: status_detail ?? DETALHE[status] ?? null,
+      live_mode: !teste,
       external_reference: pref.external_reference,
       transaction_amount: valor ?? pref.items[0].unit_price,
       currency_id: 'BRL',
@@ -117,6 +126,12 @@ ${botao('pendente', 'Deixar pendente (Pix não pago)', '#a16207')}
       const dados = () => { try { return texto ? JSON.parse(texto) : {}; } catch { return {}; } };
 
       // ---------------- API do Mercado Pago ----------------
+      if (config.fora && /^\/(checkout|v1|users)\//.test(caminho)) return json(res, 503, { message: 'service_unavailable', error: 'service_unavailable', status: 503 });
+      // A credencial de teste nova começa como a de produção; quem diz é a conta (tag test_user).
+      if (caminho === '/users/me' && req.method === 'GET') {
+        if (!autorizado(req)) return json(res, 401, { message: 'invalid_token', status: 401 });
+        return json(res, 200, { id: 1, nickname: 'ORTUS_TESTE', tags: ['normal'] });
+      }
       if (caminho === '/checkout/preferences' && req.method === 'POST') {
         if (!autorizado(req)) return json(res, 401, { message: 'invalid_token', error: 'unauthorized', status: 401 });
         if (config.recusarPreferencia) return json(res, 500, { message: 'internal_error', error: 'internal_error', status: 500 });
@@ -159,6 +174,7 @@ ${botao('pendente', 'Deixar pendente (Pix não pago)', '#a16207')}
 
       // ---------------- página que faz o papel do checkout ----------------
       if (caminho === '/pagar' && req.method === 'GET') {
+        if (!config.pagina) return json(res, 204, null);
         const pref = preferencias.get(url.searchParams.get('pref') || '');
         if (!pref) return html(res, 404, '<p>Cobrança não encontrada.</p>');
         return html(res, 200, paginaDePagamento(pref));
@@ -187,7 +203,7 @@ ${botao('pendente', 'Deixar pendente (Pix não pago)', '#a16207')}
       if (caminho === '/_teste/estado' && req.method === 'GET') return json(res, 200, this.estado());
       if (caminho === '/_teste/estado' && req.method === 'DELETE') {
         preferencias.clear(); porChave.clear(); pagamentos.clear(); avisos.length = 0;
-        Object.assign(config, { webhook: true, assinatura: 'certa', recusarPreferencia: false });
+        Object.assign(config, NORMAL);
         return json(res, 200, { ok: true });
       }
       if (caminho === '/_teste/config' && req.method === 'POST') {

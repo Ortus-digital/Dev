@@ -1,6 +1,7 @@
 import 'server-only';
 import { createSupabaseAdmin } from '@/lib/supabaseAdmin';
 import { decifrar } from '@/lib/cifra';
+import { bancoDesatualizado } from '@/lib/fraseDeErro';
 
 /**
  * Credenciais do Mercado Pago.
@@ -34,21 +35,24 @@ export function lerSegredosMercadoPago(cifrado: string | null | undefined): Segr
   }
 }
 
-/** Credenciais em uso agora: as do painel (linha ativa) ou, se não houver, as do ambiente. */
+/**
+ * Credenciais em uso agora: as do painel (linha ativa) ou, se não houver, as do ambiente.
+ *
+ * Lança quando o banco não responde: não conseguir ler é diferente de não ter credencial. Quem tomasse uma
+ * coisa pela outra daria prazo a todas as redes em atraso, ou cobraria com a chave antiga do servidor.
+ */
 export async function credenciaisMercadoPagoEmUso(): Promise<CredenciaisMercadoPago | null> {
-  try {
-    const admin = createSupabaseAdmin();
-    const { data } = await admin
-      .from('plataforma_integracoes')
-      .select('ativo, segredo_cifrado')
-      .eq('chave', 'mercadopago')
-      .maybeSingle();
-    if (data?.ativo && data.segredo_cifrado) {
-      const lidas = lerSegredosMercadoPago(String(data.segredo_cifrado));
-      if (lidas && (lidas.accessToken || lidas.webhookSecret)) return { ...lidas, origem: 'painel' };
-    }
-  } catch {
-    /* banco indisponível ou sem chave de cifra: cai nas variáveis de ambiente */
+  const { data, error } = await createSupabaseAdmin()
+    .from('plataforma_integracoes')
+    .select('ativo, segredo_cifrado')
+    .eq('chave', 'mercadopago')
+    .maybeSingle();
+  // Sem a tabela ninguém salvou nada no painel: valem as do ambiente.
+  if (error && !bancoDesatualizado(error)) throw Object.assign(new Error(error.message), { code: error.code });
+  if (data?.ativo && data.segredo_cifrado) {
+    // Com a chave de cifra trocada nada abre, e valem as do ambiente; o vigia avisa os donos.
+    const lidas = lerSegredosMercadoPago(String(data.segredo_cifrado));
+    if (lidas && (lidas.accessToken || lidas.webhookSecret)) return { ...lidas, origem: 'painel' };
   }
   const accessToken = (process.env.MERCADOPAGO_ACCESS_TOKEN || '').trim();
   const webhookSecret = (process.env.MERCADOPAGO_WEBHOOK_SECRET || '').trim();

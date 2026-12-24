@@ -16,7 +16,7 @@ import { supabase } from '@/lib/supabase';
 import Aviso from '@/components/ui/Aviso';
 import MenuPontos from '@/components/ui/MenuPontos';
 import SegmentedControl from '@/components/ui/SegmentedControl';
-import { formatarDataHora, mensagemDeErro, pluralizar } from '@/lib/saas';
+import { formatarDataHora, mensagemDeErro, motivoLegivel, pluralizar } from '@/lib/saas';
 import {
   ROTULO_STATUS_RELATO,
   ROTULO_TIPO_RELATO,
@@ -93,14 +93,6 @@ function combina(relato: Pick<RelatoSuporte, 'status' | 'tipo'>, status: FiltroS
 function juntar(atual: RelatoSuporte[], novos: RelatoSuporte[]) {
   const vistos = new Set(atual.map((relato) => relato.id));
   return [...atual, ...novos.filter((relato) => !vistos.has(relato.id))];
-}
-
-function erroDeLeitura(falha: unknown): string {
-  const codigo = falha && typeof falha === 'object' ? (falha as { code?: unknown }).code : null;
-  if (codigo === 'PGRST205' || codigo === '42P01') {
-    return 'A tabela de relatos ainda não existe neste banco. Aplique a migration 20261123_relatos.';
-  }
-  return mensagemDeErro(falha, 'Não foi possível carregar os relatos.');
 }
 
 function ChipTipo({ tipo }: { tipo: TipoRelato }) {
@@ -181,7 +173,7 @@ function AvisoEmail({ relato }: { relato: RelatoSuporte }) {
         <MailWarning size={13} className="mt-0.5 shrink-0" aria-hidden />
         <span className="min-w-0 break-words">
           <span className="font-medium">E-mail interno não saiu: </span>
-          {relato.email_erro}
+          {motivoLegivel(relato.email_erro) || 'motivo desconhecido'}
         </span>
       </p>
     );
@@ -250,7 +242,7 @@ export default function FilaRelatos({ className = '' }: Props) {
         setErro(null);
       } catch (falha) {
         if (geracao !== requisicao.current) return;
-        setErro(erroDeLeitura(falha));
+        setErro(mensagemDeErro(falha, 'Não foi possível carregar os relatos.'));
       } finally {
         if (geracao === requisicao.current) {
           setCarregando(false);

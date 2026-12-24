@@ -6,9 +6,10 @@
  * servidor que alguém da Ortus está olhando (aí a clínica não gera e-mail
  * de aviso).
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, Loader2 } from 'lucide-react';
 import Conversa, { type ItemConversa } from '@/components/chat/Conversa';
+import { useMensagens } from '@/components/chat/useMensagens';
 import { usuarioDaSessao } from '@/lib/local/consulta';
 import {
   baterPresencaSuporte,
@@ -32,13 +33,12 @@ function quando(iso: string | null) {
 export default function SuporteConversas({ conversaInicial }: { conversaInicial?: string | null }) {
   const [conversas, setConversas] = useState<ConversaSuporte[] | null>(null);
   const [aberta, setAberta] = useState<string | null>(conversaInicial ?? null);
-  const [mensagens, setMensagens] = useState<MensagemSuporte[]>([]);
-  const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const [eu, setEu] = useState<string | null>(null);
-  const versao = useRef(0);
+  // Resposta começada para uma clínica fica com ela: trocar de conversa não a leva para a outra.
+  const [rascunhos] = useState(() => new Map<string, string>());
 
-  useEffect(() => { void usuarioDaSessao().then((u) => setEu(u?.id ?? null)); }, []);
+  useEffect(() => { void usuarioDaSessao().then((u) => setEu(u?.id ?? null)).catch(() => undefined); }, []);
 
   const carregarLista = useCallback(async () => {
     try {
@@ -46,7 +46,6 @@ export default function SuporteConversas({ conversaInicial }: { conversaInicial?
       setErro(null);
     } catch (e) {
       setErro(e instanceof Error ? e.message : 'Não foi possível carregar as conversas.');
-      setConversas((c) => c ?? []);
     }
   }, []);
 
@@ -59,49 +58,23 @@ export default function SuporteConversas({ conversaInicial }: { conversaInicial?
     return () => { window.clearInterval(lista); window.clearInterval(presenca); };
   }, [carregarLista]);
 
-  useEffect(() => {
-    if (!aberta) return;
-    const minha = ++versao.current;
-    let ultima: string | null = null;
-    setMensagens([]);
-    setCarregando(true);
-    async function ciclo(inicial: boolean) {
-      if (!inicial && document.visibilityState !== 'visible') return;
-      try {
-        const novas = await listarMensagensSuporte(aberta!, inicial ? null : ultima);
-        if (minha !== versao.current) return;
-        if (inicial || novas.length > 0) {
-          setMensagens((atual) => {
-            const base = inicial ? [] : atual.filter((m) => !m.enviando);
-            const ids = new Set(base.map((m) => m.id));
-            return [...base, ...novas.filter((m) => !ids.has(m.id))];
-          });
-          if (novas.length > 0) ultima = novas[novas.length - 1].created_at;
-          void marcarSuporteLido(aberta!).then(() => setConversas((cs) => cs?.map((c) => (c.id === aberta ? { ...c, ortus_leu_ate: new Date().toISOString() } : c)) ?? cs));
-        }
-      } catch {
-        // Próxima volta tenta de novo.
-      } finally {
-        if (inicial && minha === versao.current) setCarregando(false);
-      }
-    }
-    void ciclo(true);
-    const timer = window.setInterval(() => void ciclo(false), 3000);
-    return () => window.clearInterval(timer);
-  }, [aberta]);
+  const { mensagens, carregando, erro: erroDaConversa, enviar, anteriores } = useMensagens<MensagemSuporte>({
+    chave: aberta,
+    ler: (desde, antes) => listarMensagensSuporte(aberta!, desde, antes),
+    aoLer: () => {
+      const id = aberta!;
+      void marcarSuporteLido(id).then(() => setConversas((cs) => cs?.map((c) => (c.id === id ? { ...c, ortus_leu_ate: new Date().toISOString() } : c)) ?? cs));
+    },
+  });
 
   async function responder(texto: string) {
     if (!aberta) return;
-    const temp: MensagemSuporte = { id: `local-${Date.now()}`, conversa_id: aberta, lado: 'ortus', autor_nome: null, autor_user_id: eu, texto, created_at: new Date().toISOString(), enviando: true };
-    setMensagens((a) => [...a, temp]);
-    try {
-      const salva = await enviarMensagemSuporte(aberta, texto, false);
-      setMensagens((a) => (a.some((m) => m.id === salva.id) ? a.filter((m) => m.id !== temp.id) : a.map((m) => (m.id === temp.id ? salva : m))));
-      void carregarLista();
-    } catch (e) {
-      setMensagens((a) => a.filter((m) => m.id !== temp.id));
-      throw e;
-    }
+    const id = aberta;
+    await enviar(
+      { conversa_id: id, lado: 'ortus', autor_nome: null, autor_user_id: eu, texto },
+      () => enviarMensagemSuporte(id, texto, false),
+    );
+    void carregarLista();
   }
 
   const atual = conversas?.find((c) => c.id === aberta) || null;
@@ -122,7 +95,7 @@ export default function SuporteConversas({ conversaInicial }: { conversaInicial?
         {erro && <p className="px-3 pb-2 text-xs text-red-600">{erro}</p>}
         <ul className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
           {conversas === null ? (
-            <li className="py-6 text-center"><Loader2 size={16} className="mx-auto animate-spin text-neutral-400" /></li>
+            erro ? null : <li className="py-6 text-center"><Loader2 size={16} className="mx-auto animate-spin text-neutral-400" /></li>
           ) : conversas.length === 0 ? (
             <li className="px-2 py-6 text-center text-sm text-neutral-500">Nenhuma clínica escreveu ainda.</li>
           ) : conversas.map((c) => {
@@ -153,7 +126,18 @@ export default function SuporteConversas({ conversaInicial }: { conversaInicial?
           <p className="truncate text-base font-semibold text-neutral-900">{atual ? nomeClinica(atual) : 'Escolha uma conversa'}</p>
         </div>
         {aberta ? (
-          <Conversa mensagens={itens} carregando={carregando} placeholder="Responder como Ortus" onEnviar={responder} vazio="Sem mensagens." />
+          <Conversa
+            key={aberta}
+            mensagens={itens}
+            carregando={carregando}
+            bloqueado={erroDaConversa}
+            placeholder={`Responder para ${nomeClinica(atual) || 'a clínica'}`}
+            textoInicial={rascunhos.get(aberta)}
+            onTexto={(texto) => rascunhos.set(aberta, texto)}
+            onAnteriores={anteriores}
+            onEnviar={responder}
+            vazio="Sem mensagens."
+          />
         ) : (
           <div className="flex flex-1 items-center justify-center text-sm text-neutral-400">Escolha uma conversa à esquerda.</div>
         )}

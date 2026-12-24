@@ -1,25 +1,34 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { CalendarClock, Loader2, Mail, RefreshCw, RotateCcw, ShieldOff } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { chamarApi } from '@/lib/apiAutenticada';
 import Switch from '@/components/ui/Switch';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
 import {
+  faturaVencida,
   formatarData,
   formatarDataHora,
   mensagemDeErro,
   moeda,
+  motivoLegivel,
   MOTIVO_REVISAR,
+  primeiraFatura,
+  ROTULO_AVISO_COBRANCA,
+  situacaoDoAviso,
   type AssinaturaRedeSaaS,
-  type PagamentoEventoSaaS,
+  type FaturaSaaS,
 } from '@/lib/saas';
-import { ESTADO_ASSINATURA_META, ESTADO_PAGAMENTO_META, STATUS_PEDIDO_META, motivoDoPagamento, rotuloMeio } from '@/lib/assinaturas';
+import { ESTADO_ASSINATURA_META, ESTADO_PAGAMENTO_META, STATUS_PEDIDO_META, mesDaCompetencia, motivoDoPagamento, rotuloMeio } from '@/lib/assinaturas';
+import ConferirPagamento from './ConferirPagamento';
 import { ErroInline, SkeletonBloco, SucessoInline } from './Feedback';
+import { pagamentoPronto, SEM_PAGAMENTO_PRONTO } from './pagamentoPronto';
 import { ChipSuave } from './StatusChips';
+import TentarAviso from './TentarAviso';
 
 /**
- * Aba "Assinatura" do detalhe da rede (painel SaaS).
+ * A assinatura de uma clínica, na aba Cobrança do painel SaaS.
  *
  * Mostra o estado calculado pelo banco, a próxima cobrança, os pagamentos que
  * o provedor informou e os avisos de cobrança; e faz as ações do dono:
@@ -30,13 +39,11 @@ import { ChipSuave } from './StatusChips';
 
 const ROTULO = 'mb-1.5 block text-xs font-medium text-neutral-500';
 const TITULO_SECAO = 'text-base font-semibold text-neutral-900';
-const BOTAO = 'inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-50';
+const BOTAO = 'inline-flex h-10 items-center justify-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-50';
 
-const AVISO_ROTULO: Record<string, string> = {
-  fatura_gerada: 'Fatura do mês',
-  fatura_atrasada: 'Fatura em atraso',
-  acesso_bloqueado: 'Modo de consulta',
-  acesso_reaberto: 'Liberado de novo',
+const maisDias = (iso: string, dias: number) => {
+  const [a, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(a, m - 1, d + dias)).toISOString().slice(0, 10);
 };
 
 function Meta({ meta }: { meta: { rotulo: string; chip: string; ponto: string } }) {
@@ -48,50 +55,68 @@ function Meta({ meta }: { meta: { rotulo: string; chip: string; ponto: string } 
   );
 }
 
-async function acaoServidor(corpo: Record<string, unknown>): Promise<{ ok: boolean; dados: Record<string, unknown> | null }> {
-  const { data } = await supabase.auth.getSession();
-  const r = await fetch('/api/super-admin/assinaturas', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${data.session?.access_token || ''}` },
-    body: JSON.stringify(corpo),
-  });
-  return { ok: r.ok, dados: (await r.json().catch(() => null)) as Record<string, unknown> | null };
-}
+type Props = {
+  redeId: string;
+  onAtualizar: () => Promise<void>;
+  /** Muda quando o resto do painel recarrega (plano salvo, fatura paga): a assinatura relê junto. */
+  sinal?: unknown;
+  /** Para quem a fatura vai. Lista vazia = ninguém recebe, e a tela avisa antes de ligar a cobrança. */
+  destinatarios?: string[];
+};
 
-export default function RedeAssinatura({ redeId, onAtualizar }: { redeId: string; onAtualizar: () => Promise<void> }) {
+export default function RedeAssinatura({ redeId, onAtualizar, sinal, destinatarios }: Props) {
   const { showConfirm } = useCustomAlert();
+  const idCampo = useId();
   const [dados, setDados] = useState<AssinaturaRedeSaaS | null>(null);
   const [carregando, setCarregando] = useState(true);
   const [ocupado, setOcupado] = useState<string | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const [sucesso, setSucesso] = useState<string | null>(null);
   const [prazo, setPrazo] = useState('');
-  const [resolvendo, setResolvendo] = useState<number | null>(null);
-  const [resolucao, setResolucao] = useState('');
   const [cancelando, setCancelando] = useState(false);
   const [motivoCancelamento, setMotivoCancelamento] = useState('');
-  // Erro dos formulários de cancelar e de conferir: aparece junto do formulário, que fica aberto.
+  // Erro do formulário de cancelar: aparece junto do formulário, que fica aberto.
   const [erroCancelamento, setErroCancelamento] = useState<string | null>(null);
-  const [erroResolucao, setErroResolucao] = useState<string | null>(null);
+  const pedido = useRef(0);
+  const prazoDoBanco = useRef('');
+
+  /** O campo do prazo só muda quando o prazo guardado mudou: reler a assinatura não apaga a data que está sendo escolhida. */
+  const receber = useCallback((lida: AssinaturaRedeSaaS) => {
+    setDados(lida);
+    const guardado = lida.bloqueio_suspenso_ate || '';
+    if (guardado !== prazoDoBanco.current) setPrazo(guardado);
+    prazoDoBanco.current = guardado;
+  }, []);
 
   const carregar = useCallback(async () => {
+    const meu = ++pedido.current;
     const { data, error } = await supabase.rpc('saas_rede_assinatura', { p_rede: redeId });
+    // Resposta atrasada de outra clínica (ou de antes de uma ação) não entra por cima da atual.
+    if (meu !== pedido.current) return;
     if (error) setErro(mensagemDeErro(error, 'Não foi possível carregar a assinatura.'));
     else {
       setErro(null);
-      setDados(data as AssinaturaRedeSaaS);
-      setPrazo((data as AssinaturaRedeSaaS).bloqueio_suspenso_ate || '');
+      receber(data as AssinaturaRedeSaaS);
     }
     setCarregando(false);
-  }, [redeId]);
+  }, [redeId, receber]);
 
   useEffect(() => {
     setCarregando(true);
     setDados(null);
     setErro(null);
     setSucesso(null);
+    setPrazo('');
+    prazoDoBanco.current = '';
     void carregar();
   }, [carregar]);
+
+  const sinalLido = useRef(sinal);
+  useEffect(() => {
+    if (sinalLido.current === sinal) return;
+    sinalLido.current = sinal;
+    void carregar();
+  }, [sinal, carregar]);
 
   /** Devolve se deu certo: quem chama só fecha o formulário (e limpa o texto) no sucesso. */
   async function executar(
@@ -106,8 +131,10 @@ export default function RedeAssinatura({ redeId, onAtualizar }: { redeId: string
     const { error, data } = await fn();
     if (error) mostrarErro(mensagemDeErro(error, 'Não foi possível concluir.'));
     else {
-      if (data && typeof data === 'object' && 'estado' in (data as object)) setDados(data as AssinaturaRedeSaaS);
-      else await carregar();
+      if (data && typeof data === 'object' && 'estado' in (data as object)) {
+        pedido.current += 1;
+        receber(data as AssinaturaRedeSaaS);
+      } else await carregar();
       setSucesso(ok);
       await onAtualizar();
     }
@@ -115,13 +142,49 @@ export default function RedeAssinatura({ redeId, onAtualizar }: { redeId: string
     return !error;
   }
 
+  /**
+   * O que a clínica passa a dever quando a cobrança automática volta a valer: o mês e o vencimento da primeira
+   * fatura e o que já estava vencido. null = não deu para saber, e aí nada é ligado; o erro fica na tela.
+   */
+  async function oQueSeraCobrado(antesDe: 'ligar' | 'reativar'): Promise<string | null> {
+    if (!dados) return null;
+    const { data, error } = await supabase.rpc('saas_rede_faturas', { p_rede: redeId });
+    if (error) {
+      setErro(mensagemDeErro(error, 'Não foi possível conferir as faturas desta clínica. Tente de novo.'));
+      return null;
+    }
+    const faturas = (data || []) as unknown as FaturaSaaS[];
+    const primeira = primeiraFatura(faturas, dados.dia_vencimento, dados.hoje);
+    const vencidas = faturas.filter(faturaVencida).length;
+    return [
+      primeira && `A primeira fatura é a de ${mesDaCompetencia(primeira.competencia)} e vence em ${formatarData(primeira.vencimento)}. Se esse mês já foi pago, volte e lance a fatura dele como paga, em Faturas, antes de ${antesDe}.`,
+      vencidas > 0 && `${vencidas === 1 ? 'Há uma fatura vencida: o atraso dela conta' : `Há ${vencidas} faturas vencidas: o atraso delas conta`} a partir de hoje, a clínica é avisada por e-mail e, sem pagar, entra em modo de consulta em ${dados.tolerancia_dias + 1} dias.`,
+    ].filter(Boolean).join('\n\n');
+  }
+
   async function alternarCobranca(ligar: boolean) {
-    if (!dados) return;
+    if (!dados || ocupado !== null) return;
+    setSucesso(null);
+    setErro(null);
+    if (ligar && !(dados.valor_centavos > 0)) {
+      setErro('Defina o valor mensal em Plano e valor antes de ligar a cobrança automática.');
+      return;
+    }
+    let avisos = '';
+    if (ligar) {
+      setOcupado('cobranca');
+      const [cobrado, pronto] = await Promise.all([oQueSeraCobrado('ligar'), pagamentoPronto()]);
+      setOcupado(null);
+      if (cobrado === null) return;
+      avisos += `\n\n${cobrado}`;
+      if (pronto === false) avisos += `\n\n${SEM_PAGAMENTO_PRONTO}`;
+      if (destinatarios?.length === 0) avisos += '\n\nNinguém recebe a fatura: ponha o e-mail do contato em Cadastro.';
+    }
     const confirmado = await showConfirm(
       ligar
-        ? `Com a cobrança automática a fatura de cada mês nasce sozinha (${moeda(dados.valor_centavos)}, vencimento dia ${dados.dia_vencimento}), vai por e-mail com o link de pagamento e, com mais de ${dados.tolerancia_dias} dias de atraso, a rede entra em modo de consulta.`
-        : 'Sem a cobrança automática a rede não recebe fatura nova nem entra em modo de consulta por atraso. As faturas passam a ser lançadas à mão nesta tela.',
-      { title: ligar ? 'Ligar cobrança automática?' : 'Desligar cobrança automática?', confirmLabel: ligar ? 'Ligar' : 'Desligar', type: 'warning' },
+        ? `Com a cobrança automática a fatura de cada mês nasce sozinha (${moeda(dados.valor_centavos)}, vencimento dia ${dados.dia_vencimento}), vai por e-mail com o link de pagamento e, com mais de ${dados.tolerancia_dias} dias de atraso, a clínica entra em modo de consulta.${avisos}`
+        : 'Sem a cobrança automática a clínica não recebe fatura nova nem entra em modo de consulta por atraso. As faturas passam a ser lançadas à mão nesta tela.',
+      { title: ligar ? 'Ligar cobrança automática?' : 'Desligar cobrança automática?', confirmLabel: ligar ? 'Ligar' : 'Desligar', cancelLabel: 'Voltar', type: 'warning' },
     );
     if (!confirmado) return;
     await executar('cobranca', async () => supabase.rpc('saas_assinatura_cobranca', { p_rede: redeId, p_automatica: ligar }),
@@ -142,7 +205,7 @@ export default function RedeAssinatura({ redeId, onAtualizar }: { redeId: string
       return;
     }
     const confirmado = await showConfirm(
-      'A rede entra em modo de consulta (a equipe lê, não grava) e para de receber fatura. Nenhum dado é apagado; dá para reativar depois.',
+      'A clínica entra em modo de consulta agora (a equipe lê, não grava) e para de receber fatura. Nenhum dado é apagado; dá para reativar depois.',
       { title: 'Cancelar a assinatura?', confirmLabel: 'Cancelar assinatura', cancelLabel: 'Voltar', type: 'error' },
     );
     if (!confirmado) return;
@@ -154,36 +217,33 @@ export default function RedeAssinatura({ redeId, onAtualizar }: { redeId: string
   }
 
   async function reativar() {
-    await executar('reativar', async () => supabase.rpc('saas_assinatura_reativar', { p_rede: redeId }), 'Assinatura reativada.');
-  }
-
-  async function resolver(evento: PagamentoEventoSaaS) {
-    setErroResolucao(null);
-    if (!resolucao.trim()) {
-      setErroResolucao('Anote o que foi feito antes de dar por conferido.');
-      return;
+    if (!dados || ocupado !== null) return;
+    setSucesso(null);
+    setErro(null);
+    // Com a cobrança automática ligada a rotina volta a criar fatura: quem reativa sabe antes de qual mês.
+    if (dados.cobranca_automatica) {
+      setOcupado('reativar');
+      const cobrado = await oQueSeraCobrado('reativar');
+      setOcupado(null);
+      if (cobrado === null) return;
+      const confirmado = await showConfirm(`A clínica volta a gravar agora, e a cobrança automática continua ligada.\n\n${cobrado}`, {
+        title: 'Reativar a assinatura?', confirmLabel: 'Reativar', cancelLabel: 'Voltar', type: 'warning',
+      });
+      if (!confirmado) return;
     }
-    const deu = await executar(`resolver-${evento.id}`, async () => supabase.rpc('saas_pagamento_resolver', { p_evento: evento.id, p_resolucao: resolucao }),
-      'Pagamento dado por conferido.', setErroResolucao);
-    if (!deu) return;
-    setResolvendo(null);
-    setResolucao('');
+    await executar('reativar', async () => supabase.rpc('saas_assinatura_reativar', { p_rede: redeId }), 'Assinatura reativada.');
   }
 
   async function doServidor(id: string, corpo: Record<string, unknown>, ok: string) {
     setOcupado(id);
     setErro(null);
     setSucesso(null);
-    try {
-      const r = await acaoServidor(corpo);
-      if (!r.ok) setErro(typeof r.dados?.error === 'string' ? r.dados.error : 'Não foi possível concluir.');
-      else {
-        setSucesso(ok);
-        await carregar();
-        await onAtualizar();
-      }
-    } catch {
-      setErro('Sem conexão com o servidor.');
+    const r = await chamarApi('/api/super-admin/assinaturas', { metodo: 'POST', corpo });
+    if (!r.ok) setErro(motivoLegivel(r.dados.error) || 'Não foi possível concluir.');
+    else {
+      setSucesso(ok);
+      await carregar();
+      await onAtualizar();
     }
     setOcupado(null);
   }
@@ -196,9 +256,18 @@ export default function RedeAssinatura({ redeId, onAtualizar }: { redeId: string
       </div>
     );
   }
-  if (!dados) return <ErroInline mensagem={erro || 'Assinatura indisponível.'} />;
+  if (!dados) {
+    return (
+      <div className="flex flex-col items-start gap-2">
+        <ErroInline mensagem={erro || 'Não foi possível carregar a assinatura.'} className="w-full" />
+        <button type="button" onClick={() => { setCarregando(true); void carregar(); }} className={BOTAO}>Tentar de novo</button>
+      </div>
+    );
+  }
 
   const cancelada = Boolean(dados.cancelada_em);
+  // Suspensa (clínica desligada em Cadastro) volta pelo mesmo botão: a função do banco resolve os dois casos.
+  const parada = cancelada || dados.estado === 'suspensa';
   const meta = ESTADO_ASSINATURA_META[dados.estado];
 
   return (
@@ -241,7 +310,12 @@ export default function RedeAssinatura({ redeId, onAtualizar }: { redeId: string
         </dl>
         {cancelada && (
           <p className="mt-3 rounded-lg bg-neutral-100 px-3 py-2 text-xs text-neutral-700">
-            Cancelada em {formatarDataHora(dados.cancelada_em)}{dados.cancelamento_motivo ? ` — ${dados.cancelamento_motivo}` : ''}.
+            Cancelada em {formatarDataHora(dados.cancelada_em)}{dados.cancelamento_motivo ? `. Motivo: ${dados.cancelamento_motivo}` : ''}
+          </p>
+        )}
+        {!cancelada && parada && (
+          <p className="mt-3 rounded-lg bg-neutral-100 px-3 py-2 text-xs text-neutral-700">
+            Suspensa: a clínica está desligada em Cadastro. A equipe entra e lê, mas nada é gravado.
           </p>
         )}
       </section>
@@ -251,7 +325,7 @@ export default function RedeAssinatura({ redeId, onAtualizar }: { redeId: string
         <Switch
           checked={dados.cobranca_automatica}
           onChange={(valor) => void alternarCobranca(valor)}
-          disabled={ocupado !== null || cancelada}
+          disabled={ocupado !== null || parada}
           className="w-full justify-between rounded-lg border border-neutral-200 bg-white px-3 py-2.5"
         >
           <span className="min-w-0">
@@ -262,45 +336,49 @@ export default function RedeAssinatura({ redeId, onAtualizar }: { redeId: string
           </span>
         </Switch>
 
-        <div className="rounded-lg border border-neutral-200 bg-white p-3">
-          <label htmlFor="prazo-extra" className={ROTULO}>
-            Prazo extra antes do modo de consulta
-          </label>
-          <div className="flex flex-wrap gap-2">
-            <input
-              id="prazo-extra"
-              type="date"
-              value={prazo}
-              min={dados.hoje}
-              onChange={(e) => setPrazo(e.target.value)}
-              className="h-10 min-w-0 flex-1 rounded-md border border-neutral-200 bg-white px-3 text-sm"
-            />
-            <button type="button" onClick={() => void salvarPrazo()} disabled={!prazo || ocupado !== null} className={BOTAO}>
-              {ocupado === 'prazo' ? <Loader2 size={14} className="animate-spin" /> : <CalendarClock size={14} />}
-              Dar prazo
-            </button>
-            {dados.bloqueio_suspenso_ate && (
-              <button type="button" onClick={() => void salvarPrazo(true)} disabled={ocupado !== null} className={BOTAO}>
-                Remover
+        {/* Sem cobrança automática ninguém entra em modo de consulta por atraso: não há prazo a dar. */}
+        {(dados.cobranca_automatica || dados.bloqueio_suspenso_ate) && (
+          <div className="rounded-lg border border-neutral-200 bg-white p-3">
+            <label htmlFor={`${idCampo}-prazo`} className={ROTULO}>
+              Prazo extra antes do modo de consulta
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <input
+                id={`${idCampo}-prazo`}
+                type="date"
+                value={prazo}
+                min={dados.hoje}
+                max={maisDias(dados.hoje, 60)}
+                onChange={(e) => setPrazo(e.target.value)}
+                className="h-10 min-w-0 flex-1 rounded-md border border-neutral-200 bg-white px-3 text-sm"
+              />
+              <button type="button" onClick={() => void salvarPrazo()} disabled={!prazo || ocupado !== null} className={BOTAO}>
+                {ocupado === 'prazo' ? <Loader2 size={14} className="animate-spin" /> : <CalendarClock size={14} />}
+                Dar prazo
               </button>
-            )}
+              {dados.bloqueio_suspenso_ate && (
+                <button type="button" onClick={() => void salvarPrazo(true)} disabled={ocupado !== null} className={BOTAO}>
+                  Remover
+                </button>
+              )}
+            </div>
+            <p className="mt-1.5 text-[11px] text-neutral-500">Até 60 dias. A dívida continua; só o modo de consulta espera.</p>
           </div>
-          <p className="mt-1.5 text-[11px] text-neutral-500">Até 60 dias. A dívida continua; só o modo de consulta espera.</p>
-        </div>
+        )}
 
         <div className="flex flex-wrap gap-2">
-          {cancelada ? (
+          {parada ? (
             <button type="button" onClick={() => void reativar()} disabled={ocupado !== null} className={BOTAO}>
               {ocupado === 'reativar' ? <Loader2 size={14} className="animate-spin" /> : <RotateCcw size={14} />}
               Reativar assinatura
             </button>
           ) : cancelando ? (
             <div className="flex w-full flex-col gap-2 rounded-lg border border-rose-200 bg-rose-50/40 p-3">
-              <label htmlFor="motivo-cancelamento" className={ROTULO}>
+              <label htmlFor={`${idCampo}-motivo`} className={ROTULO}>
                 Motivo do cancelamento <span className="text-red-500">*</span>
               </label>
               <input
-                id="motivo-cancelamento"
+                id={`${idCampo}-motivo`}
                 value={motivoCancelamento}
                 onChange={(e) => setMotivoCancelamento(e.target.value)}
                 maxLength={300}
@@ -344,7 +422,7 @@ export default function RedeAssinatura({ redeId, onAtualizar }: { redeId: string
               {dados.pedido.email_acesso_em
                 ? `enviado em ${formatarDataHora(dados.pedido.email_acesso_em)}`
                 : dados.pedido.email_acesso_erro
-                  ? `não saiu — ${dados.pedido.email_acesso_erro}`
+                  ? `não saiu: ${motivoLegivel(dados.pedido.email_acesso_erro) || 'motivo desconhecido'}`
                   : 'ainda não enviado'}
             </p>
             {dados.pedido.status === 'provisionado' && (
@@ -362,7 +440,7 @@ export default function RedeAssinatura({ redeId, onAtualizar }: { redeId: string
         </section>
       )}
 
-      <section aria-label="Pagamentos informados pelo provedor" className="flex flex-col gap-2">
+      <section aria-label="Pagamentos pela internet" className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
           <h3 className={TITULO_SECAO}>Pagamentos</h3>
           <button type="button" onClick={() => void carregar()} aria-label="Atualizar pagamentos" className="flex h-10 w-10 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100">
@@ -370,7 +448,7 @@ export default function RedeAssinatura({ redeId, onAtualizar }: { redeId: string
           </button>
         </div>
         {dados.pagamentos.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-neutral-300 px-3 py-6 text-center text-xs text-neutral-500">Nenhum pagamento informado pelo provedor.</p>
+          <p className="rounded-xl border border-dashed border-neutral-300 px-3 py-6 text-center text-xs text-neutral-500">Nenhum pagamento pela internet ainda.</p>
         ) : (
           <ul className="flex flex-col gap-2">
             {dados.pagamentos.map((p) => (
@@ -382,33 +460,18 @@ export default function RedeAssinatura({ redeId, onAtualizar }: { redeId: string
                   <Meta meta={ESTADO_PAGAMENTO_META[p.estado]} />
                 </div>
                 <p className="mt-1 text-neutral-500">
-                  {formatarDataHora(p.criado_em)} · {p.alvo === 'fatura' ? `fatura ${p.fatura_id}` : p.alvo === 'pedido' ? 'compra pela página' : 'sem destino'} · nº {p.pagamento_ref}
+                  {formatarDataHora(p.criado_em)} · {p.fatura_id ? `fatura ${p.fatura_id}` : p.alvo === 'pedido' ? 'compra pela página' : 'sem fatura'} · nº {p.pagamento_ref}
                   {p.vezes > 1 ? ` · avisado ${p.vezes}×` : ''}
                 </p>
                 {motivoDoPagamento(p.detalhe) && <p className="mt-0.5 text-neutral-500">{motivoDoPagamento(p.detalhe)}</p>}
                 {p.resultado === 'revisar' && (
-                  <div className="mt-2">
+                  <div className="mt-2 flex flex-col items-start gap-2">
                     <ChipSuave tom={p.resolvido_em ? 'neutro' : 'ambar'}>
-                      {p.resolvido_em ? `Conferido: ${p.resolucao || ''}` : `Conferir: ${MOTIVO_REVISAR[p.motivo || ''] || p.motivo || 'revisão'}`}
+                      {p.resolvido_em ? `Conferido: ${p.resolucao || ''}` : `Conferir: ${MOTIVO_REVISAR[p.motivo || ''] || 'motivo não informado'}`}
                     </ChipSuave>
-                    {!p.resolvido_em && (resolvendo === p.id ? (
-                      <div className="mt-2 flex flex-wrap gap-2">
-                        <input
-                          value={resolucao}
-                          onChange={(e) => setResolucao(e.target.value)}
-                          maxLength={300}
-                          placeholder="O que foi feito (ex.: estornado no provedor)"
-                          className="h-10 min-w-0 flex-1 rounded-md border border-neutral-200 bg-white px-3 text-sm"
-                        />
-                        <button type="button" onClick={() => void resolver(p)} disabled={ocupado !== null} className={BOTAO}>
-                          {ocupado === `resolver-${p.id}` && <Loader2 size={14} className="animate-spin" />}
-                          Dar por conferido
-                        </button>
-                        <ErroInline mensagem={erroResolucao} className="w-full" />
-                      </div>
-                    ) : (
-                      <button type="button" onClick={() => { setResolvendo(p.id); setResolucao(''); setErroResolucao(null); }} className={`${BOTAO} mt-2`}>Conferir</button>
-                    ))}
+                    {!p.resolvido_em && (
+                      <ConferirPagamento eventoId={p.id} motivo={p.motivo} faturaId={p.fatura_id} onConferido={async () => { await carregar(); await onAtualizar(); }} />
+                    )}
                   </div>
                 )}
               </li>
@@ -423,18 +486,28 @@ export default function RedeAssinatura({ redeId, onAtualizar }: { redeId: string
           <p className="rounded-xl border border-dashed border-neutral-300 px-3 py-6 text-center text-xs text-neutral-500">Nenhum aviso de cobrança ainda.</p>
         ) : (
           <ul className="divide-y divide-neutral-100 rounded-xl border border-neutral-200 bg-white">
-            {dados.avisos.map((a) => (
-              <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
-                <span className="font-medium text-neutral-900">{AVISO_ROTULO[a.tipo] || a.tipo}</span>
-                <span className={a.enviado_em ? 'text-neutral-500' : 'text-rose-700'}>
-                  {a.enviado_em
-                    ? `enviado em ${formatarDataHora(a.enviado_em)}${a.destinatarios ? ` para ${a.destinatarios}` : ''}`
-                    : a.tentativas > 0
-                      ? `não saiu (${a.tentativas}×): ${a.erro || 'motivo desconhecido'}`
-                      : 'na fila'}
-                </span>
-              </li>
-            ))}
+            {dados.avisos.map((a) => {
+              const situacao = situacaoDoAviso(a);
+              return (
+                <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
+                  <span className="font-medium text-neutral-900">{ROTULO_AVISO_COBRANCA[a.tipo] ?? 'Aviso de cobrança'}</span>
+                  <span className={situacao.falhou ? 'text-rose-700' : 'text-neutral-500'}>{situacao.texto}</span>
+                  {situacao.falhou && (
+                    <TentarAviso
+                      avisoId={a.id}
+                      redeId={redeId}
+                      className={BOTAO}
+                      onFeito={async (frase, deu) => {
+                        await carregar();
+                        setErro(deu ? null : frase);
+                        setSucesso(deu ? frase : null);
+                        await onAtualizar();
+                      }}
+                    />
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

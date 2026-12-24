@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, Check, Loader2, Lock } from 'lucide-react';
 import { PLANOS_VITRINE, reais, type PlanoPublico } from '@/lib/assinaturas';
 import { numerosSuporte } from '@/lib/suporte';
+import { useVoltaDaPagina } from '@/lib/useVoltaDaPagina';
 
 /**
  * Assinar o Ortus — página pública.
@@ -45,7 +46,9 @@ function Checkout() {
   const pedidoNaUrl = codigoDe(busca.get('plano'));
 
   const [planos, setPlanos] = useState<PlanoPublico[]>(PLANOS_VITRINE);
-  const [disponivel, setDisponivel] = useState<boolean | null>(null);
+  /** null: perguntando. 'sem_resposta': internet ou servidor fora, que não é o mesmo que "indisponível". */
+  const [disponivel, setDisponivel] = useState<boolean | 'sem_resposta' | null>(null);
+  const [rodada, setRodada] = useState(0);
   const [plano, setPlano] = useState<string>(pedidoNaUrl || 'profissional');
   const [clinica, setClinica] = useState('');
   const [responsavel, setResponsavel] = useState('');
@@ -54,6 +57,7 @@ function Checkout() {
   const [aceite, setAceite] = useState(false);
   const [enviando, setEnviando] = useState(false);
   const [erro, setErro] = useState<{ campo?: Campo; texto: string } | null>(null);
+  const sair = useVoltaDaPagina(() => setEnviando(false));
 
   useEffect(() => {
     let cancelado = false;
@@ -62,15 +66,15 @@ function Checkout() {
       .then((d: { disponivel?: boolean; planos?: PlanoPublico[] } | null) => {
         if (cancelado) return;
         if (d?.planos?.length) setPlanos(d.planos);
-        setDisponivel(d ? d.disponivel === true : false);
+        setDisponivel(d ? d.disponivel === true : 'sem_resposta');
       })
       .catch(() => {
-        if (!cancelado) setDisponivel(false);
+        if (!cancelado) setDisponivel('sem_resposta');
       });
     return () => {
       cancelado = true;
     };
-  }, []);
+  }, [rodada]);
 
   const escolhido = useMemo(
     () => planos.find((p) => p.codigo === plano) || planos.find((p) => p.destaque) || planos[0],
@@ -101,7 +105,7 @@ function Checkout() {
         return;
       }
       if (dados.url && !dados.pago) {
-        window.location.assign(dados.url);
+        sair(dados.url);
         return;
       }
       router.push(`/checkout/retorno?pedido=${dados.pedido}`);
@@ -185,7 +189,19 @@ function Checkout() {
           </section>
 
           <section aria-label="Dados da clínica" className="rounded-2xl border border-neutral-200 bg-white p-4 md:p-5">
-            {disponivel === false ? (
+            {disponivel === 'sem_resposta' ? (
+              <div className="flex h-full flex-col justify-center">
+                <h2 className="text-base font-semibold text-neutral-900">Não deu para abrir a assinatura</h2>
+                <p role="alert" className="mt-1.5 text-sm text-neutral-600">O servidor não respondeu. Confira a internet e tente de novo.</p>
+                <button
+                  type="button"
+                  onClick={() => { setDisponivel(null); setRodada((n) => n + 1); }}
+                  className="mt-4 inline-flex h-11 items-center justify-center rounded-md bg-neutral-900 px-4 text-sm font-medium text-white hover:bg-neutral-800"
+                >
+                  Tentar de novo
+                </button>
+              </div>
+            ) : disponivel === false ? (
               <div className="flex h-full flex-col justify-center">
                 <h2 className="text-base font-semibold text-neutral-900">Assinatura pela internet indisponível</h2>
                 <p className="mt-1.5 text-sm text-neutral-600">

@@ -3,23 +3,20 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Loader2, Save, Trash2 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import CustomSelect from '@/components/ui/CustomSelect';
 import Switch from '@/components/ui/Switch';
+import { useCustomAlert } from '@/components/ui/CustomAlert';
 import {
-  centavosParaDigitacao,
-  digitosParaCentavos,
-  digitarMoeda,
+  cnpjValido,
   formatarData,
+  limparCnpj,
   mascaraCnpj,
   mensagemDeErro,
-  OPCOES_DIA_VENCIMENTO,
-  PLANOS_SAAS,
-  rotuloPlano,
   type DadosRedeSaaS,
   type RedeComercialSaaS,
 } from '@/lib/saas';
 import { mascaraTelefone } from '@/lib/mascaras';
 import { ErroInline, SucessoInline } from './Feedback';
+import { useFormularioDoBanco } from './formulario';
 
 type Props = {
   rede: RedeComercialSaaS;
@@ -30,10 +27,7 @@ type Props = {
 
 type FormRede = {
   nome: string;
-  plano: string;
   ativa: boolean;
-  valor: string;
-  diaVencimento: string;
   cnpj: string;
   contatoNome: string;
   contatoEmail: string;
@@ -42,19 +36,15 @@ type FormRede = {
 };
 
 const CAMPO =
-  'box-border h-11 w-full rounded-lg border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-neutral-900 disabled:bg-neutral-50';
+  'h-10 w-full rounded-md border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-neutral-900 disabled:bg-neutral-50';
 const ROTULO = 'mb-1.5 block text-xs font-medium text-neutral-500';
-const TITULO_SECAO =
-  'text-[11px] font-semibold uppercase tracking-wide text-neutral-400';
+const TITULO = 'text-base font-semibold text-neutral-900';
 
 function formularioDe(rede: RedeComercialSaaS): FormRede {
   return {
     nome: rede.nome ?? '',
-    plano: rede.plano ?? 'essencial',
     ativa: rede.ativa !== false,
-    valor: centavosParaDigitacao(rede.valor_mensal_centavos),
-    diaVencimento: String(rede.dia_vencimento || 10),
-    cnpj: rede.cnpj ?? '',
+    cnpj: mascaraCnpj(rede.cnpj ?? ''),
     contatoNome: rede.contato_nome ?? '',
     contatoEmail: rede.contato_email ?? '',
     contatoTelefone: rede.contato_telefone ?? '',
@@ -62,13 +52,26 @@ function formularioDe(rede: RedeComercialSaaS): FormRede {
   };
 }
 
-function textoOuNulo(valor: string): string | null {
-  const limpo = valor.trim();
-  return limpo ? limpo : null;
+const texto = (valor: string) => valor.trim() || null;
+
+/** Só o que a pessoa mexeu: o resto pode ter sido mudado por outro dono enquanto esta tela estava aberta. */
+function mudancas(form: FormRede, inicial: FormRede): DadosRedeSaaS {
+  const dados: DadosRedeSaaS = {};
+  const mudou = (campo: Exclude<keyof FormRede, 'ativa'>) => texto(form[campo]) !== texto(inicial[campo]);
+  if (mudou('nome')) dados.nome = form.nome.trim();
+  if (form.ativa !== inicial.ativa) dados.ativa = form.ativa;
+  if (mudou('cnpj')) dados.cnpj = texto(form.cnpj);
+  if (mudou('contatoNome')) dados.contato_nome = texto(form.contatoNome);
+  if (mudou('contatoEmail')) dados.contato_email = texto(form.contatoEmail);
+  if (mudou('contatoTelefone')) dados.contato_telefone = texto(form.contatoTelefone);
+  if (mudou('observacao')) dados.observacao = texto(form.observacao);
+  return dados;
 }
 
+/** Aba Cadastro da clínica: nome, situação, contato, CNPJ e observação. Plano e valor ficam em Cobrança. */
 export default function RedeVisaoGeral({ rede, possuiClinicas, onSalvo, onExcluir }: Props) {
-  const [form, setForm] = useState<FormRede>(() => formularioDe(rede));
+  const { showConfirm } = useCustomAlert();
+  const { form, setForm, inicial } = useFormularioDoBanco(useMemo(() => formularioDe(rede), [rede]));
   const [salvando, setSalvando] = useState(false);
   const [excluindo, setExcluindo] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
@@ -80,63 +83,49 @@ export default function RedeVisaoGeral({ rede, possuiClinicas, onSalvo, onExclui
     return () => window.clearTimeout(timer);
   }, [sucesso]);
 
-  const opcoesPlano = useMemo(() => {
-    const opcoes = [...PLANOS_SAAS];
-    if (rede.plano && !opcoes.some((opcao) => opcao.value === rede.plano)) {
-      opcoes.push({ value: rede.plano, label: rotuloPlano(rede.plano) });
-    }
-    return opcoes;
-  }, [rede.plano]);
+  const dados = mudancas(form, inicial);
+  const mudou = Object.keys(dados).length > 0;
 
   function atualizar<C extends keyof FormRede>(campo: C, valor: FormRede[C]) {
     setForm((atual) => ({ ...atual, [campo]: valor }));
     setSucesso(null);
+    setErro(null);
   }
 
   async function salvar(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (salvando || !mudou) return;
     setErro(null);
     setSucesso(null);
 
-    const nome = form.nome.trim();
-    if (!nome) {
-      setErro('Informe o nome da rede.');
+    if (!form.nome.trim()) {
+      setErro('Informe o nome da clínica.');
       return;
     }
-    const email = form.contatoEmail.trim();
-    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+    if (dados.contato_email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(dados.contato_email)) {
       setErro('Informe um e-mail de contato válido.');
       return;
     }
-    const dia = Number(form.diaVencimento);
-    if (!Number.isInteger(dia) || dia < 1 || dia > 28) {
-      setErro('Escolha um dia de vencimento entre 1 e 28.');
+    // Só o CNPJ que está sendo mudado é conferido: um antigo errado não impede de salvar o resto.
+    if (dados.cnpj && !cnpjValido(dados.cnpj)) {
+      setErro(limparCnpj(dados.cnpj).length < 14 ? 'O CNPJ está incompleto.' : 'O CNPJ não confere. Veja se algum número foi trocado.');
       return;
+    }
+    if (dados.ativa === false) {
+      const ok = await showConfirm('A equipe entra e lê, mas não grava nada até a clínica ser ligada de novo. Nada é apagado.', {
+        title: 'Desligar a clínica?', confirmLabel: 'Desligar', cancelLabel: 'Voltar', type: 'warning',
+      });
+      if (!ok) return;
     }
 
     setSalvando(true);
     try {
-      const dados: DadosRedeSaaS = {
-        nome,
-        plano: form.plano,
-        ativa: form.ativa,
-        valor_mensal_centavos: digitosParaCentavos(form.valor),
-        dia_vencimento: dia,
-        cnpj: textoOuNulo(form.cnpj),
-        contato_nome: textoOuNulo(form.contatoNome),
-        contato_email: textoOuNulo(email),
-        contato_telefone: textoOuNulo(form.contatoTelefone),
-        observacao: textoOuNulo(form.observacao),
-      };
-      const { error } = await supabase.rpc('saas_rede_salvar', {
-        p_id: rede.id,
-        p_dados: dados,
-      });
+      const { error } = await supabase.rpc('saas_rede_salvar', { p_id: rede.id, p_dados: dados });
       if (error) throw error;
       await onSalvo();
-      setSucesso('Dados da rede salvos.');
+      setSucesso('Cadastro salvo.');
     } catch (falha) {
-      setErro(mensagemDeErro(falha, 'Não foi possível salvar os dados da rede.'));
+      setErro(mensagemDeErro(falha, 'Não foi possível salvar o cadastro.'));
     } finally {
       setSalvando(false);
     }
@@ -148,190 +137,90 @@ export default function RedeVisaoGeral({ rede, possuiClinicas, onSalvo, onExclui
     try {
       await onExcluir();
     } catch (falha) {
-      setErro(mensagemDeErro(falha, 'Não foi possível apagar a rede.'));
+      setErro(mensagemDeErro(falha, 'Não foi possível apagar a clínica.'));
     } finally {
       setExcluindo(false);
     }
   }
 
   return (
-    <form onSubmit={salvar} className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-2 rounded-lg border border-neutral-200 bg-[#fafaf8] px-3 py-2">
-        <div className="min-w-0">
-          <p className="text-xs font-medium text-neutral-900">Dados comerciais e contato</p>
-          <p className="mt-0.5 text-[11px] text-neutral-500">
-            Plano, mensalidade e situação de cobrança da rede.
-          </p>
-        </div>
-        <span className="shrink-0 text-[11px] text-neutral-400">
-          Desde {formatarData(rede.created_at)}
-        </span>
+    <form onSubmit={(event) => void salvar(event)} className="flex flex-col gap-3">
+      <div>
+        <h3 className={TITULO}>Cadastro</h3>
+        <p className="mt-0.5 text-sm text-neutral-500">Cliente desde {formatarData(rede.created_at)}. Plano e valor ficam em Cobrança.</p>
       </div>
 
-      <div className="grid grid-cols-1 gap-3">
-        <label className="block">
-          <span className={ROTULO}>
-            Nome da rede <span className="text-rose-500">*</span>
+      <label className="block">
+        <span className={ROTULO}>Nome da clínica <span className="text-red-500">*</span></span>
+        <input value={form.nome} onChange={(event) => atualizar('nome', event.target.value)} className={CAMPO} maxLength={120} placeholder="Dente Top" required />
+        <span className="mt-1 block text-xs text-neutral-400">É o nome deste painel e das faturas. O das unidades muda em Unidades e acessos.</span>
+      </label>
+
+      <Switch
+        checked={form.ativa}
+        onChange={(valor) => atualizar('ativa', valor)}
+        disabled={salvando}
+        className="w-full justify-between rounded-md border border-neutral-200 px-3 py-2.5"
+      >
+        <span className="min-w-0">
+          <span className="block text-sm font-medium text-neutral-900">Clínica ativa</span>
+          <span className="mt-0.5 block text-xs text-neutral-500">
+            Desligada, a clínica fica em modo de consulta: a equipe entra e lê, mas nada é gravado. Nada é apagado.
           </span>
-          <input
-            value={form.nome}
-            onChange={(event) => atualizar('nome', event.target.value)}
-            className={CAMPO}
-            placeholder="Ex.: Clínica Sorrir"
-            required
-          />
-        </label>
+        </span>
+      </Switch>
 
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <span className={ROTULO}>Plano</span>
-            <CustomSelect
-              value={form.plano}
-              onChange={(valor) => atualizar('plano', valor)}
-              options={opcoesPlano}
-              placeholder="Selecione..."
-              triggerClassName="!h-11"
-              size="md"
-            />
-          </div>
-          <div>
-            <span className={ROTULO}>Dia de vencimento</span>
-            <CustomSelect
-              value={form.diaVencimento}
-              onChange={(valor) => atualizar('diaVencimento', valor)}
-              options={OPCOES_DIA_VENCIMENTO}
-              placeholder="Dia"
-              triggerClassName="!h-11"
-              size="md"
-            />
-          </div>
-        </div>
-
-        <label className="block">
-          <span className={ROTULO}>Valor mensal</span>
-          <span className="relative block">
-            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-medium text-neutral-400">
-              R$
-            </span>
-            <input
-              value={form.valor}
-              onChange={(event) => atualizar('valor', digitarMoeda(event.target.value))}
-              inputMode="numeric"
-              className={`${CAMPO} pl-9 tabular-nums`}
-              placeholder="0,00"
-            />
-          </span>
-        </label>
-
-        <Switch
-          checked={form.ativa}
-          onChange={(valor) => atualizar('ativa', valor)}
-          disabled={salvando}
-          className="w-full justify-between rounded-lg border border-neutral-200 px-3 py-2.5"
-        >
-          <span className="min-w-0">
-            <span className="block text-sm font-medium text-neutral-900">Rede ativa</span>
-            <span className="mt-0.5 block text-[11px] text-neutral-500">
-              Desligada, a rede fica suspensa em modo de consulta: a equipe entra e lê, mas nada é gravado. Nenhum dado é apagado.
-            </span>
-          </span>
-        </Switch>
-
-        <p className={`${TITULO_SECAO} pt-1`}>Contato comercial</p>
-
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <label className="block">
           <span className={ROTULO}>Nome do contato</span>
-          <input
-            value={form.contatoNome}
-            onChange={(event) => atualizar('contatoNome', event.target.value)}
-            className={CAMPO}
-            placeholder="Ex.: Mariana Souza"
-          />
+          <input value={form.contatoNome} onChange={(event) => atualizar('contatoNome', event.target.value)} className={CAMPO} placeholder="Mariana Souza" />
         </label>
-
+        <label className="block">
+          <span className={ROTULO}>Telefone do contato</span>
+          <input value={form.contatoTelefone} onChange={(event) => atualizar('contatoTelefone', mascaraTelefone(event.target.value))} className={CAMPO} placeholder="(11) 99999-0000" inputMode="tel" />
+        </label>
         <label className="block">
           <span className={ROTULO}>E-mail do contato</span>
-          <input
-            type="email"
-            value={form.contatoEmail}
-            onChange={(event) => atualizar('contatoEmail', event.target.value)}
-            className={CAMPO}
-            placeholder="financeiro@clinica.com"
-            inputMode="email"
-            autoComplete="off"
-          />
+          <input type="email" value={form.contatoEmail} onChange={(event) => atualizar('contatoEmail', event.target.value)} className={CAMPO} placeholder="financeiro@clinica.com" autoComplete="off" />
+          <span className="mt-1 block text-xs text-neutral-400">É para onde vão as faturas, junto com quem administra a clínica.</span>
         </label>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="block">
-            <span className={ROTULO}>Telefone</span>
-            <input
-              value={form.contatoTelefone}
-              onChange={(event) =>
-                atualizar('contatoTelefone', mascaraTelefone(event.target.value))
-              }
-              className={CAMPO}
-              placeholder="(11) 99999-0000"
-              inputMode="tel"
-            />
-          </label>
-          <label className="block">
-            <span className={ROTULO}>CNPJ</span>
-            <input
-              value={form.cnpj}
-              onChange={(event) => atualizar('cnpj', mascaraCnpj(event.target.value))}
-              className={CAMPO}
-              placeholder="00.000.000/0000-00"
-              inputMode="numeric"
-            />
-          </label>
-        </div>
-
         <label className="block">
-          <span className={ROTULO}>Observações internas</span>
-          <textarea
-            value={form.observacao}
-            onChange={(event) => atualizar('observacao', event.target.value)}
-            rows={3}
-            className="box-border w-full resize-y rounded-lg border border-neutral-200 bg-white px-3 py-2.5 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-neutral-900"
-            placeholder="Combinações comerciais, histórico de negociação..."
-          />
+          <span className={ROTULO}>CNPJ</span>
+          <input value={form.cnpj} onChange={(event) => atualizar('cnpj', mascaraCnpj(event.target.value))} className={CAMPO} placeholder="00.000.000/0000-00" autoComplete="off" />
         </label>
       </div>
+
+      <label className="block">
+        <span className={ROTULO}>Observações internas</span>
+        <textarea
+          value={form.observacao}
+          onChange={(event) => atualizar('observacao', event.target.value)}
+          rows={3}
+          className="w-full resize-y rounded-md border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-neutral-900"
+          placeholder="Só os donos da plataforma leem"
+        />
+      </label>
 
       <SucessoInline mensagem={sucesso} />
       <ErroInline mensagem={erro} />
 
-      <div className="rounded-xl border border-rose-200 bg-rose-50/40 p-3">
-        <p className="text-sm font-medium text-neutral-900">Apagar rede</p>
-        <p className="mt-0.5 text-[11px] leading-relaxed text-neutral-500">
-          {possuiClinicas
-            ? 'Mova ou remova as clínicas desta rede antes de apagá-la.'
-            : 'A rede e as faturas vinculadas serão removidas definitivamente.'}
-        </p>
-        <button
-          type="button"
-          onClick={apagar}
-          disabled={possuiClinicas || excluindo || salvando}
-          className="mt-3 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-rose-200 bg-white px-3 text-sm font-medium text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {excluindo ? <Loader2 size={15} className="animate-spin" /> : <Trash2 size={15} />}
-          {excluindo ? 'Apagando...' : 'Apagar rede'}
+      <div className="flex justify-end">
+        <button type="submit" disabled={salvando || !mudou} className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md bg-neutral-900 px-4 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-50">
+          {salvando ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+          {salvando ? 'Salvando...' : 'Salvar cadastro'}
         </button>
       </div>
 
-      <div className="sticky bottom-0 -mx-3 flex flex-col gap-2 border-t border-black/5 bg-white/95 px-3 py-3 backdrop-blur sm:-mx-4 sm:px-4">
-        <div className="flex items-center justify-end gap-2">
-          <button
-            type="submit"
-            disabled={salvando}
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-neutral-900 px-4 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-50"
-          >
-            {salvando ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
-            {salvando ? 'Salvando...' : 'Salvar alterações'}
+      {!possuiClinicas && (
+        <div className="rounded-md border border-rose-200 bg-rose-50/40 p-3">
+          <p className="text-sm font-medium text-neutral-900">Apagar clínica</p>
+          <p className="mt-0.5 text-xs leading-relaxed text-neutral-500">Ela não tem nenhuma unidade. O cadastro e as faturas em aberto saem junto, sem volta.</p>
+          <button type="button" onClick={() => void apagar()} disabled={excluindo || salvando} className="mt-2 inline-flex h-10 items-center justify-center gap-1.5 rounded-md border border-rose-200 bg-white px-3 text-sm font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50">
+            {excluindo ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+            {excluindo ? 'Apagando...' : 'Apagar clínica'}
           </button>
         </div>
-      </div>
+      )}
     </form>
   );
 }
