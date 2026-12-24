@@ -60,12 +60,29 @@ export function conexaoPg() {
   };
 }
 
-/** Project ref do Supabase (ou "local" no banco de teste). Nunca é segredo. */
+/** O projeto que um endereço do Supabase diz: o do site, o do banco direto ou, no pooler, o do usuário (postgres.<projeto>). */
+function projetoDe(endereco) {
+  if (ehBancoLocal(endereco)) return 'local (ambiente de teste)';
+  try {
+    const u = new URL(endereco);
+    return (/^(?:db\.)?([a-z0-9]+)\.supabase\.co$/i.exec(u.hostname) ?? /\.([a-z0-9]+)$/i.exec(decodeURIComponent(u.username)))?.[1] ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Project ref do Supabase (ou "local" no banco de teste). Nunca é segredo.
+ * Vale o da DATABASE_URL, que é o banco em que os scripts mexem: o endereço do site pode ser o de outro projeto.
+ */
 export function projectRef() {
-  const direto = env('SUPABASE_PROJECT_REF');
-  if (direto) return direto;
-  const url = env('NEXT_PUBLIC_SUPABASE_URL');
-  const m = url.match(/^https:\/\/([a-z0-9]+)\.supabase\.co/i);
-  if (m) return m[1];
-  return ehBancoLocal(url) ? 'local (ambiente de teste)' : '(desconhecido)';
+  return projetoDe(env('DATABASE_URL')) || env('SUPABASE_PROJECT_REF') || projetoDe(env('NEXT_PUBLIC_SUPABASE_URL')) || '(desconhecido)';
+}
+
+/** Para os scripts que apagam arquivo pelo que está no banco: com um de cada projeto, todo arquivo de paciente pareceria sobra. */
+export function exigirMesmoProjeto() {
+  const [banco, site] = [projetoDe(env('DATABASE_URL')), projetoDe(env('NEXT_PUBLIC_SUPABASE_URL'))];
+  if (!banco || !site || banco === site) return;
+  console.error(`A DATABASE_URL é do projeto ${banco}, e o NEXT_PUBLIC_SUPABASE_URL é do ${site}. Nada foi feito: acerte as variáveis e rode de novo.`);
+  process.exit(2);
 }

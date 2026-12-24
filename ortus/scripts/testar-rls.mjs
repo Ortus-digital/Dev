@@ -44,12 +44,14 @@ async function como(user, fn, { manter = false } = {}) {
     await db.query('SET LOCAL ROLE authenticated');
     const r = await fn();
     await limparClaims();
-    await db.query(manter ? 'RELEASE SAVEPOINT sp' : 'ROLLBACK TO SAVEPOINT sp');
+    if (!manter) await db.query('ROLLBACK TO SAVEPOINT sp');
+    await db.query('RELEASE SAVEPOINT sp');
     return r;
   } catch (e) {
     await db.query('ROLLBACK TO SAVEPOINT sp');
+    await db.query('RELEASE SAVEPOINT sp');
     await limparClaims();
-    return { erro: e.message, codigo: e.code };
+    return { erro: e.message, codigo: e.code, dica: e.hint };
   }
 }
 
@@ -116,11 +118,46 @@ try {
       AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(p.proconfig, '{}')) cfg WHERE cfg LIKE 'search_path=%') ORDER BY 1`);
   check(G1, 'toda função SECURITY DEFINER fixa o search_path', definerSolto.length === 0, definerSolto.map((r) => r.proname).join(', '));
 
+  // Função SECURITY DEFINER passa por cima da RLS, e no Supabase toda função nova nasce aberta a quem está logado.
+  // Interna: REVOKE na migration. Da tela: entra nesta lista depois de ganhar o teste de quem ela recusa.
+  const CHAMAVEIS = new Set(['acesso_do_aplicativo', 'assinatura_situacao', 'assinatura_uso_do_plano', 'chamada_proxima_senha', 'clinica_rede', 'clinicas_com_modulo',
+    'clinicas_com_vinculo', 'clinicas_da_pessoa', 'convite_pode_gerenciar', 'criar_backup_completo', 'equipe_cancelar_convite', 'equipe_confirmar_email', 'equipe_convidar',
+    'equipe_da_pessoa', 'equipe_remover_acesso', 'equipe_responder_convite', 'google_minha_conexao', 'google_tentar_de_novo', 'is_super_admin', 'meu_nome', 'meu_profissional_id',
+    'meus_convites', 'orcamento_desfazer_aprovacao', 'profissional_e_da_rede', 'profissionais_dos_registros', 'redes_da_pessoa', 'restaurar_backup', 'storage_caminho_permitido',
+    'suporte_abrir', 'suporte_marcar_lido', 'suporte_presenca_bater', 'user_can_see_profissional', 'user_e_membro_da_clinica', 'user_gerencia_profissional', 'user_has_clinic_access',
+    'user_is_clinic_admin', 'user_is_rede_admin', 'user_tem_algum_modulo', 'user_tem_modulo']);
+  const definerAberta = await rows(`
+    SELECT p.proname, p.prosrc ~ 'saas_exigir_dono|is_super_admin' AS confere_dono FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public' AND p.prosecdef AND p.prorettype <> 'trigger'::regtype AND has_function_privilege('authenticated', p.oid, 'EXECUTE') ORDER BY 1`);
+  const semConferencia = definerAberta.filter((f) => !CHAMAVEIS.has(f.proname) && !f.proname.startsWith('saas_')).map((f) => f.proname);
+  check(G1, 'nenhuma função interna ficou aberta a quem está logado', semConferencia.length === 0, `feche com REVOKE EXECUTE ... FROM authenticated: ${semConferencia.join(', ')}`);
+  const saasSemTrava = definerAberta.filter((f) => f.proname.startsWith('saas_') && f.proname !== 'saas_exigir_dono' && !f.confere_dono).map((f) => f.proname);
+  check(G1, 'toda função do painel SaaS confere se é o dono da plataforma', saasSemTrava.length === 0, saasSemTrava.join(', '));
+
   const viewsDefiner = await rows(`
     SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public' AND c.relkind = 'v'
       AND NOT coalesce(c.reloptions::text, '') LIKE '%security_invoker=true%' ORDER BY 1`);
   check(G1, 'views respeitam a RLS de quem consulta', viewsDefiner.length === 0, viewsDefiner.map((r) => r.relname).join(', '));
+
+  // Policy permissiva soma: uma a mais, com outro nome, reabre a tabela. Cada tabela tem no máximo uma por operação.
+  const forasDoPadrao = await rows(`
+    SELECT tablename, policyname FROM pg_policies
+     WHERE schemaname = 'public' AND policyname !~ ('^' || tablename || '_(select|insert|update|delete|admin)$')
+        OR schemaname = 'storage' AND policyname !~ '^(arquivos_ortus_select|avatars_(select|insert|update|delete))$' ORDER BY 1, 2`);
+  check(G1, 'nenhuma regra de acesso com nome fora do padrão (criada à mão ou de versão antiga)', forasDoPadrao.length === 0, `${forasDoPadrao.map((p) => `${p.tablename}."${p.policyname}"`).join(', ')}. O que fazer: npm run db:conferir`);
+
+  // O que segura o registro na rede e a numeração vale por tabela. Tabela nova: crie os dois gatilhos na migration dela.
+  const semGatilho = async (coluna, comandos, funcoes) => (await rows(`
+    SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND (${coluna})
+       AND EXISTS (SELECT 1 FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = c.relname AND p.cmd = ANY ($1))
+       AND NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = c.oid AND t.tgenabled <> 'D' AND t.tgfoid::regproc::text = ANY ($2)) ORDER BY 1`, [comandos, funcoes])).map((r) => r.relname);
+  const TEM = (nome) => `EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = '${nome}' AND NOT a.attisdropped)`;
+  const soltas = await semGatilho(`${TEM('clinica_id')} OR ${TEM('paciente_id')}`, ['UPDATE', 'ALL'], ['registro_fica_na_rede', 'pacientes_conferir_mudanca']);
+  check(G1, 'toda tabela de clínica que a equipe altera segura o registro na rede dele', soltas.length === 0, `falta trg_registro_fica_na_rede em: ${soltas.join(', ')}`);
+  const numeraveis = await semGatilho(`pg_get_serial_sequence('public.' || quote_ident(c.relname), (SELECT a.attname FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'id')) IS NOT NULL`, ['INSERT', 'ALL'], ['numero_da_sequencia']);
+  check(G1, 'toda tabela numerada em que a equipe inclui usa o número do banco', numeraveis.length === 0, `falta trg_numero_da_sequencia em: ${numeraveis.join(', ')}`);
 
   const criaObjeto = await rows(`
     SELECT r FROM unnest(ARRAY['anon', 'authenticated']) AS r WHERE has_schema_privilege(r, 'public', 'CREATE')`);
@@ -180,6 +217,12 @@ try {
 
   for (const [pessoa, clinica] of [[adminX, clinX], [comumX, clinX], [adminY, clinY], [comumY, clinY]]) {
     await db.query(`INSERT INTO public.profissionais_clinicas (profissional_id, clinica_id) VALUES ($1, $2)`, [pessoa.prof, clinica]);
+  }
+  // Módulos de quem atende (os mesmos do cargo Dentista em lib/permissionPresets.ts): sem módulo marcado o banco recusa.
+  for (const [pessoa, clinica] of [[comumX, clinX], [comumY, clinY]]) {
+    await db.query(
+      `INSERT INTO public.permissoes_modulos (profissional_id, clinica_id, modulo, pode_acessar) SELECT $1, $2, m, true FROM unnest($3::text[]) AS m`,
+      [pessoa.prof, clinica, ['agenda', 'ficha_paciente', 'controle_protese', 'orcamentos', 'conversas']]);
   }
   const pacX = (await um(`INSERT INTO public.pacientes (nome, telefone, clinica_id) VALUES ('RLS Paciente X', '11999990000', $1) RETURNING id`, [clinX])).id;
   const pacY = (await um(`INSERT INTO public.pacientes (nome, telefone, clinica_id) VALUES ('RLS Paciente Y', '11999990001', $1) RETURNING id`, [clinY])).id;
@@ -250,8 +293,12 @@ try {
   check(G5, 'ninguém cria perfil profissional pela API',
     await barrado(adminX, `INSERT INTO public.profissionais (nome, nivel_acesso, is_super_admin) VALUES ('x', 'admin', true)`));
   check(G5, 'ninguém altera o perfil de um dono da plataforma', await barrado(adminX, `UPDATE public.profissionais SET nome = 'x' WHERE id = $1`, [dono.prof]));
-  check(G5, 'ninguém forja registro de auditoria em nome de outro',
-    await barrado(comumX, `INSERT INTO public.audit_log (user_id, acao, entidade) VALUES ($1, 'x', 'y')`, [adminX.sub]));
+  // O banco troca o autor pelo de quem está logado (o detalhe está no grupo Auditoria).
+  check(G5, 'ninguém forja registro de auditoria em nome de outro', (await como(comumX, async () => {
+    await db.query(`INSERT INTO public.audit_log (user_id, acao, entidade) VALUES ($1, 'x', 'y')`, [adminX.sub]);
+    await limparClaims();
+    return um(`SELECT count(*) FILTER (WHERE user_id = $1)::int AS outro, count(*) FILTER (WHERE user_id = $2)::int AS eu FROM public.audit_log WHERE acao = 'x' AND entidade = 'y'`, [adminX.sub, comumX.sub]);
+  })).outro === 0);
   check(G5, 'ninguém apaga a trilha de auditoria', await barrado(adminX, `DELETE FROM public.audit_log`));
 
   // ==================================================================
@@ -364,7 +411,7 @@ try {
   check(G9, 'caminho de arquivo de paciente alheio é negado', !permY.erro && permY[0]?.ok === false, permY.erro || JSON.stringify(permY));
   const permX = await como(comumX, () => rows(`SELECT public.storage_caminho_permitido($1) AS ok`, [caminhoX]));
   check(G9, 'caminho de arquivo do próprio paciente é aceito', !permX.erro && permX[0]?.ok === true, permX.erro || JSON.stringify(permX));
-  for (const tabela of ['armazenamento_objetos', 'armazenamento_envios', 'ortus_schema_migrations']) {
+  for (const tabela of ['armazenamento_objetos', 'armazenamento_envios', 'ortus_schema_migrations', 'backup_partes']) {
     check(G9, `tabela interna ${tabela} inacessível pela API`, Boolean((await como(adminX, () => db.query(`SELECT * FROM public.${tabela} LIMIT 1`))).erro));
   }
   check(G9, 'cota não é reservada direto pelo cliente',
@@ -535,8 +582,11 @@ try {
   const dobro = await pagar(`rls-${marca}-2`, `fatura_${fatX}`, 'aprovado', 19700, { estadoProvedor: 'approved', detalhe: 'accredited' });
   check(G10, 'segundo pagamento da mesma fatura fica para conferência, sem quitar de novo',
     dobro.resultado === 'revisar' && dobro.motivo === 'duplicado' && (await faturaAgora(fatX)).pagamento_ref === `rls-${marca}-1`, JSON.stringify(dobro));
+  await db.query(`UPDATE public.assinatura_avisos SET enviado_em = now(), tentativas = 1 WHERE rede_id = $1 AND tipo = 'fatura_atrasada'`, [redeX.id]);
   const estorno = await pagar(`rls-${marca}-1`, `fatura_${fatX}`, 'estornado', 19700, { estadoProvedor: 'refunded' });
   const amanha = (await um(`SELECT public.assinatura_recalcular($1, ${H} + 1) AS r`, [redeX.id])).r;
+  const atrasoDeVolta = await um(`SELECT count(*)::int AS n, count(*) FILTER (WHERE enviado_em IS NULL AND tentativas = 0)::int AS na_fila FROM public.assinatura_avisos WHERE rede_id = $1 AND tipo = 'fatura_atrasada'`, [redeX.id]);
+  check(G10, 'pagamento devolvido: o e-mail de atraso, que já tinha saído, volta para a fila', atrasoDeVolta.n === 1 && atrasoDeVolta.na_fila === 1, JSON.stringify(atrasoDeVolta));
   const depois = (await um(`SELECT public.assinatura_recalcular($1, ${H} + 8) AS r`, [redeX.id])).r;
   check(G10, 'estorno volta a contar como dívida e bloqueia depois da tolerância',
     estorno.resultado === 'aplicado' && (await faturaAgora(fatX)).status === 'estornada' && amanha.depois === 'em_atraso' && depois.depois === 'bloqueada',
@@ -1068,6 +1118,17 @@ try {
   const resposta = await como(dono, () => rows(
     `INSERT INTO public.suporte_mensagens (conversa_id, lado, texto) VALUES ($1, 'clinica', 'olá, aqui é a Ortus') RETURNING lado`, [suporteX]));
   check(G19, 'resposta do dono sai como Ortus', !resposta.erro && resposta[0]?.lado === 'ortus', JSON.stringify(resposta));
+  const avisosDoSuporte = async () => (await rows(`SELECT user_id FROM public.notificacoes WHERE titulo = 'O suporte do Ortus respondeu' AND user_id = ANY ($1::uuid[])`, [[comumX.sub, adminX.sub]])).map((n) => (n.user_id === comumX.sub ? 'quem escreveu' : 'colega')).join();
+  const responderSuporte = async (leu) => {
+    // A transação da suíte tem um relógio só: o "leu depois da resposta" é posto à mão.
+    await db.query(`UPDATE public.suporte_conversas SET clinica_leu_ate = ultima_da_ortus_em ${leu ? "+ interval '1 minute'" : "- interval '1 minute'"} WHERE id = $1`, [suporteX]);
+    await como(dono, () => db.query(`INSERT INTO public.suporte_mensagens (conversa_id, lado, texto) VALUES ($1, 'ortus', 'resposta')`, [suporteX]), { manter: true });
+    return avisosDoSuporte();
+  };
+  await db.query('SAVEPOINT avisos');
+  const sequencia = [await responderSuporte(false), await responderSuporte(false), await responderSuporte(true)];
+  await db.query('ROLLBACK TO SAVEPOINT avisos');
+  check(G19, 'a resposta do suporte avisa só quem escreveu, e só repete depois de lida', JSON.stringify(sequencia) === JSON.stringify(['quem escreveu', 'quem escreveu', 'quem escreveu,quem escreveu']), JSON.stringify(sequencia));
   check(G19, 'ninguém altera nem apaga mensagem de suporte',
     await barrado(comumX, `UPDATE public.suporte_mensagens SET texto = 'x' WHERE conversa_id = $1`, [suporteX])
     && await barrado(dono, `DELETE FROM public.suporte_mensagens WHERE conversa_id = $1`, [suporteX]));
@@ -1190,6 +1251,805 @@ try {
     !bloqX.erro && bloqX.length === 1 && !bloqY.erro && bloqY.length === 0, JSON.stringify({ bloqX, bloqY }));
   check(G21, 'ninguém cria horário ocupado pela API',
     await barrado(comumX, `INSERT INTO public.google_bloqueios (profissional_id, google_event_id, inicio, fim) VALUES ($1, 'forjado', now(), now() + interval '1 hour')`, [adminX.prof]));
+  // ==================================================================
+  // 22. Módulo no banco (migration 20261223_acesso)
+  // ==================================================================
+  const G22 = 'Módulo no banco';
+  // Uma pessoa por módulo e uma sem nenhum. Cada operação é tentada por todas, desfeita, e o conjunto
+  // de quem conseguiu tem de ser exatamente o da tabela abaixo (a mesma da migration).
+  const MODULOS = ['agenda', 'configuracoes', 'controle_protese', 'conversas', 'ficha_paciente', 'financeiro', 'inteligencia', 'orcamentos'];
+  const TODOS = ['nenhum', ...MODULOS];
+  const porModulo = {};
+  // Os grupos de assinatura deixaram a rede X num plano com limite de pessoas.
+  await db.query(`UPDATE public.redes SET plano = 'essencial' WHERE id = ANY ($1::uuid[])`, [[redeX.id, redeY.id, redeW.id]]);
+  for (const m of TODOS) {
+    porModulo[m] = await criarPessoa(`so-${m}`, 'comum');
+    await db.query(`INSERT INTO public.profissionais_clinicas (profissional_id, clinica_id) VALUES ($1, $2)`, [porModulo[m].prof, clinX]);
+    if (m !== 'nenhum') await db.query(`INSERT INTO public.permissoes_modulos (profissional_id, clinica_id, modulo, pode_acessar) VALUES ($1, $2, $3, true)`, [porModulo[m].prof, clinX, m]);
+  }
+  const novo = async (sql, params = []) => (await um(`${sql} RETURNING id`, params)).id;
+  const d = {
+    evo: await novo(`INSERT INTO public.paciente_evolucoes (paciente_id, texto) VALUES ($1, 'RLS')`, [pacX]),
+    ana: await novo(`INSERT INTO public.paciente_anamneses (paciente_id) VALUES ($1)`, [pacX]),
+    doc: await novo(`INSERT INTO public.paciente_documentos (paciente_id, nome) VALUES ($1, 'RLS')`, [pacX]),
+    trat: await novo(`INSERT INTO public.paciente_tratamentos (paciente_id, clinica_id, procedimento) VALUES ($1, $2, 'RLS')`, [pacX, clinX]),
+    deb: await novo(`INSERT INTO public.paciente_debitos (paciente_id, clinica_id, descricao, valor) VALUES ($1, $2, 'RLS', 10)`, [pacX, clinX]),
+    desp: await novo(`INSERT INTO public.despesas (clinica_id, descricao, valor, data, tipo, status) VALUES ($1, 'RLS', 10, current_date, 'saida', 'pago')`, [clinX]),
+    orc: await novo(`INSERT INTO public.orcamentos (clinica_id, paciente_id) VALUES ($1, $2)`, [clinX, pacX]),
+    regra: await novo(`INSERT INTO public.comissoes_regras (profissional_id, clinica_id, gatilho, tipo, valor) VALUES ($1, $2, 'debito_recebido', 'percentual', 10)`, [adminX.prof, clinX]),
+    com: await novo(`INSERT INTO public.comissoes_lancamentos (profissional_id, clinica_id, valor_base, valor_comissao, status) VALUES ($1, $2, 1, 1, 'pendente')`, [adminX.prof, clinX]),
+    esp: await novo(`INSERT INTO public.especialidades (clinica_id, nome) VALUES ($1, 'RLS')`, [clinX]),
+    plano: await novo(`INSERT INTO public.planos (clinica_id, nome, tipo) VALUES ($1, 'RLS', 'convenio')`, [clinX]),
+    base: await novo(`INSERT INTO public.tratamentos_base (clinica_id, nome) VALUES ($1, 'RLS')`, [clinX]),
+    base2: await novo(`INSERT INTO public.tratamentos_base (clinica_id, nome) VALUES ($1, 'RLS 2')`, [clinX]),
+    col: await novo(`INSERT INTO public.kanban_colunas (clinica_id, titulo, ordem) VALUES ($1::text, 'RLS', 0)`, [clinX]),
+    tarefa: await novo(`INSERT INTO public.tarefas (clinica_id, titulo) VALUES ($1, 'RLS')`, [clinX]),
+    agendada: await novo(`INSERT INTO public.whatsapp_agendadas (clinica_id, telefone, texto, enviar_em) VALUES ($1, '5511999990000', 'RLS', now())`, [clinX]),
+    msg: await novo(`INSERT INTO public.whatsapp_mensagens (clinica_id, chat_id, texto) VALUES ($1, 'rls', 'RLS')`, [clinX]),
+    envio: await novo(`INSERT INTO public.whatsapp_envios (clinica_id, chave, tipo, status) VALUES ($1, 'rls:modulo', 'lembrete', 'enviada')`, [clinX]),
+    hora: await novo(`INSERT INTO public.profissionais_horarios (profissional_id, clinica_id) VALUES ($1, $2)`, [adminX.prof, clinX]),
+    agLembrete: await novo(`INSERT INTO public.agendamentos (paciente_id, clinica_id, data_hora, procedimento, status) VALUES ($1, $2, now() + interval '9 days', 'RLS', 'agendado')`, [pacX, clinX]),
+  };
+  d.item = await novo(`INSERT INTO public.orcamento_itens (clinica_id, orcamento_id, procedimento) VALUES ($1, $2, 'RLS')`, [clinX, d.orc]);
+  d.contato = await novo(`INSERT INTO public.orcamento_contatos (clinica_id, paciente_id, orcamento_id) VALUES ($1, $2, $3)`, [clinX, pacX, d.orc]);
+  d.preco = await novo(`INSERT INTO public.planos_tratamentos (clinica_id, plano_id, tratamento_id) VALUES ($1, $2, $3)`, [clinX, d.plano, d.base]);
+  d.cartao = await novo(`INSERT INTO public.kanban_cartoes (clinica_id, coluna_id, paciente_id, paciente_nome) VALUES ($1::text, $2, $3, 'RLS')`, [clinX, d.col, pacX]);
+  d.lembrete = await novo(`INSERT INTO public.lembretes_agenda (agendamento_id, clinica_id, canal) VALUES ($1, $2, 'whatsapp')`, [d.agLembrete, clinX]);
+
+  // [tabela, ler, incluir, alterar, apagar, linha do teste, INSERT, coluna alterada]
+  const FICHA = ['ficha_paciente'];
+  const CATALOGO = ['configuracoes'];
+  const TABELA_DE_MODULOS = [
+    ['pacientes', TODOS, ['agenda', 'controle_protese', 'ficha_paciente', 'orcamentos'], ['agenda', 'ficha_paciente'], [], `'${pacX}'`, `(nome, clinica_id) VALUES ('RLS', ${clinX})`, `telefone = '1'`],
+    ['agendamentos', TODOS, ['agenda', 'ficha_paciente'], ['agenda', 'ficha_paciente', 'financeiro', 'inteligencia'], ['agenda'], d.agLembrete, `(paciente_id, clinica_id, data_hora) VALUES ('${pacX}', ${clinX}, now())`, `status = 'concluido'`],
+    ['paciente_evolucoes', FICHA, FICHA, null, null, `'${d.evo}'`, `(paciente_id, texto) VALUES ('${pacX}', 'x')`, null],
+    ['paciente_anamneses', FICHA, FICHA, FICHA, null, `'${d.ana}'`, `(paciente_id) VALUES ('${pacX}')`, `modelo_nome = 'x'`],
+    ['paciente_documentos', FICHA, FICHA, FICHA, null, `'${d.doc}'`, `(paciente_id, nome) VALUES ('${pacX}', 'x')`, `nome = 'x'`],
+    ['paciente_tratamentos', ['agenda', 'ficha_paciente', 'financeiro', 'inteligencia', 'orcamentos'], ['ficha_paciente', 'orcamentos'], ['ficha_paciente', 'orcamentos'], FICHA, `'${d.trat}'`, `(paciente_id, clinica_id, procedimento) VALUES ('${pacX}', ${clinX}, 'x')`, `dente = '11'`],
+    ['paciente_debitos', ['agenda', 'ficha_paciente', 'financeiro', 'inteligencia', 'orcamentos'], ['ficha_paciente', 'financeiro', 'orcamentos'], ['ficha_paciente', 'financeiro', 'orcamentos'], [], d.deb, `(paciente_id, clinica_id, descricao, valor) VALUES ('${pacX}', ${clinX}, 'x', 1)`, `status = 'pago'`],
+    ['despesas', ['financeiro', 'inteligencia'], ['financeiro'], ['financeiro'], ['financeiro'], d.desp, `(clinica_id, descricao, valor, data) VALUES (${clinX}, 'x', 1, current_date)`, `valor = 2`],
+    ['orcamentos', ['agenda', 'ficha_paciente', 'financeiro', 'inteligencia', 'orcamentos'], ['ficha_paciente', 'orcamentos'], ['ficha_paciente', 'orcamentos'], ['orcamentos'], `'${d.orc}'`, `(clinica_id, paciente_id) VALUES (${clinX}, '${pacX}')`, `observacoes = 'x'`],
+    ['orcamento_itens', ['ficha_paciente', 'financeiro', 'inteligencia', 'orcamentos'], ['ficha_paciente', 'orcamentos'], ['ficha_paciente', 'orcamentos'], ['ficha_paciente', 'orcamentos'], `'${d.item}'`, `(clinica_id, orcamento_id, procedimento) VALUES (${clinX}, '${d.orc}', 'x')`, `ordem = 2`],
+    ['orcamento_contatos', ['ficha_paciente', 'financeiro', 'inteligencia', 'orcamentos'], ['ficha_paciente', 'orcamentos'], ['ficha_paciente', 'orcamentos'], ['orcamentos'], `'${d.contato}'`, `(clinica_id, paciente_id, orcamento_id) VALUES (${clinX}, '${pacX}', '${d.orc}')`, `resumo = 'x'`],
+    ['comissoes_regras', ['financeiro', 'inteligencia'], [], [], [], `'${d.regra}'`, `(profissional_id, clinica_id, gatilho, tipo, valor) VALUES (${adminX.prof}, ${clinX}, 'debito_recebido', 'percentual', 1)`, `valor = 2`],
+    ['comissoes_lancamentos', ['financeiro', 'inteligencia'], [], [], [], `'${d.com}'`, `(profissional_id, clinica_id, valor_base, valor_comissao, status) VALUES (${adminX.prof}, ${clinX}, 1, 1, 'pago')`, `status = 'pago'`],
+    ['especialidades', TODOS, CATALOGO, CATALOGO, CATALOGO, `'${d.esp}'`, `(clinica_id, nome) VALUES (${clinX}, 'x')`, `nome = 'x'`],
+    ['tratamentos_base', TODOS, CATALOGO, CATALOGO, CATALOGO, d.base2, `(clinica_id, nome) VALUES (${clinX}, 'x')`, `nome = 'x'`],
+    ['planos', TODOS, CATALOGO, CATALOGO, CATALOGO, `'${d.plano}'`, `(clinica_id, nome, tipo) VALUES (${clinX}, 'x', 'convenio')`, `nome = 'x'`],
+    ['planos_tratamentos', TODOS, CATALOGO, CATALOGO, CATALOGO, `'${d.preco}'`, `(clinica_id, plano_id, tratamento_id) VALUES (${clinX}, '${d.plano}', ${d.base2})`, `clinica_id = clinica_id`],
+    ['profissionais_horarios', TODOS, CATALOGO, CATALOGO, CATALOGO, d.hora, `(profissional_id, clinica_id) VALUES (${comumX.prof}, ${clinX})`, `intervalo_minutos = 40`],
+    ['kanban_colunas', TODOS, ['controle_protese'], ['controle_protese'], ['controle_protese'], d.col, `(clinica_id, titulo) VALUES ('${clinX}', 'x')`, `titulo = 'x'`],
+    ['kanban_cartoes', TODOS, ['controle_protese', 'ficha_paciente'], ['controle_protese'], ['controle_protese'], d.cartao, `(clinica_id, paciente_id, paciente_nome) VALUES ('${clinX}', '${pacX}', 'x')`, `status = 'espera'`],
+    ['tarefas', TODOS, TODOS, TODOS, ['agenda'], `'${d.tarefa}'`, `(clinica_id, titulo) VALUES (${clinX}, 'x')`, `status = 'concluido'`],
+    ['whatsapp_agendadas', ['agenda', 'ficha_paciente'], ['agenda', 'ficha_paciente'], ['agenda', 'ficha_paciente'], FICHA, d.agendada, `(clinica_id, telefone, texto, enviar_em) VALUES (${clinX}, '5511', 'x', now())`, `status = 'cancelada'`],
+    ['whatsapp_mensagens', ['agenda', 'ficha_paciente'], ['agenda', 'ficha_paciente'], ['agenda', 'ficha_paciente'], FICHA, `'${d.msg}'`, `(clinica_id, chat_id) VALUES (${clinX}, 'x')`, `ack = 2`],
+    ['whatsapp_envios', ['agenda', 'ficha_paciente'], ['agenda', 'ficha_paciente'], ['agenda', 'ficha_paciente'], [], d.envio, `(clinica_id, chave, tipo) VALUES (${clinX}, 'rls:outra', 'lembrete')`, `status = 'falha'`],
+    ['lembretes_agenda', TODOS, ['agenda', 'ficha_paciente'], ['agenda', 'ficha_paciente'], ['agenda', 'ficha_paciente'], d.lembrete, `(agendamento_id, clinica_id, canal) VALUES (${d.agLembrete}, ${clinX}, 'manual')`, `enviado_em = now()`],
+  ];
+  const casos = [];
+  for (const [tabela, ler, incluir, alterar, apagar, id, insert, set] of TABELA_DE_MODULOS) {
+    casos.push({ chave: `${tabela}: ler`, esperado: ler, sql: `SELECT 1 FROM public.${tabela} WHERE id = ${id}` });
+    casos.push({ chave: `${tabela}: incluir`, esperado: incluir, sql: `INSERT INTO public.${tabela} ${insert} RETURNING id` });
+    if (alterar) casos.push({ chave: `${tabela}: alterar`, esperado: alterar, sql: `UPDATE public.${tabela} SET ${set} WHERE id = ${id} RETURNING id` });
+    if (apagar) casos.push({ chave: `${tabela}: apagar`, esperado: apagar, sql: `DELETE FROM public.${tabela} WHERE id = ${id}` });
+  }
+  // Uma ida ao banco por pessoa: o bloco tenta tudo, desfaz cada tentativa e devolve o que passou.
+  const TENTAR_TUDO = `DO $tudo$
+    DECLARE c RECORD; n INTEGER; r JSONB := '{}'::jsonb;
+    BEGIN
+      FOR c IN SELECT * FROM jsonb_to_recordset(current_setting('rls.casos')::jsonb) AS x(chave text, sql text) LOOP
+        BEGIN
+          EXECUTE c.sql;
+          GET DIAGNOSTICS n = ROW_COUNT;
+          RAISE EXCEPTION USING ERRCODE = 'RL001', MESSAGE = n::text;
+        EXCEPTION
+          WHEN SQLSTATE 'RL001' THEN r := r || jsonb_build_object(c.chave, (SQLERRM::integer > 0)::text);
+          WHEN insufficient_privilege THEN r := r || jsonb_build_object(c.chave, 'false');
+          WHEN OTHERS THEN r := r || jsonb_build_object(c.chave, SQLSTATE || ' ' || SQLERRM);
+        END;
+      END LOOP;
+      PERFORM set_config('rls.resultado', r::text, true);
+    END $tudo$`;
+  await db.query(`SELECT set_config('rls.casos', $1, true)`, [JSON.stringify(casos.map(({ chave, sql }) => ({ chave, sql })))]);
+  const tentarTudo = async (pessoa) => como(pessoa, async () => {
+    await db.query(TENTAR_TUDO);
+    return JSON.parse((await um(`SELECT current_setting('rls.resultado') AS r`)).r);
+  });
+  const passou = {};
+  for (const m of TODOS) passou[m] = await tentarTudo(porModulo[m]);
+  for (const caso of casos) {
+    const quem = TODOS.filter((m) => passou[m][caso.chave] === 'true').sort();
+    const estranho = TODOS.filter((m) => !['true', 'false'].includes(passou[m][caso.chave])).map((m) => `${m}: ${passou[m][caso.chave]}`);
+    const alvo = [...caso.esperado].sort();
+    check(G22, `${caso.chave} → ${alvo.length === TODOS.length ? 'toda a equipe' : alvo.join(', ') || 'só administrador'}`,
+      JSON.stringify(quem) === JSON.stringify(alvo) && estranho.length === 0, `passou: ${quem.join(', ') || 'ninguém'} ${estranho.join(' | ')}`);
+  }
+  const doAdmin = await tentarTudo(adminX);
+  const semAdmin = casos.filter((c) => doAdmin[c.chave] !== 'true' && c.chave !== 'whatsapp_envios: apagar').map((c) => `${c.chave} (${doAdmin[c.chave]})`);
+  check(G22, 'o administrador da clínica passa em todas, menos apagar registro de envio', semAdmin.length === 0, semAdmin.join('; '));
+  check(G22, 'cada um vê a própria comissão sem ter o Financeiro',
+    (await como(comumX, () => rows(`SELECT 1 FROM public.comissoes_lancamentos WHERE id = $1`, [lancamento.id]))).length === 1);
+  check(G22, 'cada um grava o próprio horário, não o do colega',
+    (await linhas(porModulo.nenhum, `INSERT INTO public.profissionais_horarios (profissional_id, clinica_id) VALUES ($1, $2)`, [porModulo.nenhum.prof, clinX])) === 1
+      && await barrado(porModulo.nenhum, `INSERT INTO public.profissionais_horarios (profissional_id, clinica_id) VALUES ($1, $2)`, [comumX.prof, clinX]));
+  await db.query(`UPDATE public.tarefas SET responsavel_id = $2 WHERE id = $1`, [d.tarefa, porModulo.nenhum.prof]);
+  check(G22, 'o responsável apaga a própria tarefa sem ter a Agenda', (await linhas(porModulo.nenhum, `DELETE FROM public.tarefas WHERE id = $1`, [d.tarefa])) === 1);
+  check(G22, 'quem só tem a Agenda muda o cadastro, mas não a ficha clínica',
+    (await linhas(porModulo.agenda, `UPDATE public.pacientes SET telefone = '11911110000' WHERE id = $1`, [pacX])) === 1
+      && (await como(porModulo.agenda, () => db.query(`UPDATE public.pacientes SET ficha_medica = '{"x":1}'::jsonb WHERE id = $1`, [pacX])))?.codigo === '42501'
+      && (await linhas(porModulo.ficha_paciente, `UPDATE public.pacientes SET ficha_medica = '{"x":1}'::jsonb WHERE id = $1`, [pacX])) === 1);
+  const cartaoAntigo = await novo(`INSERT INTO public.kanban_cartoes (coluna_id, paciente_id, paciente_nome) VALUES ($1, $2, 'RLS sem clínica')`, [d.col, pacX]);
+  check(G22, 'cartão de prótese antigo, sem clínica, vale pela clínica do paciente',
+    (await linhas(porModulo.controle_protese, `DELETE FROM public.kanban_cartoes WHERE id = $1`, [cartaoAntigo])) === 1
+      && (await linhas(porModulo.controle_protese, `UPDATE public.kanban_cartoes SET clinica_id = $2::text WHERE id = $1`, [cartaoAntigo, clinX])) === 1
+      && await barrado(porModulo.agenda, `DELETE FROM public.kanban_cartoes WHERE id = $1`, [cartaoAntigo])
+      && await barrado(comumY, `DELETE FROM public.kanban_cartoes WHERE id = $1`, [cartaoAntigo]));
+  check(G22, 'módulo marcado numa clínica não vale em outra',
+    await barrado(porModulo.financeiro, `INSERT INTO public.despesas (clinica_id, descricao, valor, data) VALUES ($1, 'x', 1, current_date)`, [clinY]));
+  check(G22, 'convidado usa os módulos do convite, mesmo sendo administrador em casa',
+    (await linhas(adminX, `INSERT INTO public.agendamentos (paciente_id, clinica_id, data_hora) VALUES ($1, $2, now())`, [pacY, clinY])) === 1
+      && await barrado(adminX, `INSERT INTO public.despesas (clinica_id, descricao, valor, data) VALUES ($1, 'x', 1, current_date)`, [clinY]));
+  // Uma função por linha deixa a tela lenta quando a clínica cresce. Ficam de fora as tabelas de poucas linhas: TV, relatos e a conexão do Google.
+  const POUCAS_LINHAS = new Set(['backup_partes', 'chamadas_tv', 'google_conexoes', 'relatos_suporte']);
+  const porLinha = (await rows(`
+    SELECT tablename FROM pg_policies WHERE schemaname = 'public' AND cmd = 'SELECT'
+       AND regexp_replace(qual, '\\(\\s*SELECT (public\\.)?(is_super_admin|meu_profissional_id|clinicas_da_pessoa|clinicas_com_modulo|clinicas_com_vinculo|redes_da_pessoa|equipe_da_pessoa|profissionais_dos_registros)\\(', '', 'g')
+           ~ '(user_[a-z_]+|is_super_admin|meu_profissional_id|clinica_rede)\\(' ORDER BY 1`)).filter((l) => !POUCAS_LINHAS.has(l.tablename));
+  check(G22, 'a leitura calcula as clínicas uma vez por consulta, não por linha', porLinha.length === 0, porLinha.map((l) => l.tablename).join(', '));
+  const daRecepcao = await como(porModulo.agenda, async () => ({
+    ve: (await um(`SELECT count(*)::int AS n FROM public.agendamentos WHERE clinica_id = $1`, [clinX])).n,
+    marca: (await db.query(`INSERT INTO public.agendamentos (paciente_id, clinica_id, profissional_id, data_hora) VALUES ($1, $2, $3, now() + interval '40 days') RETURNING id`, [pacX, clinX, adminX.prof])).rowCount,
+    muda: (await db.query(`UPDATE public.agendamentos SET observacoes = 'x' WHERE id = $1`, [agX])).rowCount,
+    apaga: (await db.query(`DELETE FROM public.agendamentos WHERE id = $1`, [agX])).rowCount,
+  }));
+  const naClinicaX = (await um(`SELECT count(*)::int AS n FROM public.agendamentos WHERE clinica_id = $1`, [clinX])).n;
+  check(G22, 'quem tem a Agenda vê, marca, muda e apaga a consulta de todos da clínica, sem ser administrador',
+    daRecepcao.ve === naClinicaX && naClinicaX > 1 && daRecepcao.marca === 1 && daRecepcao.muda === 1 && daRecepcao.apaga === 1, JSON.stringify({ ...daRecepcao, naClinicaX }));
+  await db.query('SAVEPOINT vazia');
+  await db.query(`UPDATE public.pacientes SET ficha_medica = NULL WHERE id = $1`, [pacX]);
+  const reenviado = await linhas(porModulo.agenda, `INSERT INTO public.pacientes (id, nome, clinica_id, telefone, ficha_medica) VALUES ($1, 'RLS Paciente X', $2, '2', '{}'::jsonb) ON CONFLICT (id) DO UPDATE SET telefone = EXCLUDED.telefone, ficha_medica = EXCLUDED.ficha_medica`, [pacX, clinX]);
+  await db.query('ROLLBACK TO SAVEPOINT vazia');
+  check(G22, 'cadastro antigo sem ficha é salvo pelo aplicativo de quem só tem a Agenda', reenviado === 1, JSON.stringify(reenviado));
+  check(G22, 'user_tem_modulo e user_tem_algum_modulo respondem como as policies',
+    (await como(porModulo.financeiro, () => um(`SELECT public.user_tem_modulo($1, 'financeiro') AND NOT public.user_tem_modulo($1, 'agenda') AND public.user_tem_algum_modulo($1, ARRAY['agenda', 'financeiro']) AND NOT public.user_tem_modulo($2, 'financeiro') AS r`, [clinX, clinY])))?.r === true);
+
+  // ==================================================================
+  // 23. Conta desligada
+  // ==================================================================
+  const G23 = 'Conta desligada';
+  const saiu = await criarPessoa('saiu', 'comum');
+  await db.query(`INSERT INTO public.profissionais_clinicas (profissional_id, clinica_id) VALUES ($1, $2)`, [saiu.prof, clinX]);
+  await db.query(`INSERT INTO public.permissoes_modulos (profissional_id, clinica_id, modulo, pode_acessar) SELECT $1, $2, m, true FROM unnest($3::text[]) AS m`, [saiu.prof, clinX, MODULOS]);
+  check(G23, 'ligada, trabalha normalmente', (await linhas(saiu, `UPDATE public.pacientes SET telefone = '1' WHERE id = $1`, [pacX])) === 1);
+  check(G23, 'colega comum não desliga ninguém', await barrado(comumX, `UPDATE public.profissionais SET ativo = false WHERE id = $1`, [saiu.prof]));
+  check(G23, 'nem a própria pessoa se desliga', await barrado(saiu, `UPDATE public.profissionais SET ativo = false WHERE id = $1`, [saiu.prof]));
+  check(G23, 'mas ela registra o pedido de exclusão da conta', (await linhas(saiu, `UPDATE public.profissionais SET exclusao_solicitada_em = now() WHERE user_id = auth.uid() RETURNING id`)) === 1);
+  check(G23, 'o administrador desliga', (await linhas(adminX, `UPDATE public.profissionais SET ativo = false WHERE id = $1`, [saiu.prof], { manter: true })) === 1);
+  const lido = {};
+  for (const t of ['pacientes', 'agendamentos', 'paciente_evolucoes', 'despesas', 'orcamentos', 'whatsapp_mensagens', 'conversa_mensagens', 'clinicas', 'profissionais_clinicas', 'configuracoes_clinica', 'google_eventos']) {
+    lido[t] = (await como(saiu, () => rows(`SELECT 1 FROM public.${t} LIMIT 1`))).length;
+  }
+  check(G23, 'desligada não lê nada da clínica', Object.values(lido).every((n) => n === 0), JSON.stringify(lido));
+  check(G23, 'desligada não grava', await barrado(saiu, `INSERT INTO public.pacientes (nome, clinica_id) VALUES ('x', $1)`, [clinX]) && await barrado(saiu, `UPDATE public.agendamentos SET status = 'cancelado' WHERE id = $1`, [agX]));
+  check(G23, 'desligada não se religa nem mexe no próprio perfil',
+    await barrado(saiu, `UPDATE public.profissionais SET ativo = true WHERE user_id = auth.uid()`) && await barrado(saiu, `UPDATE public.profissionais SET nome = 'x' WHERE user_id = auth.uid()`));
+  check(G23, 'desligada ainda lê a própria linha (a tela explica o motivo)', (await como(saiu, () => um(`SELECT ativo FROM public.profissionais WHERE user_id = auth.uid()`)))?.ativo === false);
+  const acessoDesligada = (await como(saiu, () => um(`SELECT public.acesso_do_aplicativo() AS r`)))?.r;
+  check(G23, 'o aplicativo fica sabendo que a conta está desligada e não recebe clínica', acessoDesligada?.ativo === false && Object.keys(acessoDesligada?.clinicas || { x: 1 }).length === 0, JSON.stringify(acessoDesligada));
+  check(G23, 'o administrador religa', (await linhas(adminX, `UPDATE public.profissionais SET ativo = true WHERE id = $1`, [saiu.prof])) === 1);
+  // As perguntas de acesso, uma a uma: a mesma pessoa, com a conta ligada e desligada. Função de acesso nova entra aqui.
+  await db.query('SAVEPOINT perguntas');
+  const chefe = await criarPessoa('chefe', 'admin');
+  const colegaM = await criarPessoa('colega-m', 'comum');
+  const saiuDaM = await criarPessoa('saiu-da-m', 'comum');
+  for (const p of [chefe, colegaM]) await db.query(`INSERT INTO public.profissionais_clinicas (profissional_id, clinica_id) VALUES ($1, $2)`, [p.prof, clinM]);
+  const pacDaM = (await um(`INSERT INTO public.pacientes (nome, clinica_id) VALUES ('RLS da matriz', $1) RETURNING id`, [clinM])).id;
+  await db.query(`INSERT INTO public.agendamentos (paciente_id, clinica_id, profissional_id, data_hora) VALUES ($1, $2, $3, now())`, [pacDaM, clinM, saiuDaM.prof]);
+  const orcDaM = (await um(`INSERT INTO public.orcamentos (clinica_id, paciente_id, status, valor_total, aprovado_em) VALUES ($1, $2, 'aprovado', 10, now()) RETURNING id`, [clinM, pacDaM])).id;
+  const PERGUNTAS = {
+    'user_has_clinic_access (número)': `public.user_has_clinic_access(${clinM}::bigint)`,
+    'user_has_clinic_access (texto)': `public.user_has_clinic_access('${clinM}'::text)`,
+    user_e_membro_da_clinica: `public.user_e_membro_da_clinica(${clinM})`,
+    user_is_clinic_admin: `public.user_is_clinic_admin(${clinM})`,
+    user_is_rede_admin: `public.user_is_rede_admin('${redeW.id}')`,
+    clinicas_da_pessoa: `EXISTS (SELECT 1 FROM public.clinicas_da_pessoa())`,
+    clinicas_com_vinculo: `EXISTS (SELECT 1 FROM public.clinicas_com_vinculo())`,
+    clinicas_com_modulo: `EXISTS (SELECT 1 FROM public.clinicas_com_modulo(ARRAY['financeiro']))`,
+    redes_da_pessoa: `EXISTS (SELECT 1 FROM public.redes_da_pessoa())`,
+    equipe_da_pessoa: `EXISTS (SELECT 1 FROM public.equipe_da_pessoa())`,
+    user_tem_modulo: `public.user_tem_modulo(${clinM}, 'financeiro')`,
+    user_tem_algum_modulo: `public.user_tem_algum_modulo(${clinM}, ARRAY['agenda', 'financeiro'])`,
+    user_gerencia_profissional: `public.user_gerencia_profissional(${colegaM.prof})`,
+    'user_can_see_profissional (número)': `public.user_can_see_profissional(${colegaM.prof}::bigint)`,
+    'user_can_see_profissional (texto)': `public.user_can_see_profissional('${colegaM.prof}'::text)`,
+    profissionais_dos_registros: `${saiuDaM.prof} = ANY (ARRAY(SELECT public.profissionais_dos_registros()))`,
+    profissional_e_da_rede: `public.profissional_e_da_rede(${colegaM.prof}, '${redeW.id}')`,
+    clinica_rede: `public.clinica_rede(${clinM}) IS NOT NULL`,
+    convite_pode_gerenciar: `public.convite_pode_gerenciar(ARRAY[${clinM}]::bigint[])`,
+    acesso_do_aplicativo: `public.acesso_do_aplicativo() -> 'clinicas' <> '{}'::jsonb`,
+    'storage_caminho_permitido (documento)': `public.storage_caminho_permitido('pacientes/${pacDaM}/documentos/x.pdf')`,
+    'storage_caminho_permitido (logo)': `public.storage_caminho_permitido('clinicas/${clinM}/logo.png')`,
+    assinatura_situacao: `public.assinatura_situacao(${clinM}) IS NOT NULL`,
+    assinatura_uso_do_plano: `public.assinatura_uso_do_plano(${clinM}) IS NOT NULL`,
+    chamada_proxima_senha: `public.chamada_proxima_senha(${clinM}) IS NOT NULL`,
+    suporte_abrir: `public.suporte_abrir(${clinM}) IS NOT NULL`,
+    equipe_convidar: `public.equipe_convidar('${comumX.email}', ARRAY[${clinM}]::bigint[]) IS NOT NULL`,
+    equipe_remover_acesso: `public.equipe_remover_acesso(${colegaM.prof}, ${clinM}) ->> 'removido' = 'true'`,
+    orcamento_desfazer_aprovacao: `public.orcamento_desfazer_aprovacao('${orcDaM}', 'RLS') IS NOT NULL`,
+  };
+  const responder = async () => {
+    const r = {};
+    for (const [nome, sql] of Object.entries(PERGUNTAS)) { const x = await como(chefe, () => um(`SELECT (${sql}) AS sim`)); r[nome] = x?.erro ? `recusou: ${x.erro}` : x.sim; }
+    return r;
+  };
+  const ligada = await responder();
+  await db.query(`UPDATE public.profissionais SET ativo = false WHERE id = $1`, [chefe.prof]);
+  const desligada = await responder();
+  await db.query('ROLLBACK TO SAVEPOINT perguntas');
+  const mudas = Object.keys(PERGUNTAS).filter((n) => ligada[n] !== true);
+  check(G23, `as ${Object.keys(PERGUNTAS).length} funções de acesso dizem sim a quem administra a clínica`, mudas.length === 0, mudas.map((n) => `${n}: ${ligada[n]}`).join(' | '));
+  const abrem = Object.keys(PERGUNTAS).filter((n) => desligada[n] === true);
+  check(G23, 'e nenhuma delas abre para a mesma pessoa com a conta desligada', abrem.length === 0, abrem.join(', '));
+  // Um segundo administrador da matriz, que depois fica com a conta desligada.
+  const adminM2 = await criarPessoa('admin-m2', 'admin');
+  await db.query(`INSERT INTO public.profissionais_clinicas (profissional_id, clinica_id) VALUES ($1, $2)`, [adminM2.prof, clinM]);
+  check(G23, 'um administrador da matriz desliga o outro', (await linhas(adminM, `UPDATE public.profissionais SET ativo = false WHERE id = $1`, [adminM2.prof], { manter: true })) === 1);
+  const ultimo = await como(adminM, () => db.query(`UPDATE public.profissionais SET nivel_acesso = 'comum' WHERE user_id = auth.uid()`));
+  check(G23, 'administrador desligado não conta: o que sobrou não deixa a matriz', ultimo?.dica === 'ultimo_administrador', JSON.stringify(ultimo));
+  await db.query(`DELETE FROM public.profissionais_clinicas WHERE profissional_id = $1`, [adminM2.prof]);
+  await db.query('SAVEPOINT donos');
+  await db.query(`UPDATE public.profissionais SET ativo = false WHERE is_super_admin AND id <> $1`, [dono.prof]);
+  const ultimoDono = await como(dono, () => db.query(`UPDATE public.profissionais SET ativo = false WHERE id = $1`, [dono.prof]));
+  await db.query('ROLLBACK TO SAVEPOINT donos');
+  check(G23, 'o último dono da plataforma não desliga a própria conta', ultimoDono?.dica === 'ultimo_dono', JSON.stringify(ultimoDono));
+  await db.query('SAVEPOINT donos');
+  await db.query(`UPDATE public.profissionais SET ativo = false WHERE id = $1`, [dono.prof]);
+  const donoDesligado = await como(dono, () => db.query(`SELECT public.saas_visao_geral()`));
+  const donoLe = await como(dono, () => rows(`SELECT 1 FROM public.pacientes LIMIT 1`));
+  await db.query('ROLLBACK TO SAVEPOINT donos');
+  check(G23, 'dono com a conta desligada perde o painel e os dados', Boolean(donoDesligado?.erro) && donoLe.length === 0, JSON.stringify([donoDesligado?.erro, donoLe]));
+
+  // ==================================================================
+  // 24. Perfil de outra pessoa, matriz e unidades
+  // ==================================================================
+  const G24 = 'Perfil e matriz';
+  const nasDuas = await criarPessoa('nas-duas', 'comum');
+  for (const c of [clinM, clinF]) await db.query(`INSERT INTO public.profissionais_clinicas (profissional_id, clinica_id) VALUES ($1, $2)`, [nasDuas.prof, c]);
+  check(G24, 'administrador de filial não muda o nível de quem também é da matriz', await barrado(adminF, `UPDATE public.profissionais SET nivel_acesso = 'admin' WHERE id = $1`, [nasDuas.prof]));
+  check(G24, 'nem os dados dela', await barrado(adminF, `UPDATE public.profissionais SET telefone = '1' WHERE id = $1`, [nasDuas.prof]));
+  check(G24, 'mas cuida de quem só trabalha na filial', (await linhas(adminF, `UPDATE public.profissionais SET nivel_acesso = 'admin' WHERE id = $1`, [comumF.prof])) === 1);
+  check(G24, 'administrador da matriz cuida de quem trabalha nas duas', (await linhas(adminM, `UPDATE public.profissionais SET nivel_acesso = 'admin' WHERE id = $1`, [nasDuas.prof])) === 1);
+  check(G24, 'ninguém marca a própria unidade como matriz', await barrado(adminF, `UPDATE public.clinicas SET is_matriz = true WHERE id = $1`, [clinF]));
+  const nova = await como(adminM, () => um(`INSERT INTO public.clinicas (nome, rede_id, is_matriz) VALUES ('RLS outra', $1, true) RETURNING is_matriz, limite_armazenamento_mb`, [redeW.id]));
+  check(G24, 'unidade nova nunca nasce como matriz', nova?.is_matriz === false && nova?.limite_armazenamento_mb === 512, JSON.stringify(nova));
+  const reenvio = await como(adminM, () => db.query(
+    `INSERT INTO public.clinicas (id, nome, rede_id, is_matriz, limite_armazenamento_mb) SELECT id, 'RLS Matriz editada', rede_id, is_matriz, limite_armazenamento_mb FROM public.clinicas WHERE id = $1
+     ON CONFLICT (id) DO UPDATE SET nome = EXCLUDED.nome, is_matriz = EXCLUDED.is_matriz, limite_armazenamento_mb = EXCLUDED.limite_armazenamento_mb RETURNING id`, [clinM]));
+  check(G24, 'o aplicativo reenvia a matriz inteira sem perder a marca', reenvio?.rowCount === 1, JSON.stringify(reenvio?.erro || reenvio?.rowCount));
+  const apagaMatriz = await como(adminM, () => db.query(`DELETE FROM public.clinicas WHERE id = $1`, [clinM]));
+  check(G24, 'a matriz não se exclui', apagaMatriz?.dica === 'matriz_protegida', JSON.stringify(apagaMatriz));
+  check(G24, 'filial vazia o administrador dela exclui', (await linhas(adminF, `DELETE FROM public.clinicas WHERE id = $1`, [clinF])) === 1);
+  // O que já foi feito numa unidade não some com ela: nem pela tela da clínica, nem pelo painel.
+  const excluirCom = async (sql, params) => {
+    await db.query('SAVEPOINT cheia');
+    await db.query(sql, params);
+    const r = [await como(adminF, () => db.query(`DELETE FROM public.clinicas WHERE id = $1`, [clinF])), await como(dono, async () => (await um(`SELECT public.saas_clinica_excluir($1) AS r`, [clinF])).r)];
+    await db.query('ROLLBACK TO SAVEPOINT cheia');
+    return r.map((x) => x?.dica).join();
+  };
+  check(G24, 'unidade com paciente não se exclui, pela clínica nem pelo painel',
+    (await excluirCom(`INSERT INTO public.pacientes (nome, clinica_id) VALUES ('RLS a', $1)`, [clinF])) === 'unidade_com_pacientes,unidade_com_pacientes');
+  check(G24, 'nem a que só tem lançamento no caixa',
+    (await excluirCom(`INSERT INTO public.despesas (clinica_id, descricao, valor, data) VALUES ($1, 'RLS', 1, current_date)`, [clinF])) === 'unidade_com_movimento,unidade_com_movimento');
+  await db.query('SAVEPOINT limite');
+  await db.query(`UPDATE public.redes SET plano = 'basico' WHERE id = $1`, [redeW.id]);
+  const noLimiteReenvia = await como(adminM, () => db.query(`INSERT INTO public.clinicas (id, nome, rede_id) SELECT id, 'RLS reenviada', rede_id FROM public.clinicas WHERE id = $1 ON CONFLICT (id) DO UPDATE SET nome = EXCLUDED.nome RETURNING id`, [clinM]));
+  const noLimiteCria = await como(adminM, () => db.query(`INSERT INTO public.clinicas (nome, rede_id) VALUES ('RLS a mais', $1)`, [redeW.id]));
+  await db.query('ROLLBACK TO SAVEPOINT limite');
+  check(G24, 'plano cheio: a unidade que já existe é salva pelo aplicativo, e a nova é recusada', noLimiteReenvia?.rowCount === 1 && /permite 1 unidade/.test(noLimiteCria?.erro || ''), JSON.stringify([noLimiteReenvia?.erro || noLimiteReenvia?.rowCount, noLimiteCria?.erro]));
+
+  // Painel: excluir, mover e salvar.
+  const doDono = (sql, params) => como(dono, async () => (await um(`SELECT ${sql} AS r`, params)).r);
+  check(G24, 'painel: a unidade principal não se apaga', (await doDono(`public.saas_clinica_excluir($1)`, [clinM]))?.dica === 'unidade_principal');
+  check(G24, 'painel: unidade com pacientes não se apaga, e a frase diz quantos',
+    await (async () => {
+      await db.query('SAVEPOINT cheia');
+      await db.query(`INSERT INTO public.pacientes (nome, clinica_id) VALUES ('RLS a', $1), ('RLS b', $1)`, [clinF]);
+      const r = await doDono(`public.saas_clinica_excluir($1)`, [clinF]);
+      await db.query('ROLLBACK TO SAVEPOINT cheia');
+      return r?.dica === 'unidade_com_pacientes' && /2 pacientes/.test(r.erro);
+    })());
+  check(G24, 'painel: unidade vazia se apaga', (await doDono(`public.saas_clinica_excluir($1)`, [clinF]))?.ok === true);
+  check(G24, 'painel: a raiz com filiais não se move', (await doDono(`public.saas_clinica_mover($1, $2)`, [clinM, redeY.id]))?.dica === 'raiz_com_filiais');
+  const movida = await como(dono, async () => {
+    const r = (await um(`SELECT public.saas_clinica_mover($1, $2) AS r`, [clinF, redeY.id])).r;
+    await limparClaims();
+    const c = await um(`SELECT is_matriz FROM public.clinicas WHERE id = $1`, [clinF]);
+    await db.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify({ sub: adminF.sub, role: 'authenticated' })]);
+    const poder = await um(`SELECT public.user_is_clinic_admin($1) AS unidade, public.user_is_rede_admin($2) AS rede`, [clinF, redeY.id]);
+    return { ...r, ...c, ...poder };
+  });
+  check(G24, 'painel: filial movida chega sem a marca de matriz e quem cuida dela não passa a administrar a rede nova',
+    movida?.raiz === false && movida?.is_matriz === false && movida?.unidade === true && movida?.rede === false, JSON.stringify(movida));
+  const redeNova = await doDono(`public.saas_clinica_mover($1, NULL, 'RLS clínica nova')`, [clinF]);
+  check(G24, 'painel: mover para uma clínica nova faz a unidade ser a principal', redeNova?.raiz === true && Boolean(redeNova?.rede_id), JSON.stringify(redeNova));
+  await db.query(`UPDATE public.redes SET valor_mensal_centavos = 9700, cobranca_automatica = true WHERE id = $1`, [redeW.id]);
+  const valorZero = await doDono(`public.saas_rede_salvar($1, '{"valor_mensal_centavos": 0}'::jsonb)`, [redeW.id]);
+  await db.query(`UPDATE public.redes SET cobranca_automatica = false WHERE id = $1`, [redeW.id]);
+  check(G24, 'painel: rede em cobrança automática não fica com valor zero', valorZero?.dica === 'cobranca_sem_valor', JSON.stringify(valorZero));
+
+  const fatura = (await um(`INSERT INTO public.faturas (rede_id, competencia, vencimento, valor_centavos, status, pago_em, pagamento_ref) VALUES ($1, '2031-05-01', '2031-05-10', 9700, 'paga', '2031-05-09', $2) RETURNING id`, [redeW.id, `rls-${marca}-fatura`])).id;
+  const situacaoDaFatura = async (status) => { const r = await doDono(`public.saas_fatura_status($1, $2)`, [fatura, status]); return r?.erro || (r?.ok === true ? 'ok' : JSON.stringify(r)); };
+  const tentadas = [await situacaoDaFatura('aberta'), await situacaoDaFatura('cancelada'), await situacaoDaFatura('estornada'), await situacaoDaFatura(null)];
+  check(G24, 'painel: fatura paga pelo provedor não reabre nem se cancela; o estorno se registra',
+    /paga pelo provedor/.test(tentadas[0]) && /paga pelo provedor/.test(tentadas[1]) && tentadas[2] === 'ok' && /inválida/.test(tentadas[3]), JSON.stringify(tentadas));
+
+  // ==================================================================
+  // 25. Tirar o acesso e unidades pelo painel
+  // ==================================================================
+  const G25 = 'Tirar o acesso';
+  const remover = (quem, prof, clinica, opcoes) => como(quem, async () => (await um(`SELECT public.equipe_remover_acesso($1, $2) AS r`, [prof, clinica])).r, opcoes);
+  await db.query(`INSERT INTO public.permissoes_modulos (profissional_id, clinica_id, modulo, pode_acessar) VALUES ($1, $2, 'agenda', true), ($1, $3, 'agenda', true)`, [nasDuas.prof, clinM, clinF]);
+  check(G25, 'colega comum não tira o acesso de ninguém', (await remover(comumF, nasDuas.prof, clinF))?.dica === 'sem_permissao');
+  check(G25, 'administrador de filial não tira ninguém da matriz', (await remover(adminF, nasDuas.prof, clinM))?.dica === 'sem_permissao');
+  check(G25, 'ninguém tira o próprio acesso', (await remover(adminM, adminM.prof, clinM))?.dica === 'proprio_acesso');
+  check(G25, 'nem o da equipe do Ortus', (await remover(adminM, dono.prof, clinM))?.dica === 'dono_da_plataforma');
+  check(G25, 'nem o dono da plataforma tira o último administrador da matriz', (await remover(dono, adminM.prof, clinM))?.dica === 'ultimo_administrador');
+  await db.query(`INSERT INTO public.convites_equipe (rede_id, clinica_ids, convidado_user_id, convidado_profissional_id, convidado_email, convidante_profissional_id) VALUES ($1, ARRAY[$2::bigint, $3::bigint], $4, $5, $6, $7)`,
+    [redeW.id, clinF, clinM, nasDuas.sub, nasDuas.prof, nasDuas.email, adminM.prof]);
+  const tirou = await remover(adminF, nasDuas.prof, clinF, { manter: true });
+  check(G25, 'administrador da unidade tira o acesso e recebe quantas unidades da rede sobram', tirou?.removido === true && tirou?.clinicas_restantes === 1, JSON.stringify(tirou));
+  // adminX é convidado na clínica Y (G7) e administra a X: quem o tira de lá não fica sabendo da outra.
+  const foraDaRede = await remover(adminY, adminX.prof, clinY);
+  check(G25, 'e não fica sabendo de unidades de outra rede', foraDaRede?.removido === true && foraDaRede?.clinicas_restantes === 0, JSON.stringify(foraDaRede));
+  const sobrou = await um(
+    `SELECT (SELECT count(*)::int FROM public.permissoes_modulos WHERE profissional_id = $1 AND clinica_id = $2) AS perm,
+            (SELECT count(*)::int FROM public.permissoes_modulos WHERE profissional_id = $1 AND clinica_id = $3) AS perm_outra,
+            (SELECT clinica_ids FROM public.convites_equipe WHERE convidado_profissional_id = $1 AND status = 'pendente') AS convite,
+            (SELECT count(*)::int FROM public.sync_exclusoes WHERE tabela = 'profissionais_clinicas' AND clinica_id = $2) AS aviso`, [nasDuas.prof, clinF, clinM]);
+  check(G25, 'as permissões da unidade saem junto, as da outra ficam, o convite pendente perde a unidade e os aplicativos são avisados',
+    sobrou.perm === 0 && sobrou.perm_outra === 1 && JSON.stringify((sobrou.convite || []).map(Number)) === JSON.stringify([clinM]) && sobrou.aviso === 1, JSON.stringify(sobrou));
+  await db.query('SAVEPOINT consulta');
+  await db.query(`UPDATE public.redes SET ativa = false WHERE id = $1`, [redeW.id]);
+  check(G25, 'com a clínica em modo de consulta, tirar o acesso continua funcionando', (await remover(adminM, comumF.prof, clinF))?.removido === true);
+  await db.query('ROLLBACK TO SAVEPOINT consulta');
+  check(G25, 'tirar de novo não dá erro', (await remover(adminF, nasDuas.prof, clinF))?.removido === false);
+  check(G25, 'a mesma pessoa não entra duas vezes na mesma clínica',
+    (await como(adminF, () => db.query(`INSERT INTO public.profissionais_clinicas (profissional_id, clinica_id) VALUES ($1, $2)`, [comumF.prof, clinF])))?.codigo === '23505');
+  check(G25, 'administrador da matriz tira alguém da filial sem ter vínculo lá', (await remover(adminM, comumF.prof, clinF))?.removido === true);
+
+  // Nível de administrador e volta por convite.
+  const perto = async (pessoa) => um(`SELECT p.nivel_acesso, (SELECT string_agg(pc.clinica_id || ':' || pc.convidado, ',' ORDER BY pc.clinica_id) FROM public.profissionais_clinicas pc WHERE pc.profissional_id = p.id) AS vinculos FROM public.profissionais p WHERE p.id = $1`, [pessoa.prof]);
+  const exAdmin = await criarPessoa('ex-admin', 'admin');
+  await db.query(`INSERT INTO public.profissionais_clinicas (profissional_id, clinica_id) VALUES ($1, $2)`, [exAdmin.prof, clinM]);
+  await remover(adminM, exAdmin.prof, clinM, { manter: true });
+  check(G25, 'administrador que fica sem nenhuma unidade volta a comum', (await perto(exAdmin)).nivel_acesso === 'comum' && (await perto(exAdmin)).vinculos === null, JSON.stringify(await perto(exAdmin)));
+  const convidarEAceitar = async (quem, pessoa, clinica) => {
+    const c = (await como(quem, () => um(`SELECT public.equipe_convidar($1, $2::bigint[], 'Recepcionista') AS r`, [pessoa.email, [clinica]]), { manter: true }))?.r;
+    await db.query(`UPDATE public.convites_equipe SET email_confirmado_por = $2 WHERE id = $1`, [c.id, pessoa.sub]);
+    await como(pessoa, () => um(`SELECT public.equipe_responder_convite($1, true) AS r`, [c.id]), { manter: true });
+    return perto(pessoa);
+  };
+  await db.query(`UPDATE public.profissionais SET nivel_acesso = 'admin' WHERE id = $1`, [exAdmin.prof]);
+  const voltou = await convidarEAceitar(adminM, exAdmin, clinM);
+  check(G25, 'quem saiu e volta por convite entra como da casa e como comum', voltou.nivel_acesso === 'comum' && voltou.vinculos === `${clinM}:false`, JSON.stringify(voltou));
+  check(G25, 'e o aviso do convite some da lista de não lidas', (await um(`SELECT count(*)::int AS n FROM public.notificacoes WHERE user_id = $1 AND tipo = 'convite' AND lida = false`, [exAdmin.sub])).n === 0);
+  const colegaDaRede = await convidarEAceitar(adminF, exAdmin, clinF);
+  check(G25, 'colega da mesma rede que aceita convite para outra unidade entra como da casa', (colegaDaRede.vinculos || '').split(',').includes(`${clinF}:false`), JSON.stringify(colegaDaRede));
+  const deOutra = await convidarEAceitar(adminF, comumY, clinF);
+  check(G25, 'quem tem casa em outra rede entra como convidado', (deOutra.vinculos || '').split(',').includes(`${clinF}:true`), JSON.stringify(deOutra));
+  await db.query(`DELETE FROM public.profissionais_clinicas WHERE (profissional_id = $1) OR (profissional_id = $2 AND clinica_id = $3)`, [exAdmin.prof, comumY.prof, clinF]);
+
+  // Unidade que saiu (excluída, movida ou de onde a pessoa foi tirada) sai também dos convites que ainda não foram respondidos.
+  const convidado = await criarPessoa('convidado', 'comum');
+  const convidar = async (clinicas, rede = redeW.id, quem = adminM) => {
+    const c = (await um(`INSERT INTO public.convites_equipe (rede_id, clinica_ids, convidado_user_id, convidado_profissional_id, convidado_email, convidante_profissional_id, email_confirmado_por)
+      VALUES ($1, $2::bigint[], $3, $4, $5, $6, $3) RETURNING id`, [rede, clinicas, convidado.sub, convidado.prof, convidado.email, quem.prof])).id;
+    await db.query(`INSERT INTO public.notificacoes (user_id, titulo, mensagem, tipo) VALUES ($1, 'Convite', 'RLS', 'convite')`, [convidado.sub]);
+    return c;
+  };
+  const situacaoDo = async (id) => { const c = await um(`SELECT status, clinica_ids FROM public.convites_equipe WHERE id = $1`, [id]); return `${c.status}:${(c.clinica_ids || []).map(Number).join()}`; };
+  const naoLidas = async () => (await um(`SELECT count(*)::int AS n FROM public.notificacoes WHERE user_id = $1 AND tipo = 'convite' AND NOT lida`, [convidado.sub])).n;
+  const responderConvite = (id) => como(convidado, async () => {
+    const r = (await um(`SELECT public.equipe_responder_convite($1, true) AS r`, [id])).r;
+    return { ...r, v: (await rows(`SELECT clinica_id::int AS c FROM public.profissionais_clinicas WHERE profissional_id = $1`, [convidado.prof])).map((x) => x.c).join() };
+  });
+  await db.query('SAVEPOINT convites');
+  const semUnidade = await convidar([987654321]);
+  const naoAceito = await responderConvite(semUnidade);
+  await db.query(`UPDATE public.convites_equipe SET clinica_ids = ARRAY[987654321, $2::bigint] WHERE id = $1`, [semUnidade, clinF]);
+  const comUma = await responderConvite(semUnidade);
+  check(G25, 'convite de unidade que não existe mais é recusado com a frase, e o que ainda tem uma unidade vale para ela',
+    naoAceito?.dica === 'convite_sem_unidade' && comUma?.v === String(clinF), JSON.stringify([naoAceito, comUma]));
+  await db.query('ROLLBACK TO SAVEPOINT convites');
+  const duas = await convidar([clinM, clinF]);
+  await doDono(`public.saas_clinica_mover($1, $2)`, [clinF, redeY.id]);
+  check(G25, 'mover desfeito não mexe em nada', (await situacaoDo(duas)) === `pendente:${clinM},${clinF}`);
+  await como(dono, () => um(`SELECT public.saas_clinica_mover($1, $2)`, [clinF, redeY.id]), { manter: true });
+  check(G25, 'unidade movida para outra rede sai do convite pendente, e o aviso continua', (await situacaoDo(duas)) === `pendente:${clinM}` && (await naoLidas()) === 1, `${await situacaoDo(duas)} avisos ${await naoLidas()}`);
+  await db.query('ROLLBACK TO SAVEPOINT convites');
+  const soFilial = await convidar([clinF]);
+  const deOutraRede = await convidar([clinY], redeY.id, adminY);
+  await como(dono, () => um(`SELECT public.saas_clinica_mover($1, $2)`, [clinF, redeY.id]), { manter: true });
+  const comOutro = [await situacaoDo(soFilial), await situacaoDo(deOutraRede), await naoLidas()];
+  check(G25, 'convite que ficou sem unidade é cancelado; com outro convite esperando, o aviso não some', comOutro[0].startsWith('cancelado') && comOutro[1] === `pendente:${clinY}` && comOutro[2] > 0, JSON.stringify(comOutro));
+  await db.query('ROLLBACK TO SAVEPOINT convites');
+
+  const definir = (quem, prof, clinicas, modulos = ['agenda'], rede = redeW.id, opcoes) => como(quem, async () => {
+    const r = (await um(`SELECT public.saas_acesso_definir($1, $2, $3::bigint[], $4::text[]) AS r`, [prof, rede, clinicas, modulos])).r;
+    const v = await rows(`SELECT clinica_id::int AS c, convidado FROM public.profissionais_clinicas WHERE profissional_id = $1 ORDER BY 1`, [prof]);
+    const p = await rows(`SELECT clinica_id::int AS c, modulo FROM public.permissoes_modulos WHERE profissional_id = $1 AND pode_acessar ORDER BY 1, 2`, [prof]);
+    return { ...r, v, p };
+  }, opcoes);
+  check(G25, 'só o dono da plataforma define as unidades de alguém', (await definir(adminM, nasDuas.prof, [clinM, clinF]))?.codigo === '42501');
+  const entrou = await definir(dono, nasDuas.prof, [clinM, clinF], ['agenda', 'financeiro']);
+  check(G25, 'quem é da casa entra na unidade nova como da casa, com os módulos pedidos',
+    JSON.stringify(entrou?.entrou) === JSON.stringify([clinF]) && entrou.v.every((x) => x.convidado === false) && entrou.p.filter((x) => x.c === clinF).map((x) => x.modulo).join() === 'agenda,financeiro', JSON.stringify(entrou));
+  await db.query(`INSERT INTO public.profissionais_clinicas (profissional_id, clinica_id, convidado) VALUES ($1, $2, true)`, [adminY.prof, clinM]);
+  const visita = await definir(dono, adminY.prof, [clinM, clinF]);
+  check(G25, 'convidado de outra rede continua convidado na unidade nova',
+    visita?.convidado === true && visita.v.filter((x) => [clinM, clinF].includes(x.c)).every((x) => x.convidado === true), JSON.stringify(visita));
+  check(G25, 'quem não entra na rede não é incluído por aqui', (await definir(dono, comumY.prof, [clinF]))?.dica === 'fora_da_rede');
+  check(G25, 'unidade de outra rede é recusada', (await definir(dono, nasDuas.prof, [clinM, clinX]))?.dica === 'unidade_de_outra_rede');
+  check(G25, 'a matriz não fica sem administrador', (await definir(dono, adminM.prof, [clinF]))?.dica === 'ultimo_administrador');
+  const vazio = await definir(dono, nasDuas.prof, []);
+  check(G25, 'lista vazia tira a pessoa da rede inteira', vazio?.v?.length === 0 && vazio?.p?.length === 0, JSON.stringify(vazio));
+  await db.query('SAVEPOINT plano');
+  const planoCurto = await um(`SELECT codigo, limite_profissionais FROM public.planos_saas WHERE limite_profissionais IS NOT NULL ORDER BY limite_profissionais LIMIT 1`);
+  if (planoCurto) {
+    await db.query(`UPDATE public.redes SET plano = $2 WHERE id = $1`, [redeW.id, planoCurto.codigo]);
+    const noLimite = await definir(dono, nasDuas.prof, [clinM, clinF]);
+    check(G25, 'quem já está na rede não ocupa vaga nova do plano', JSON.stringify(noLimite?.entrou) === JSON.stringify([clinF]), JSON.stringify(noLimite));
+  }
+  await db.query('ROLLBACK TO SAVEPOINT plano');
+  const detalhe = (await como(dono, () => um(`SELECT public.saas_rede_detalhe($1) AS r`, [redeW.id])))?.r;
+  const noDetalhe = detalhe?.profissionais?.find((p) => Number(p.id) === adminY.prof);
+  check(G25, 'o painel mostra quem é convidado e qual é a matriz', noDetalhe?.clinicas_rede?.[0]?.convidado === true && noDetalhe?.clinicas_rede?.[0]?.is_matriz === true, JSON.stringify(noDetalhe?.clinicas_rede));
+
+  // ==================================================================
+  // 26. Paciente, consulta e lançamento na clínica certa
+  // ==================================================================
+  const G26 = 'Paciente e unidade';
+  const pacM = (await um(`INSERT INTO public.pacientes (nome, clinica_id) VALUES ('RLS Paciente M', $1) RETURNING id`, [clinM])).id;
+  await db.query(`INSERT INTO public.profissionais_clinicas (profissional_id, clinica_id) VALUES ($1, $2)`, [adminM.prof, clinF]);
+  await db.query(`INSERT INTO public.permissoes_modulos (profissional_id, clinica_id, modulo, pode_acessar) SELECT $1, c, m, true FROM unnest($2::bigint[]) AS c, unnest(ARRAY['ficha_paciente', 'agenda']) AS m ON CONFLICT (profissional_id, clinica_id, modulo) DO UPDATE SET pode_acessar = true`, [adminY.prof, [clinM]]);
+  const mover = (quem, clinica) => como(quem, async () => {
+    const r = await db.query(`UPDATE public.pacientes SET clinica_id = $2 WHERE id = $1`, [pacM, clinica]);
+    return { linhas: r.rowCount };
+  });
+  check(G26, 'administrador move o paciente para outra unidade da rede', (await mover(adminM, clinF))?.linhas === 1);
+  const aviso = await como(adminM, async () => {
+    await db.query(`UPDATE public.pacientes SET clinica_id = $2 WHERE id = $1`, [pacM, clinF]);
+    await limparClaims();
+    return um(`SELECT x.clinica_id::int AS clinica, x.excluido_em < p.updated_at AS antes FROM public.sync_exclusoes x JOIN public.pacientes p ON p.id::text = x.linha_id WHERE x.tabela = 'pacientes' AND x.linha_id = $1::text`, [pacM]);
+  });
+  check(G26, 'os computadores da unidade antiga são avisados, com carimbo anterior ao do cadastro', aviso?.clinica === clinM && aviso?.antes === true, JSON.stringify(aviso));
+  check(G26, 'convidado não leva o paciente para a clínica dele', (await mover(adminY, clinY))?.dica === 'transferencia_nao_permitida');
+  await db.query(`INSERT INTO public.profissionais_clinicas (profissional_id, clinica_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [nasDuas.prof, clinF]);
+  await db.query(`INSERT INTO public.permissoes_modulos (profissional_id, clinica_id, modulo, pode_acessar) SELECT $1, c, 'ficha_paciente', true FROM unnest($2::bigint[]) AS c ON CONFLICT (profissional_id, clinica_id, modulo) DO UPDATE SET pode_acessar = true`, [nasDuas.prof, [clinM, clinF]]);
+  check(G26, 'quem não é administrador não move, nem dentro da rede', (await mover(nasDuas, clinF))?.dica === 'transferencia_nao_permitida');
+
+  const marcar = (quem, prof) => como(quem, () => db.query(`INSERT INTO public.agendamentos (paciente_id, clinica_id, profissional_id, data_hora) VALUES ($1, $2, $3, now())`, [pacX, clinX, prof]));
+  check(G26, 'consulta não vai para profissional de outra rede', (await marcar(comumX, adminM.prof))?.dica === 'profissional_de_fora');
+  check(G26, 'nem para quem não trabalha na clínica', (await marcar(comumX, semClinica.prof))?.dica === 'profissional_de_fora');
+  check(G26, 'vai para colega da clínica', (await marcar(comumX, adminX.prof))?.rowCount === 1);
+  const exColega = await criarPessoa('ex-colega', 'comum');
+  const agAntigo = await um(`INSERT INTO public.agendamentos (paciente_id, clinica_id, profissional_id, data_hora, status) VALUES ($1, $2, $3, now(), 'agendado') RETURNING id`, [pacX, clinX, exColega.prof]);
+  check(G26, 'consulta antiga de quem saiu continua editável', (await linhas(comumX, `UPDATE public.agendamentos SET status = 'cancelado' WHERE id = $1`, [agAntigo.id])) === 1);
+  const nomeDe = async (quem) => (await como(quem, () => rows(`SELECT nome FROM public.profissionais WHERE id = $1`, [exColega.prof]))).length;
+  await db.query(`INSERT INTO public.google_bloqueios (profissional_id, google_event_id, inicio, fim) VALUES ($1, 'ex-rls', now(), now() + interval '1 hour')`, [exColega.prof]);
+  check(G26, 'o nome de quem saiu continua nos registros da clínica; outra clínica não vê, e os horários dele no Google ficam fechados',
+    (await nomeDe(comumX)) === 1 && (await nomeDe(comumY)) === 0
+      && (await como(comumX, () => rows(`SELECT 1 FROM public.google_bloqueios WHERE profissional_id = $1`, [exColega.prof]))).length === 0);
+  check(G26, 'e o aplicativo pode reenviar a mesma linha',
+    (await linhas(comumX, `INSERT INTO public.agendamentos (id, paciente_id, clinica_id, profissional_id, data_hora, status) SELECT id, paciente_id, clinica_id, profissional_id, data_hora, 'faltou' FROM public.agendamentos WHERE id = $1 ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, profissional_id = EXCLUDED.profissional_id RETURNING id`, [agAntigo.id])) === 1);
+
+  check(G26, 'débito não é gravado com a clínica de outra rede',
+    (await como(porModulo.financeiro, () => db.query(`INSERT INTO public.paciente_debitos (paciente_id, clinica_id, descricao, valor) VALUES ($1, $2, 'x', 1)`, [pacX, clinY])))?.dica === 'clinica_do_paciente');
+  check(G26, 'tratamento também não',
+    (await como(porModulo.ficha_paciente, () => db.query(`INSERT INTO public.paciente_tratamentos (paciente_id, clinica_id, procedimento) VALUES ($1, $2, 'x')`, [pacX, clinY])))?.dica === 'clinica_do_paciente');
+  const caixaF = await criarPessoa('caixa-filial', 'comum');
+  await db.query(`INSERT INTO public.profissionais_clinicas (profissional_id, clinica_id) VALUES ($1, $2)`, [caixaF.prof, clinF]);
+  await db.query(`INSERT INTO public.permissoes_modulos (profissional_id, clinica_id, modulo, pode_acessar) VALUES ($1, $2, 'financeiro', true)`, [caixaF.prof, clinF]);
+  await db.query(`INSERT INTO public.paciente_debitos (paciente_id, clinica_id, descricao, valor, status) VALUES ($1, $2, 'RLS na filial', 5, 'pago')`, [pacM, clinF]);
+  const caixa = await como(caixaF, () => rows(`SELECT d.descricao, p.nome FROM public.paciente_debitos d LEFT JOIN public.pacientes p ON p.id = d.paciente_id`));
+  check(G26, 'o caixa da filial vê o que recebeu de paciente cadastrado na matriz, sem abrir o cadastro dele', caixa.length === 1 && caixa[0].nome === null, JSON.stringify(caixa));
+
+  // ==================================================================
+  // 27. WhatsApp: autor e registro de envio
+  // ==================================================================
+  const G27 = 'WhatsApp: autor';
+  const agendou = await como(comumX, () => um(`INSERT INTO public.whatsapp_agendadas (clinica_id, telefone, texto, enviar_em, criado_por) VALUES ($1, '5511', 'RLS autor', now(), $2) RETURNING id, criado_por`, [clinX, adminX.sub]), { manter: true });
+  check(G27, 'a mensagem agendada guarda quem agendou, não quem a tela disser', agendou?.criado_por === comumX.sub, JSON.stringify(agendou));
+  const cancelada = await como(adminX, () => um(`UPDATE public.whatsapp_agendadas SET status = 'cancelada', criado_por = auth.uid() WHERE id = $1 RETURNING criado_por`, [agendou.id]));
+  check(G27, 'cancelar não muda o autor', cancelada?.criado_por === comumX.sub, JSON.stringify(cancelada));
+  const reescreveu = await como(adminX, () => um(`UPDATE public.whatsapp_agendadas SET texto = 'outro' WHERE id = $1 RETURNING criado_por`, [agendou.id]));
+  check(G27, 'quem troca o texto passa a responder por ele', reescreveu?.criado_por === adminX.sub, JSON.stringify(reescreveu));
+  const mandou = await como(comumX, () => um(`INSERT INTO public.whatsapp_mensagens (clinica_id, chat_id, texto, de_mim, criado_por) VALUES ($1, 'x', 'oi', true, $2) RETURNING criado_por`, [clinX, adminX.sub]));
+  check(G27, 'a mensagem enviada também', mandou?.criado_por === comumX.sub, JSON.stringify(mandou));
+  const trocaChave = await como(comumX, () => db.query(`UPDATE public.whatsapp_envios SET chave = 'rls:trocada' WHERE id = $1`, [d.envio]));
+  check(G27, 'a chave de um envio não muda (o lembrete sairia de novo)', trocaChave?.dica === 'envio_registrado', JSON.stringify(trocaChave));
+  check(G27, 'o estado do envio muda', (await linhas(comumX, `UPDATE public.whatsapp_envios SET status = 'falha' WHERE id = $1`, [d.envio])) === 1);
+
+  // ==================================================================
+  // 28. Auditoria
+  // ==================================================================
+  const G28 = 'Auditoria';
+  const forjada = await como(comumX, async () => {
+    await db.query(`INSERT INTO public.audit_log (id, user_id, profissional_nome, acao, entidade, criado_em, detalhes) VALUES (999999999999, $1, 'Outro nome', 'editou', 'paciente', '2020-01-01', '{"origem":"banco","x":1}'::jsonb)`, [adminX.sub]);
+    await limparClaims();
+    return um(`SELECT id::text, user_id, profissional_nome, criado_em > now() - interval '1 minute' AS agora, detalhes FROM public.audit_log WHERE acao = 'editou' AND user_id = $1 ORDER BY id DESC LIMIT 1`, [comumX.sub]);
+  });
+  check(G28, 'registro vindo da tela leva autor, nome, hora e número do banco e a marca de origem',
+    forjada?.profissional_nome === 'RLS comum-x' && forjada?.agora === true && forjada?.id !== '999999999999' && forjada?.detalhes?.origem === 'tela' && forjada?.detalhes?.x === 1, JSON.stringify(forjada));
+  check(G28, 'a hora que o computador informou fica guardada ao lado, sem virar a hora do registro', String(forjada?.detalhes?.feito_em || '').startsWith('2020-01-01') || String(forjada?.detalhes?.feito_em || '').startsWith('2019-12-31'), JSON.stringify(forjada?.detalhes));
+  const doApp = await como(comumX, async () => {
+    const enviar = () => db.query(`INSERT INTO public.audit_log (id, acao, entidade, criado_em) VALUES (-990099, 'visualizou', 'paciente', now() - interval '2 hours')`);
+    await enviar();
+    await db.query('SAVEPOINT reenvio');
+    const segunda = await enviar().then(() => 'entrou de novo', (e) => e.code);
+    await db.query('ROLLBACK TO SAVEPOINT reenvio');
+    await limparClaims();
+    return { segunda, ...(await um(`SELECT count(*)::int AS n, max(user_id::text) AS quem FROM public.audit_log WHERE id = -990099`)) };
+  });
+  check(G28, 'o que o aplicativo envia depois entra uma vez só, no nome de quem está logado', doApp?.n === 1 && doApp?.quem === comumX.sub && doApp?.segunda === '23505', JSON.stringify(doApp));
+  const auditou = async (quem, sql, params, entidade) => como(quem, async () => {
+    await db.query(sql, params);
+    await limparClaims();
+    return rows(`SELECT acao, entidade_id, detalhes, profissional_nome FROM public.audit_log WHERE entidade = $1 AND user_id = $2 AND NOT (coalesce(detalhes, '{}'::jsonb) ? 'origem') ORDER BY id`, [entidade, quem.sub]);
+  });
+  const aVinculo = await auditou(adminX, `DELETE FROM public.profissionais_clinicas WHERE profissional_id = $1 AND clinica_id = $2`, [comumX.prof, clinX], 'profissionais_clinicas');
+  check(G28, 'vínculo apagado fica registrado', aVinculo.at?.(-1)?.acao === 'delete' && Number(aVinculo.at(-1).detalhes.antes.profissional_id) === comumX.prof, JSON.stringify(aVinculo));
+  const aPerm = await auditou(adminX,
+    `INSERT INTO public.permissoes_modulos (profissional_id, clinica_id, modulo, pode_acessar) SELECT $1, $2, m, m = 'financeiro' FROM unnest(ARRAY['agenda', 'conversas', 'financeiro', 'loja']) AS m
+     ON CONFLICT (profissional_id, clinica_id, modulo) DO UPDATE SET pode_acessar = EXCLUDED.pode_acessar`, [comumX.prof, clinX], 'permissoes_modulos');
+  check(G28, 'permissões trocadas de uma vez viram uma linha com o que ligou e o que desligou',
+    aPerm.some?.((l) => l.acao === 'insert' && l.detalhes.ligou.join() === 'financeiro') && aPerm.some((l) => l.acao === 'update' && l.detalhes.desligou.join() === 'agenda,conversas'), JSON.stringify(aPerm));
+  const aNivel = await auditou(adminX, `UPDATE public.profissionais SET nivel_acesso = 'admin', cpf = '1' WHERE id = $1`, [comumX.prof], 'profissionais');
+  check(G28, 'nível de acesso registrado, sem copiar documento nem endereço',
+    aNivel.at?.(-1)?.detalhes?.antes?.nivel_acesso === 'comum' && aNivel.at(-1).detalhes.depois.nivel_acesso === 'admin' && !JSON.stringify(aNivel).includes('cpf'), JSON.stringify(aNivel));
+  const aMudou = await auditou(adminM, `UPDATE public.pacientes SET clinica_id = $2 WHERE id = $1`, [pacM, clinF], 'pacientes');
+  check(G28, 'troca de unidade do paciente registrada, sem dado do paciente',
+    Number(aMudou.at?.(-1)?.detalhes?.depois?.clinica_id) === clinF && !JSON.stringify(aMudou).includes('RLS Paciente'), JSON.stringify(aMudou));
+
+  // ==================================================================
+  // 29. Arquivos, aplicativo e servidor
+  // ==================================================================
+  const G29 = 'Arquivos e aplicativo';
+  const caminho = async (quem, nome) => (await como(quem, () => um(`SELECT public.storage_caminho_permitido($1) AS ok`, [nome])))?.ok;
+  check(G29, 'documento e foto de HOF só para quem tem a ficha; foto de perfil para a equipe',
+    (await caminho(porModulo.financeiro, `pacientes/${pacX}/documentos/x.pdf`)) === false && (await caminho(porModulo.financeiro, `pacientes/${pacX}/hof/x.jpg`)) === false
+      && (await caminho(porModulo.financeiro, `pacientes/${pacX}/avatar.jpg`)) === true && (await caminho(porModulo.ficha_paciente, `pacientes/${pacX}/documentos/x.pdf`)) === true);
+  check(G29, 'caminho torto não dá erro, só não abre', (await caminho(comumX, 'pacientes/abc/x')) === false && (await caminho(comumX, 'clinicas/xyz/logo.png')) === false && (await caminho(comumX, '')) === false);
+  await db.query(`INSERT INTO storage.objects (bucket_id, name) VALUES ('arquivos_ortus', $1)`, [`pacientes/${pacX}/documentos/rls.pdf`]);
+  check(G29, 'arquivo não se apaga direto no bucket, nem pelo administrador (só pela rota do servidor)', await barrado(adminX, `DELETE FROM storage.objects WHERE bucket_id = 'arquivos_ortus'`));
+  const acesso = (await como(adminX, () => um(`SELECT public.acesso_do_aplicativo() AS r`)))?.r;
+  check(G29, 'o aplicativo recebe as clínicas e os módulos: tudo onde administra, os do convite onde é convidado',
+    acesso?.ativo === true && JSON.stringify(acesso?.clinicas?.[clinX]) === '["*"]' && acesso?.clinicas?.[clinY]?.includes('agenda') && !acesso.clinicas[clinY].includes('*'), JSON.stringify(acesso));
+  check(G29, 'só o servidor pergunta se a clínica aceita gravação', (await como(comumX, () => db.query(`SELECT public.clinica_aceita_escrita($1)`, [clinX])))?.codigo === '42501');
+  check(G29, 'ninguém escreve na auditoria do banco pela função interna',
+    (await como(adminX, () => db.query(`SELECT public.auditoria_registrar('delete', 'pacientes', '1', '{}'::jsonb)`)))?.codigo === '42501');
+  // Cópia de segurança (20261227): só o servidor tira e devolve; nem o dono logado mexe pela API.
+  if ((await um(`SELECT to_regprocedure('public.backup_fotografar(text,text)') IS NOT NULL OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'backup_devolver') AS tem`)).tem) {
+    const abertas = await rows(`
+      SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'public' AND p.proname LIKE 'backup\\_%' AND has_function_privilege('authenticated', p.oid, 'EXECUTE') ORDER BY 1`);
+    check(G29, 'cópia de segurança só pelo servidor: ninguém logado tira nem devolve', abertas.length === 0, abertas.map((f) => f.proname).join(', '));
+    await db.query(`INSERT INTO public.backups (tipo, observacao) VALUES ('manual', 'RLS')`);
+    check(G29, 'nem o dono logado apaga uma cópia', await barrado(dono, `DELETE FROM public.backups WHERE observacao = 'RLS'`));
+  }
+  const extras = await rows(`SELECT table_name, privilege_type FROM information_schema.role_table_grants WHERE table_schema = 'public' AND grantee IN ('anon', 'authenticated') AND privilege_type IN ('TRUNCATE', 'TRIGGER', 'REFERENCES')`);
+  check(G29, 'a API só tem ler, incluir, alterar e apagar', extras.length === 0, extras.map((e) => `${e.table_name}.${e.privilege_type}`).join(', '));
+
+  // ==================================================================
+  // 30. O registro fica na rede dele
+  // ==================================================================
+  const G30 = 'Registro fica na rede';
+  // Trabalha nas duas redes: administra a clínica X e tem todos os módulos, como convidada, na Y.
+  const nasDuasRedes = await criarPessoa('duas-redes', 'admin');
+  await db.query(`INSERT INTO public.profissionais_clinicas (profissional_id, clinica_id, convidado) VALUES ($1, $2, false), ($1, $3, true)`, [nasDuasRedes.prof, clinX, clinY]);
+  await db.query(`INSERT INTO public.permissoes_modulos (profissional_id, clinica_id, modulo, pode_acessar) SELECT $1, $2, m, true FROM unnest($3::text[]) AS m`, [nasDuasRedes.prof, clinY, MODULOS]);
+  const comLinha = [];
+  const levou = [];
+  for (const { t, tipo } of await rows(`
+    SELECT c.relname AS t, format_type(a.atttypid, NULL) AS tipo FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'clinica_id' AND NOT a.attisdropped
+     WHERE n.nspname = 'public' AND c.relkind = 'r' AND EXISTS (SELECT 1 FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = c.relname AND p.cmd IN ('UPDATE', 'ALL')) ORDER BY 1`)) {
+    const minha = (await um(`SELECT ctid::text AS lugar FROM public.${t} WHERE clinica_id = $1::${tipo} LIMIT 1`, [String(clinX)]))?.lugar;
+    if (!minha) continue;
+    comLinha.push(t);
+    for (const destino of [String(clinY), null]) {
+      const r = await como(nasDuasRedes, () => rows(`UPDATE public.${t} SET clinica_id = $1::${tipo} WHERE ctid = $2::tid RETURNING clinica_id::text AS c`, [destino, minha]));
+      if (!r.erro && r.some((x) => x.c !== String(clinX))) levou.push(`${t} → ${destino ? 'outra rede' : 'nenhuma'}`);
+    }
+  }
+  check(G30, `quem trabalha em duas redes não muda registro nenhum de uma para a outra, nem o deixa sem clínica (${comLinha.length} tabelas com linha)`, comLinha.length >= 25 && levou.length === 0, `${comLinha.length} tabelas; saíram: ${levou.join(', ')}`);
+  // Levando junto um paciente da outra clínica, quem segura é a regra da rede.
+  const levarJunto = {
+    agendamentos: `profissional_id = NULL, encaixe = true, paciente_id = '${pacY}' WHERE id = ${d.agLembrete}`, paciente_debitos: `paciente_id = '${pacY}' WHERE id = ${d.deb}`, paciente_tratamentos: `paciente_id = '${pacY}' WHERE id = '${d.trat}'`,
+    orcamentos: `paciente_id = '${pacY}', profissional_id = NULL, comercial_id = NULL WHERE id = '${d.orc}'`, kanban_cartoes: `paciente_id = '${pacY}' WHERE id = ${d.cartao}`, tarefas: `paciente_id = '${pacY}', responsavel_id = NULL WHERE id = '${d.tarefa}'`,
+  };
+  const dicas = {};
+  for (const [t, resto] of Object.entries(levarJunto)) dicas[t] = (await como(nasDuasRedes, () => db.query(`UPDATE public.${t} SET clinica_id = ${clinY}, ${resto}`)))?.dica;
+  dicas.paciente_documentos = (await como(nasDuasRedes, () => db.query(`UPDATE public.paciente_documentos SET paciente_id = $2 WHERE id = $1`, [d.doc, pacY])))?.dica;
+  check(G30, 'nem levando junto para um paciente da outra clínica, e o arquivo do paciente também não troca', Object.values(dicas).every((x) => x === 'outra_rede'), JSON.stringify(dicas));
+  const agM = (await um(`INSERT INTO public.agendamentos (paciente_id, clinica_id, data_hora, procedimento, status) VALUES ($1, $2, now() + interval '50 days', 'RLS', 'agendado') RETURNING id`, [pacM, clinM])).id;
+  const tarefaM = (await um(`INSERT INTO public.tarefas (clinica_id, titulo) VALUES ($1, 'RLS') RETURNING id`, [clinM])).id;
+  check(G30, 'mudar de unidade dentro da rede continua valendo', (await linhas(adminM, `UPDATE public.agendamentos SET clinica_id = $2 WHERE id = $1`, [agM, clinF])) === 1 && (await linhas(adminM, `UPDATE public.tarefas SET clinica_id = $2 WHERE id = $1`, [tarefaM, clinF])) === 1);
+  check(G30, 'o dono da plataforma e o servidor corrigem a clínica de um registro', (await linhas(dono, `UPDATE public.tarefas SET clinica_id = $2 WHERE id = $1`, [tarefaM, clinX])) === 1);
+  // Relato ao suporte aponta para a unidade e fica sem ela quando a unidade some: a trava não segura a exclusão.
+  await db.query('SAVEPOINT relato');
+  await db.query(`INSERT INTO public.relatos_suporte (tipo, assunto, descricao, autor_user_id, autor_nome, clinica_id) VALUES ('bug', 'RLS', 'x', $1, 'RLS', $2)`, [adminF.sub, clinF]);
+  await db.query(`DELETE FROM public.paciente_debitos WHERE clinica_id = $1`, [clinF]);
+  const comRelato = await linhas(adminF, `DELETE FROM public.clinicas WHERE id = $1`, [clinF]);
+  await db.query('ROLLBACK TO SAVEPOINT relato');
+  check(G30, 'excluir uma unidade vazia não esbarra no que apontava para ela', comRelato === 1, JSON.stringify(comRelato));
+
+  // ==================================================================
+  // 31. O número é do banco
+  // ==================================================================
+  const G31 = 'Número do registro';
+  const proximo = async (t) => Number((await um(`SELECT coalesce(pg_sequence_last_value(pg_get_serial_sequence('public.${t}', 'id')::regclass), 0) AS n`)).n);
+  const cont = await proximo('agendamentos');
+  const daVizinha = await como(comumY, () => rows(`INSERT INTO public.agendamentos (id, paciente_id, clinica_id, data_hora, status) SELECT $1::bigint + g, $2, $3, now() + interval '70 days', 'cancelado' FROM generate_series(1000, 1003) g RETURNING id`, [cont, pacY, clinY]), { manter: true });
+  const daMinha = await como(comumX, () => rows(`INSERT INTO public.agendamentos (paciente_id, clinica_id, data_hora, status) VALUES ($1, $2, now() + interval '71 days', 'agendado') RETURNING id`, [pacX, clinX]));
+  check(G31, 'número que ainda não saiu volta para a sequência, e as outras clínicas continuam marcando', !daVizinha.erro && daVizinha.every((l) => Number(l.id) <= cont + 10) && daMinha.length === 1, JSON.stringify([cont, daVizinha, daMinha]));
+  const avisos0 = await proximo('notificacoes');
+  const deQuemSaiu = await como(saiu, () => rows(`INSERT INTO public.notificacoes (id, user_id, titulo) SELECT $1::bigint + g, auth.uid(), 'x' FROM generate_series(500, 502) g RETURNING id`, [avisos0]), { manter: true });
+  check(G31, 'vale também para o aviso que a pessoa grava para si', !deQuemSaiu.erro && deQuemSaiu.every((l) => Number(l.id) <= avisos0 + 10), JSON.stringify([avisos0, deQuemSaiu]));
+  const negativo = await como(comumX, async () => {
+    const enviar = (extra) => um(`INSERT INTO public.agendamentos (id, paciente_id, clinica_id, data_hora, observacoes) VALUES (-880011, $1, $2, now() + interval '72 days', $3) ON CONFLICT (id) DO UPDATE SET observacoes = EXCLUDED.observacoes RETURNING id, observacoes`, [pacX, clinX, extra]);
+    return [await enviar('um'), await enviar('dois')];
+  });
+  check(G31, 'o negativo do aplicativo de computador fica, e o reenvio acha a mesma linha', Number(negativo?.[0]?.id) === -880011 && Number(negativo?.[1]?.id) === -880011 && negativo[1].observacoes === 'dois', JSON.stringify(negativo));
+  const mesma = await como(comumX, () => um(`INSERT INTO public.agendamentos (id, paciente_id, clinica_id, data_hora) VALUES ($1, $2, $3, now() + interval '73 days') ON CONFLICT (id) DO UPDATE SET observacoes = 'reenviada' RETURNING id, observacoes`, [agX, pacX, clinX]));
+  const trocado = await como(comumX, () => um(`UPDATE public.agendamentos SET id = $2 WHERE id = $1 RETURNING id`, [agX, cont + 5000]));
+  check(G31, 'reenviar um registro que existe acha o mesmo, e o número dele não muda depois', Number(mesma?.id) === agX && mesma.observacoes === 'reenviada' && Number(trocado?.id) === agX, JSON.stringify([mesma, trocado]));
+
+  // ==================================================================
+  // 32. O que uma recusa conta, e o lembrete da consulta alheia
+  // ==================================================================
+  const G32 = 'Recusa sem detalhe de outra clínica';
+  await db.query(`UPDATE public.agendamentos SET data_hora = date_trunc('hour', now()) + interval '80 days', duracao_minutos = 60 WHERE id = $1`, [agX]);
+  const perguntar = async (quem, clinica, paciente, dias) => { const r = await como(quem, () => db.query(`INSERT INTO public.agendamentos (paciente_id, clinica_id, profissional_id, data_hora, duracao_minutos) VALUES ($1, $2, $3, date_trunc('hour', now()) + $4::int * interval '1 day', 5)`, [paciente, clinica, adminX.prof, dias])); return `${r?.codigo}:${r?.dica || ''}`; };
+  const [naPropria, naAlheia] = [[await perguntar(comumF, clinF, null, 80), await perguntar(comumF, clinF, null, 81)], [await perguntar(comumF, clinX, null, 80), await perguntar(comumF, clinX, null, 81)]];
+  check(G32, 'marcar para profissional de outra rede dá a mesma recusa com ele livre ou ocupado', naPropria[0] === naPropria[1] && naAlheia[0] === naAlheia[1] && !/horario_ocupado/.test([...naPropria, ...naAlheia].join()), JSON.stringify([naPropria, naAlheia]));
+  check(G32, 'na própria clínica, o horário ocupado continua sendo avisado', (await perguntar(comumX, clinX, pacX, 80)) === 'P0001:horario_ocupado');
+  await db.query('SAVEPOINT suspensa');
+  const gravarTarefa = async (quem) => { const r = await como(quem, () => db.query(`INSERT INTO public.tarefas (clinica_id, titulo) VALUES ($1, 'x')`, [clinY])); return r?.codigo || 'gravou'; };
+  const emDia = await gravarTarefa(comumF);
+  const planoY = (await um(`INSERT INTO public.planos (clinica_id, nome, tipo) VALUES ($1, 'RLS da X', 'convenio') RETURNING id`, [clinX])).id;
+  await db.query(`UPDATE public.pacientes SET plano_id = $2 WHERE id = $1`, [pacY, planoY]);
+  await db.query(`UPDATE public.redes SET ativa = false WHERE id = $1`, [redeY.id]);
+  const suspensa = await gravarTarefa(comumF);
+  const daCasa = await gravarTarefa(comumY);
+  const limpaOMeu = await linhas(comumX, `DELETE FROM public.planos WHERE id = $1`, [planoY]);
+  const limpaOMeuAdmin = await linhas(porModulo.configuracoes, `DELETE FROM public.planos WHERE id = $1`, [planoY]);
+  await db.query('ROLLBACK TO SAVEPOINT suspensa');
+  check(G32, 'só quem entra na clínica fica sabendo que a assinatura dela está suspensa', emDia === suspensa && emDia === '42501' && daCasa === 'PT402', JSON.stringify({ emDia, suspensa, daCasa }));
+  check(G32, 'excluir o que é da própria clínica não esbarra na assinatura de outra que apontava para ele', limpaOMeu === 0 && limpaOMeuAdmin === 1, JSON.stringify([limpaOMeu, limpaOMeuAdmin]));
+  const marcarLembrete = (quem, clinica, ag, canal = 'email') => como(quem, () => um(`INSERT INTO public.lembretes_agenda (agendamento_id, clinica_id, canal, lote) VALUES ($1, $2, $3, 'forjado') ON CONFLICT (agendamento_id, canal) DO UPDATE SET enviado_em = now(), lote = 'forjado' RETURNING clinica_id::int AS clinica, lote`, [ag, clinica, canal]));
+  const [deFora, proprio] = [await marcarLembrete(comumY, clinY, agX), await marcarLembrete(comumX, clinX, agX)];
+  check(G32, 'só a clínica da consulta marca o lembrete dela, e o resumo do lote é do servidor', deFora?.dica === 'outra_clinica' && proprio?.clinica === clinX && proprio.lote === null, JSON.stringify([deFora, proprio]));
+  await db.query('SAVEPOINT marca');
+  await db.query(`UPDATE public.agendamentos SET clinica_id = $2 WHERE id = $1`, [agM, clinF]);
+  const daAntiga = await marcarLembrete(adminM, clinM, agM);
+  await db.query('ROLLBACK TO SAVEPOINT marca');
+  check(G32, 'na mesma rede a marca vai para a unidade em que a consulta está', daAntiga?.clinica === clinF, JSON.stringify(daAntiga));
+
+  // ==================================================================
+  // 33. Convite de quem perdeu o acesso, paciente sem unidade, prótese de paciente transferido
+  // ==================================================================
+  const G33 = 'Convite, paciente e prótese';
+  const deQuemConvidou = async (clinicas, quem) => {
+    const alvo = await criarPessoa(`alvo-${crypto.randomBytes(3).toString('hex')}`, 'comum');
+    const c = (await um(`INSERT INTO public.convites_equipe (rede_id, clinica_ids, convidado_user_id, convidado_profissional_id, convidado_email, convidante_profissional_id, email_confirmado_por) VALUES ($1, $2::bigint[], $3, $4, $5, $6, $3) RETURNING id`,
+      [redeW.id, clinicas, alvo.sub, alvo.prof, alvo.email, quem.prof])).id;
+    return { alvo, c, aceitar: () => como(alvo, async () => (await um(`SELECT public.equipe_responder_convite($1, true) AS r`, [c])).r) };
+  };
+  const chefeF = await criarPessoa('chefe-f', 'admin');
+  await db.query(`INSERT INTO public.profissionais_clinicas (profissional_id, clinica_id) VALUES ($1, $2)`, [chefeF.prof, clinF]);
+  await db.query('SAVEPOINT convidante');
+  const [soF, deF] = [await deQuemConvidou([clinF], chefeF), await deQuemConvidou([clinM, clinF], chefeF)];
+  const tirado = await remover(adminM, chefeF.prof, clinF, { manter: true });
+  check(G33, 'tirar o acesso cancela os convites que a pessoa fez para a unidade e diz quantos', tirado?.convites === 2 && (await situacaoDo(soF.c)).startsWith('cancelado') && (await situacaoDo(deF.c)) === `pendente:${clinM}`, JSON.stringify([tirado, await situacaoDo(soF.c), await situacaoDo(deF.c)]));
+  await db.query('ROLLBACK TO SAVEPOINT convidante');
+  const pelaTela = await deQuemConvidou([clinF], chefeF);
+  await definir(dono, chefeF.prof, [], ['agenda'], redeW.id, { manter: true });
+  check(G33, 'tirado pelo painel, também', (await situacaoDo(pelaTela.c)).startsWith('cancelado'), await situacaoDo(pelaTela.c));
+  await db.query('ROLLBACK TO SAVEPOINT convidante');
+  const aceites = {};
+  for (const [nome, sql] of [['administra', null], ['desligada', 'ativo = false'], ['virou comum', `nivel_acesso = 'comum'`]]) {
+    const x = await deQuemConvidou([clinF], chefeF);
+    if (sql) await db.query(`UPDATE public.profissionais SET ${sql} WHERE id = $1`, [chefeF.prof]);
+    const r = await x.aceitar();
+    aceites[nome] = r?.status || r?.dica;
+    await db.query('ROLLBACK TO SAVEPOINT convidante');
+  }
+  const daMatriz = await (await deQuemConvidou([clinF], adminM)).aceitar();
+  check(G33, 'o convite só vale enquanto quem convidou cuida da unidade', aceites.administra === 'aceito' && aceites.desligada === 'convite_sem_valor' && aceites['virou comum'] === 'convite_sem_valor' && daMatriz?.status === 'aceito', JSON.stringify([aceites, daMatriz]));
+  await db.query('ROLLBACK TO SAVEPOINT convidante');
+
+  const solto = (await um(`INSERT INTO public.pacientes (nome, ficha_medica) VALUES ('RLS sem unidade', '{"texto_livre":"x"}') RETURNING id`)).id;
+  const veSolto = async (quem) => (await como(quem, () => rows(`SELECT 1 FROM public.v_pacientes_lista WHERE id = $1`, [solto]))).length;
+  const porNaClinica = async (quem) => (await como(quem, () => db.query(`UPDATE public.pacientes SET clinica_id = $2, nome = 'RLS na unidade', ficha_medica = '{"texto_livre":"y"}' WHERE id = $1`, [solto, clinX])))?.rowCount;
+  check(G33, 'paciente sem unidade: só o dono da plataforma vê, e põe na certa',
+    (await veSolto(dono)) === 1 && (await porNaClinica(dono)) === 1 && (await veSolto(adminX)) === 0 && (await porNaClinica(adminX)) === 0, JSON.stringify([await veSolto(dono), await porNaClinica(dono), await veSolto(adminX), await porNaClinica(adminX)]));
+  check(G33, 'e ninguém tira a unidade de um paciente, nem o dono', (await como(dono, () => db.query(`UPDATE public.pacientes SET clinica_id = NULL WHERE id = $1`, [pacX])))?.dica === 'transferencia_nao_permitida');
+  const semInformar = await linhas(comumX, `UPDATE public.pacientes SET sexo = 'nao_informar' WHERE id = $1`, [pacX]);
+  check(G33, '"Prefiro não informar" cabe no cadastro, e valor de fora da lista não entra', semInformar === 1 && (await como(comumX, () => db.query(`UPDATE public.pacientes SET sexo = 'qualquer' WHERE id = $1`, [pacX])))?.codigo === '23514', JSON.stringify(semInformar));
+
+  const labF = await criarPessoa('lab-f', 'comum');
+  await db.query(`INSERT INTO public.profissionais_clinicas (profissional_id, clinica_id) VALUES ($1, $2)`, [labF.prof, clinF]);
+  await db.query(`INSERT INTO public.permissoes_modulos (profissional_id, clinica_id, modulo, pode_acessar) VALUES ($1, $2, 'controle_protese', true), ($1, $2, 'ficha_paciente', true)`, [labF.prof, clinF]);
+  const pacDaF = (await um(`INSERT INTO public.pacientes (nome, clinica_id) VALUES ('RLS transferido', $1) RETURNING id`, [clinF])).id;
+  const cartaoF = (await um(`INSERT INTO public.kanban_cartoes (clinica_id, paciente_id, paciente_nome) VALUES ($1::text, $2, 'RLS transferido') RETURNING id`, [clinF, pacDaF])).id;
+  await db.query(`UPDATE public.pacientes SET clinica_id = $2 WHERE id = $1`, [pacDaF, clinM]);
+  const reenviarCartao = (quem) => linhas(quem, `INSERT INTO public.kanban_cartoes (id, clinica_id, paciente_id, paciente_nome, status) VALUES ($1, $2::text, $3, 'RLS transferido', 'lab') ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, clinica_id = EXCLUDED.clinica_id, paciente_id = EXCLUDED.paciente_id`, [cartaoF, clinF, pacDaF]);
+  const [anda, reenvia] = [await linhas(labF, `UPDATE public.kanban_cartoes SET status = 'lab' WHERE id = $1`, [cartaoF]), await reenviarCartao(labF)];
+  check(G33, 'pedido de prótese de paciente que mudou de unidade segue até a entrega onde nasceu, pelo site e pelo aplicativo', anda === 1 && reenvia === 1, JSON.stringify([anda, reenvia]));
+  check(G33, 'e continua recusando paciente de outra rede', (await como(labF, () => db.query(`UPDATE public.kanban_cartoes SET paciente_id = $2 WHERE id = $1`, [cartaoF, pacX])))?.dica === 'clinica_do_paciente');
+
+  // ==================================================================
+  // 34. Cobrança: a data mostrada, a baixa à mão, o aviso e a unidade movida
+  // ==================================================================
+  const G34 = 'Cobrança pelo painel';
+  await db.query('SAVEPOINT cobranca');
+  const difs = [];
+  for (const venc of [1, 10, 15, 28]) {
+    const rede = (await um(`INSERT INTO public.redes (nome, plano, valor_mensal_centavos, dia_vencimento, cobranca_automatica, assinatura_inicio) VALUES ($1, 'essencial', 9700, $2, true, '2031-01-01') RETURNING id`, [`RLS próxima ${venc} ${marca}`, venc])).id;
+    for (const dia of ['2031-03-01', '2031-03-05', '2031-03-11', '2031-03-16', '2031-03-25', '2031-03-26', '2031-03-31']) {
+      await db.query('SAVEPOINT dia');
+      const mostra = (await um(`SELECT public.assinatura_proxima_cobranca($1, $2::date)::text AS p`, [rede, dia])).p;
+      let nasce = null;
+      for (let k = 0; k < 45 && !nasce; k += 1) nasce = (await um(`SELECT public.assinatura_gerar_competencias($2::date + $3::int, $1) AS g`, [rede, dia, k])).g.criadas?.[0]?.vencimento ?? null;
+      if (mostra !== nasce) difs.push(`vence ${venc}, em ${dia}: mostra ${mostra}, nasce ${nasce}`);
+      await db.query('ROLLBACK TO SAVEPOINT dia');
+    }
+  }
+  check(G34, 'a próxima cobrança mostrada é a data da fatura que a rotina cria', difs.length === 0, difs.slice(0, 4).join(' | '));
+  const novaFatura = async (mes) => (await um(`INSERT INTO public.faturas (rede_id, competencia, vencimento, valor_centavos) VALUES ($1, $2::date, $2::date + 9, 9700) RETURNING id`, [redeW.id, mes])).id;
+  const doProvedor = async (f, ref, estado, prov, det) => { const r = (await um(`SELECT public.pagamento_aplicar('mercadopago', $1, $2, $3, $4, $5, 9700, 'BRL', now(), 'pix', 'teste') AS r`, [`${marca}-${ref}`, `fatura_${f}`, estado, prov, det])).r; return `${r.resultado}:${r.motivo || ''}`; };
+  const manual = (sql, params) => como(dono, async () => (await um(`SELECT ${sql} AS r`, params)).r, { manter: true });
+  const f1 = await novaFatura('2032-01-01');
+  await doProvedor(f1, 'a', 'recusado', 'rejected', 'x');
+  await manual(`public.saas_fatura_status($1, 'paga')`, [f1]);
+  const desfez = await manual(`public.saas_fatura_status($1, 'aberta')`, [f1]);
+  const f2 = await novaFatura('2032-02-01');
+  await doProvedor(f2, 'b', 'pendente', 'pending', 'x');
+  await manual(`public.saas_fatura_salvar($1, '2032-02-01', '2032-02-10', 9700, 'paga')`, [redeW.id]);
+  const depoisDoPix = await doProvedor(f2, 'b', 'aprovado', 'approved', 'accredited');
+  const f3 = await novaFatura('2032-03-01');
+  await doProvedor(f3, 'c', 'aprovado', 'approved', 'accredited');
+  await doProvedor(f3, 'c', 'contestado', 'charged_back', 'in_process');
+  await manual(`public.saas_fatura_status($1, 'paga')`, [f3]);
+  const outraFase = await doProvedor(f3, 'c', 'contestado', 'charged_back', 'reimbursed');
+  const f4 = await novaFatura('2032-04-01');
+  await doProvedor(f4, 'd', 'aprovado', 'approved', 'accredited');
+  await manual(`public.saas_fatura_status($1, 'paga')`, [f4]);
+  const protegida = await manual(`public.saas_fatura_status($1, 'aberta')`, [f4]);
+  check(G34, 'baixa feita à mão pode ser desfeita, e a paga pelo provedor não', desfez?.ok === true && /paga pelo provedor/.test(protegida?.erro || ''), JSON.stringify([desfez, protegida]));
+  check(G34, 'dinheiro que chega depois da baixa vai para conferência, e aviso do pagamento antigo não a desfaz', depoisDoPix === 'revisar:duplicado' && /^ignorado/.test(outraFase) && (await faturaAgora(f3)).status === 'paga', JSON.stringify([depoisDoPix, outraFase, await faturaAgora(f3)]));
+
+  const aviso6 = (await um(`INSERT INTO public.assinatura_avisos (rede_id, tipo, tentativas, erro) VALUES ($1, 'acesso_reaberto', 6, 'recusado') RETURNING id`, [redeW.id])).id;
+  const deNovo = await manual(`public.saas_aviso_tentar($1)`, [aviso6]);
+  const naFilaDeNovo = await um(`SELECT tentativas, erro FROM public.assinatura_avisos WHERE id = $1`, [aviso6]);
+  await db.query(`UPDATE public.assinatura_avisos SET enviado_em = now() WHERE id = $1`, [aviso6]);
+  check(G34, '"tentar de novo" devolve as tentativas do aviso que falhou; o que já saiu não volta, e só o dono pode', deNovo?.ok === true && naFilaDeNovo.tentativas === 0 && naFilaDeNovo.erro === null
+    && (await manual(`public.saas_aviso_tentar($1)`, [aviso6]))?.dica === 'aviso_fechado' && (await como(adminX, () => db.query(`SELECT public.saas_aviso_tentar($1)`, [aviso6])))?.codigo === '42501', JSON.stringify([deNovo, naFilaDeNovo]));
+
+  await db.query(`INSERT INTO public.assinatura_pedidos (plano, plano_nome, valor_centavos, clinica_nome, responsavel_nome, email, aceite_termos_em, status, provisionamento_erro, provisionamento_tentativas, criado_em)
+    VALUES ('basico', 'Básico', 9700, 'RLS paga sem conta', 'RLS', $1, now(), 'pago', 'falhou', 8, now() - interval '20 days')`, [`rls-sem-conta-${marca}@ortus.invalid`]);
+  await db.query(`INSERT INTO public.assinatura_pedidos (plano, plano_nome, valor_centavos, clinica_nome, responsavel_nome, email, aceite_termos_em) SELECT 'basico', 'Básico', 9700, 'RLS abandonada', 'RLS', 'rls-ab-' || g || $1, now() FROM generate_series(1, 61) g`, [`-${marca}@ortus.invalid`]);
+  const pendencias = (await como(dono, () => um(`SELECT public.saas_assinaturas_pendencias() AS r`)))?.r;
+  check(G34, 'compra paga e sem conta aparece no painel mesmo com muitas mais novas', pendencias?.pedidos?.length === 60 && pendencias.pedidos.some((p) => p.clinica_nome === 'RLS paga sem conta'), JSON.stringify(pendencias?.pedidos?.length));
+
+  const sozinha = (await um(`INSERT INTO public.redes (nome, plano, valor_mensal_centavos, cobranca_automatica) VALUES ($1, 'essencial', 9700, true) RETURNING id`, [`RLS sozinha ${marca}`])).id;
+  const unica = (await um(`INSERT INTO public.clinicas (nome, rede_id, is_matriz) VALUES ('RLS única', $1, true) RETURNING id`, [sozinha])).id;
+  const mudou = await manual(`public.saas_clinica_mover($1, $2)`, [unica, redeW.id]);
+  const comFilial = await manual(`public.saas_clinica_mover($1, NULL, 'RLS nova casa')`, [clinF]);
+  check(G34, 'mover a única unidade tira a clínica antiga da cobrança automática; com outra unidade lá, a cobrança segue', mudou?.origem_vazia === true && (await redeAgora(sozinha)).cobranca_automatica === false && comFilial?.origem_vazia === false, JSON.stringify([mudou, comFilial]));
+  await db.query('ROLLBACK TO SAVEPOINT cobranca');
+
 } catch (e) {
   check('Suíte', 'a suíte rodou até o fim', false, e.message);
 } finally {

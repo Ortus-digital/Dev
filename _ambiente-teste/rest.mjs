@@ -6,6 +6,9 @@
 
 const q = (nome) => `"${String(nome).replace(/"/g, '""')}"`;
 
+/** O Supabase devolve no máximo 1000 linhas por leitura (db-max-rows). Sem o mesmo corte aqui, lista cortada em produção passa no teste. */
+const MAXIMO_DE_LINHAS = Number(process.env.MAXIMO_DE_LINHAS || 1000);
+
 export class Rest {
   constructor(executar) {
     /** executar(claims, fn(db)) — roda fn numa transação com o papel aplicado. */
@@ -229,6 +232,7 @@ export class Rest {
       let lim = limite != null ? Number(limite) : null;
       let off = offset != null ? Number(offset) : 0;
       if (faixa) { off = Number(faixa[1]); if (faixa[2] !== '') lim = Number(faixa[2]) - off + 1; }
+      lim = Math.min(lim ?? MAXIMO_DE_LINHAS, MAXIMO_DE_LINHAS);
       const sql = `SELECT coalesce(json_agg(row_to_json(r)), '[]'::json)::text AS j FROM (SELECT ${lista} FROM public.${q(tabela)} AS t0 ${where} ${this.ordem(tabela, 't0', busca.get('order'))} ${lim != null ? `LIMIT ${lim}` : ''} ${off ? `OFFSET ${off}` : ''}) r`;
       return this.executar(claims, async (db) => {
         let total = null;
@@ -369,7 +373,10 @@ export function respostaDeErro(e) {
   if (e?.http) return { status: e.http, corpo: e.corpo };
   const code = e?.code || 'XX000';
   let status = 400;
-  if (code === '42501') status = 403;
+  // ERRCODE 'PTxyz' vira o status xyz (é como o banco responde 402 no modo de consulta).
+  const doBanco = /^PT(\d{3})$/.exec(code);
+  if (doBanco) status = Number(doBanco[1]);
+  else if (code === '42501') status = 403;
   else if (code === '23505') status = 409;
   else if (code === '23503') status = 409;
   else if (code === 'P0002') status = 404;

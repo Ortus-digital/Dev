@@ -17,9 +17,19 @@ SUPABASE_SERVICE_ROLE_KEY=...
 ## Aplicar migrations
 
 ```bash
-node scripts/apply-migration.mjs 20260729_lembretes_horarios_recebimento.sql
-node scripts/apply-migration.mjs 20260730_ficha_relacional.sql
+npm run db:pendentes                 # o que falta neste banco
+npm run db:pendentes -- --aplicar    # aplica o que falta, na ordem
 ```
+
+Uma migration aplicada não se repete: cada uma parte do que as anteriores deixaram,
+e uma antiga de novo traz de volta regra de acesso que outra já trocou. Por isso
+`npm run db:migrate` recusa as antigas. O roteiro completo da atualização está em
+[`docs/SEGURANCA.md`](../docs/SEGURANCA.md), seção 7.
+
+As tabelas do início (`pacientes`, `agendamentos`, `clinicas`…) foram criadas no
+painel, então as migrations sozinhas não montam um banco do zero. Para um banco de
+teste, use `node _ambiente-teste/montar-postgres.mjs`; para uma cópia do de
+produção, restaure um backup dele.
 
 Gerar tipos TypeScript (requer Supabase CLI):
 
@@ -38,7 +48,7 @@ node scripts/audit-db.mjs
 | Pasta | Conteúdo |
 |-------|----------|
 | `supabase/migrations/` | DDL versionado (fonte de verdade) |
-| `scripts/` | Ferramentas de audit/apply |
+| `scripts/` | Ferramentas de audit/apply (`conferir-antes`, `migrations-pendentes`, `apply-migration`) |
 | `lib/configClinica.ts` | Config JSON por clínica (`configuracoes_clinica`) |
 | `lib/configKeys.ts` | Chaves tipadas de configuração |
 | `lib/db/` | Repositórios do prontuário relacional (Fase 2) |

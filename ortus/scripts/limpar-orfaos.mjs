@@ -17,7 +17,7 @@
 import pg from 'pg';
 import { createClient } from '@supabase/supabase-js';
 import { DeleteObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
-import { conexaoPg, env, exigir, projectRef } from './_env.mjs';
+import { conexaoPg, env, exigir, exigirMesmoProjeto, projectRef } from './_env.mjs';
 
 const args = process.argv.slice(2);
 const APAGAR = args.includes('--apagar');
@@ -25,6 +25,7 @@ const projetoArg = args.find((a) => a.startsWith('--projeto='))?.split('=').slic
 const UUID = /^pacientes\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\//;
 
 exigir('DATABASE_URL', 'NEXT_PUBLIC_SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY');
+exigirMesmoProjeto();
 const db = new pg.Client(conexaoPg());
 const supa = createClient(env('NEXT_PUBLIC_SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'), { auth: { persistSession: false, autoRefreshToken: false } });
 let s3 = null;

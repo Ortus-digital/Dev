@@ -10,6 +10,10 @@ export const USUARIOS = {
   bia: { email: 'bia.recepcao@maissorriso.test', nome: 'Bia Nunes', cargo: 'Recepcionista', nivel: 'comum' },
   caio: { email: 'caio.admin@bemestar.test', nome: 'Caio Lima', cargo: 'Dentista responsável', nivel: 'admin' },
   dani: { email: 'dani.dentista@bemestar.test', nome: 'Dani Rocha', cargo: 'Dentista', nivel: 'comum' },
+  // Cuida do dinheiro na matriz e só da agenda na filial: serve para conferir módulo por unidade e "Todas as clínicas".
+  fabi: { email: 'fabi.financeiro@maissorriso.test', nome: 'Fabi Moura', cargo: 'Financeiro', nivel: 'comum' },
+  // Conta com vínculo e nenhum módulo ligado (perfil Restrito).
+  rui: { email: 'rui.restrito@maissorriso.test', nome: 'Rui Teles', cargo: 'Auxiliar', nivel: 'comum' },
 };
 
 function diaHora(deslocDias, hora, minuto = 0) {
@@ -59,6 +63,7 @@ export async function semear(sql, hashSenha) {
   await vincular('gabriel', cO); await vincular('juliano', cO);
   await vincular('ana', cA); await vincular('ana', cA2); await vincular('bia', cA);
   await vincular('caio', cB); await vincular('dani', cB);
+  await vincular('fabi', cA); await vincular('fabi', cA2); await vincular('rui', cA);
 
   // Permissões da recepção (membro comum): agenda, ficha do paciente e orçamentos.
   for (const modulo of ['agenda', 'ficha_paciente', 'configuracoes', 'controle_protese', 'financeiro', 'inteligencia', 'marketing', 'estoque', 'loja', 'orcamentos', 'conversas']) {
@@ -73,6 +78,15 @@ export async function semear(sql, hashSenha) {
       [ids.dani.prof, cB.id, modulo, ['agenda', 'ficha_paciente', 'controle_protese', 'inteligencia', 'orcamentos', 'conversas'].includes(modulo)],
     );
   }
+
+  // Os conjuntos por cargo são os de ortus/lib/permissionPresets.ts.
+  const ligar = (chave, c, ligados) => sql(
+    `INSERT INTO public.permissoes_modulos (profissional_id, clinica_id, modulo, pode_acessar)
+     SELECT $1, $2, m, m = ANY ($3::text[]) FROM unnest(ARRAY['agenda', 'ficha_paciente', 'configuracoes', 'controle_protese', 'financeiro', 'inteligencia', 'marketing', 'estoque', 'loja', 'orcamentos', 'conversas']) AS m
+     ON CONFLICT DO NOTHING`, [ids[chave].prof, c.id, ligados]);
+  await ligar('fabi', cA, ['financeiro', 'inteligencia', 'ficha_paciente', 'orcamentos', 'conversas']);
+  await ligar('fabi', cA2, ['agenda', 'conversas']);
+  await ligar('rui', cA, []);
 
   const nomesA = ['Marina Souza Alves', 'Pedro Henrique Costa', 'Luiza Fernandes', 'Rafael Monteiro', 'Camila Duarte Reis', 'João Vitor Mendes', 'Helena Barros', 'Otávio Pires'];
   const nomesB = ['Sofia Carvalho', 'Bruno Teixeira', 'Isabela Moraes', 'Thiago Antunes', 'Laura Pacheco'];

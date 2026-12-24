@@ -1,6 +1,6 @@
 /**
- * Lista e ordem das migrations. Fonte única para o ambiente de teste e para
- * `npm run db:pendentes`.
+ * Lista e ordem das migrations, e o jeito de aplicar. Fonte única para o
+ * ambiente de teste, `npm run db:pendentes` e `npm run db:migrate`.
  *
  * A ordem é a do nome do arquivo, exceto nos dias em que os arquivos dependem
  * uns dos outros fora da ordem alfabética: a de 14/11 é a do checklist de
@@ -9,7 +9,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
+import { ehBancoLocal, projectRef } from './_env.mjs';
 
 export const PASTA = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'supabase', 'migrations');
 
@@ -35,9 +37,59 @@ export function listarMigrations() {
   return fs.readdirSync(PASTA).filter((f) => f.endsWith('.sql')).sort();
 }
 
+/** O nome com que a migration fica registrada no banco. */
+export const idDe = (arquivo) => arquivo.replace(/\.sql$/, '');
+
 /** A migration grava o próprio nome em `ortus_schema_migrations`? (as mais antigas não gravam) */
 export function registraSozinha(arquivo) {
-  const id = arquivo.replace(/\.sql$/, '');
   const sql = fs.readFileSync(path.join(PASTA, arquivo), 'utf8');
-  return sql.includes('ortus_schema_migrations') && sql.includes(`'${id}'`);
+  return sql.includes('ortus_schema_migrations') && sql.includes(`'${idDe(arquivo)}'`);
+}
+
+/** As que este banco já registrou. */
+export async function feitasNoBanco(db) {
+  const { rows } = await db.query(`SELECT to_regclass('public.ortus_schema_migrations') IS NOT NULL AS sim`);
+  return new Set(rows[0].sim ? (await db.query('SELECT id FROM public.ortus_schema_migrations')).rows.map((l) => l.id) : []);
+}
+
+/** Fora do banco de teste, só segue quem disser o nome do projeto: digitando, ou com --projeto=<nome>. */
+export async function confirmarProjeto() {
+  if (ehBancoLocal()) return true;
+  let dito = process.argv.find((a) => a.startsWith('--projeto='))?.slice('--projeto='.length);
+  if (!dito && !process.stdin.isTTY) {
+    console.error(`\nIsto muda o banco de verdade, e aqui não há teclado para confirmar. Rode de novo com --projeto=${projectRef()}`);
+    return false;
+  }
+  if (!dito) {
+    const pergunta = readline.createInterface({ input: process.stdin, output: process.stdout });
+    dito = (await pergunta.question(`\nIsto muda o banco de verdade. Digite o nome do projeto (${projectRef()}) para continuar: `)).trim();
+    pergunta.close();
+  }
+  return dito === projectRef();
+}
+
+/** A internet (ou o servidor) caiu no meio da gravação. */
+const conexaoCaiu = (e) => /^(57P0[123]|08\d{3}|ECONN\w+|EPIPE|ETIMEDOUT)$/.test(e.code ?? '') || /Connection terminated/.test(e.message);
+
+/** Aplica uma por uma e para na primeira que falhar. Cada arquivo é uma transação: a que falha não deixa nada pela metade. */
+export async function aplicarLista(db, arquivos) {
+  // A queda da conexão chega também como evento. Sem ninguém ouvindo, o Node sairia com o erro cru na tela, sem dizer o que fazer.
+  db.on('error', () => undefined);
+  for (const arquivo of arquivos) {
+    process.stdout.write(`  ${arquivo} … `);
+    try {
+      await db.query(fs.readFileSync(path.join(PASTA, arquivo), 'utf8'));
+      console.log('ok');
+    } catch (e) {
+      await db.query('ROLLBACK').catch(() => undefined);
+      console.log('FALHOU');
+      // 55P03: a migration desiste em 15 segundos quando a tabela está em uso, em vez de deixar o site esperando.
+      console.error(e.code === '55P03'
+        ? '\nUma tabela estava em uso. As anteriores ficaram aplicadas. Espere um minuto e rode de novo: ele continua daqui.'
+        : conexaoCaiu(e) ? '\nA conexão com o banco caiu. Nada ficou pela metade, e as anteriores ficaram aplicadas. Espere um minuto e rode de novo: ele continua daqui.'
+        : `\n${e.message}${e.detail ? `\n${e.detail}` : ''}\nAs anteriores ficaram aplicadas. Corrija e rode de novo: ele continua daqui.`);
+      return false;
+    }
+  }
+  return true;
 }

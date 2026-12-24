@@ -63,7 +63,7 @@ Hoje o Ortus recebeu duas grandes entregas:
 
 | Script | Comando | Função |
 |--------|---------|--------|
-| Aplicar migration | `npm run db:migrate` ou `node scripts/apply-migration.mjs NOME.sql` | Executa SQL no Supabase |
+| Aplicar migrations | `npm run db:pendentes -- --aplicar` | Aplica as que faltam no Supabase, na ordem |
 | Auditar schema | `npm run db:audit` | Lista tabelas e colunas |
 | Gerar tipos TS | `npm run db:types` | Cria `lib/database.types.ts` |
 | Testar conexão | `node scripts/test-connection.mjs` | Valida `DATABASE_URL` |
@@ -105,11 +105,12 @@ As migrations abaixo **já foram aplicadas** no projeto Supabase `vjqeekvoxddxwv
 1. `20260729_lembretes_horarios_recebimento.sql` — Fase 1  
 2. `20260730_ficha_relacional.sql` — Fase 2  
 
-Só rode de novo se estiver configurando **outro ambiente** (staging, clone):
+Não rode nenhuma das duas de novo: outras vieram depois e trocaram as regras de acesso
+que elas criam. Para o que falta num banco, em qualquer ambiente, o comando é um só, e
+aplica na ordem:
 
 ```bash
-node scripts/apply-migration.mjs 20260729_lembretes_horarios_recebimento.sql
-node scripts/apply-migration.mjs 20260730_ficha_relacional.sql
+npm run db:pendentes -- --aplicar
 ```
 
 ### 3.3 Rodar o projeto

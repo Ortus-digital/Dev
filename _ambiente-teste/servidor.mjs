@@ -88,7 +88,7 @@ const estado = {
   refresh: new Map(),    // refresh_token -> user_id
   convites: new Map(),   // token de verificação -> { user_id, tipo, redirect }
   objetos: new Map(),    // `${bucket}/${chave}` -> { bytes, contentType }
-  falharResend: false,
+  falharResend: null,    // { modo, cabem } quando ligada (ver resendBarrado)
   requisicoes: [],
 };
 const provedor = criarProvedorFalso({ base: BASE });
@@ -488,15 +488,52 @@ async function s3(req, res, url, corpo) {
 // ---------------------------------------------------------------------------
 // Resend falso + utilitários de teste
 // ---------------------------------------------------------------------------
+/**
+ * Falha ligada em /_teste/resend-falha. Sem `modo`, recusa tudo (422). `ritmo`: 429, tente em 1 s. `cota`: 429 do limite do dia.
+ * `cabem` diz quantos e-mails ainda passam antes de a falha começar. Devolve true quando já respondeu.
+ */
+function resendBarrado(res, quantos) {
+  const falha = estado.falharResend;
+  if (!falha) return false;
+  if (quantos <= falha.cabem) { falha.cabem -= quantos; return false; }
+  if (falha.modo === 'ritmo') json(res, 429, { statusCode: 429, name: 'rate_limit_exceeded', message: 'Too many requests. You can only make 2 requests per second.' }, { 'retry-after': '1' });
+  else if (falha.modo === 'cota') json(res, 429, { statusCode: 429, name: 'daily_quota_exceeded', message: 'You have reached your daily email sending quota.' });
+  else json(res, 422, { statusCode: 422, name: 'validation_error', message: 'The recipient address was rejected by the test mailbox.' });
+  return true;
+}
+const ENDERECO_RUIM = /recusado@|bounce@/;
+
+/** Envio em lote: até 100, e um endereço recusado derruba a chamada inteira. */
+async function resendLote(req, res, corpo) {
+  if (!String(req.headers.authorization || '').startsWith('Bearer re_')) {
+    return json(res, 401, { statusCode: 401, name: 'validation_error', message: 'API key is invalid' });
+  }
+  const pedidos = JSON.parse(corpo.toString('utf8') || '[]');
+  if (!Array.isArray(pedidos) || !pedidos.length || pedidos.length > 100) {
+    return json(res, 422, { statusCode: 422, name: 'validation_error', message: 'The batch must have between 1 and 100 emails.' });
+  }
+  if (pedidos.some((p) => [].concat(p.to || []).some((e) => ENDERECO_RUIM.test(e)))) {
+    return json(res, 422, { statusCode: 422, name: 'validation_error', message: 'The recipient address was rejected by the test mailbox.' });
+  }
+  if (resendBarrado(res, pedidos.length)) return undefined;
+  const data = pedidos.map((p) => {
+    const id = crypto.randomUUID();
+    guardarEmail({ origem: 'resend', id, ...p, to: [].concat(p.to || []), em: new Date().toISOString() });
+    return { id };
+  });
+  return json(res, 200, { data });
+}
+
 async function resend(req, res, corpo) {
   const pedido = JSON.parse(corpo.toString('utf8') || '{}');
   if (!String(req.headers.authorization || '').startsWith('Bearer re_')) {
     return json(res, 401, { statusCode: 401, name: 'validation_error', message: 'API key is invalid' });
   }
   const para = [].concat(pedido.to || []);
-  if (estado.falharResend || para.some((p) => /recusado@|bounce@/.test(p))) {
+  if (para.some((p) => ENDERECO_RUIM.test(p))) {
     return json(res, 422, { statusCode: 422, name: 'validation_error', message: 'The recipient address was rejected by the test mailbox.' });
   }
+  if (resendBarrado(res, 1)) return undefined;
   const id = crypto.randomUUID();
   guardarEmail({ origem: 'resend', id, ...pedido, to: para, em: new Date().toISOString() });
   return json(res, 200, { id });
@@ -509,8 +546,10 @@ async function utilitarios(req, res, url, corpo) {
     return json(res, 200, estado.emails);
   }
   if (caminho === '/resend-falha') {
-    estado.falharResend = url.searchParams.get('ligar') === '1';
-    return json(res, 200, { falhar: estado.falharResend });
+    estado.falharResend = url.searchParams.get('ligar') === '1'
+      ? { modo: url.searchParams.get('modo') || 'recusa', cabem: Math.max(0, Number(url.searchParams.get('cabem')) || 0) }
+      : null;
+    return json(res, 200, { falhar: Boolean(estado.falharResend), ...estado.falharResend });
   }
   if (caminho === '/sql' && req.method === 'POST') {
     const { texto, params } = JSON.parse(corpo.toString('utf8'));
@@ -518,7 +557,7 @@ async function utilitarios(req, res, url, corpo) {
       const r = await sql(texto, params || []);
       return json(res, 200, { linhas: r.rows, afetadas: r.affectedRows });
     } catch (e) {
-      return json(res, 400, { erro: e.message, code: e.code });
+      return json(res, 400, { erro: e.message, code: e.code, hint: e.hint ?? null });
     }
   }
   if (caminho === '/objetos' && req.method === 'POST') {
@@ -639,6 +678,7 @@ const servidor = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/auth/v1')) return await auth(req, res, url, corpo);
     if (url.pathname.startsWith('/storage/v1')) return await storage(req, res, url, corpo);
     if (url.pathname.startsWith('/s3/')) return await s3(req, res, url, corpo);
+    if (url.pathname === '/resend/emails/batch') return await resendLote(req, res, corpo);
     if (url.pathname === '/resend/emails') return await resend(req, res, corpo);
     if (url.pathname.startsWith('/provedor')) return await provedor.tratar(req, res, url, corpo, json);
     if (url.pathname.startsWith('/google')) return await google.tratar(req, res, url, corpo, json);
