@@ -1,8 +1,11 @@
 'use client';
 import { useState, useEffect } from 'react';
+import { usePathname } from 'next/navigation';
 import { Shield, X } from 'lucide-react';
 
 const COOKIE_CONSENT_KEY = 'ortus_cookie_consent';
+/** A TV da sala de espera e o link que o paciente recebe só usam o essencial. O aviso cobria a chamada, e o botão Enviar. */
+const SEM_AVISO = ['/tv/', '/anamnese/'];
 
 type ConsentLevel = 'essential' | 'analytics' | 'all';
 
@@ -17,6 +20,7 @@ interface ConsentState {
  * Caixas NÃO pré-marcadas (exigência legal).
  */
 export default function CookieBanner() {
+    const pathname = usePathname();
     const [visible, setVisible] = useState(false);
     const [expanded, setExpanded] = useState(false);
     const [analytics, setAnalytics] = useState(false);
@@ -49,7 +53,7 @@ export default function CookieBanner() {
         salvar('essential');
     }
 
-    if (!visible) return null;
+    if (!visible || SEM_AVISO.some((inicio) => pathname.startsWith(inicio))) return null;
 
     return (
         <div className="fixed bottom-0 inset-x-0 z-[9999] p-4 animate-in slide-in-from-bottom-4 duration-500">

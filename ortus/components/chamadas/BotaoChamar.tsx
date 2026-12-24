@@ -56,13 +56,13 @@ function useEscolherLocal(clinicaId: number | null) {
   }
 
   const modal = (
-    <Modal open={destino !== null} onClose={() => setDestino(null)} maxWidth="sm" zIndex={120} hideCloseButton panelClassName="flex flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white">
+    <Modal open={destino !== null} onClose={() => setDestino(null)} closeOnBackdrop={!ocupado} closeOnEscape={!ocupado} maxWidth="sm" zIndex={120} hideCloseButton panelClassName="flex flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white">
       <div className="flex items-start justify-between gap-3 border-b border-black/5 px-5 py-4">
         <div>
           <h2 className="text-base font-semibold text-neutral-900">{destino?.titulo}</h2>
           <p className="mt-0.5 text-sm text-neutral-500">Em qual local?</p>
         </div>
-        <button type="button" onClick={() => setDestino(null)} className="inline-flex h-10 w-10 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-100 sm:h-8 sm:w-8" aria-label="Fechar"><X size={16} /></button>
+        <button type="button" onClick={() => setDestino(null)} disabled={ocupado} className="inline-flex h-10 w-10 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-100 disabled:opacity-40 sm:h-8 sm:w-8" aria-label="Fechar"><X size={16} /></button>
       </div>
       <div className="grid grid-cols-2 gap-2 px-5 py-4">
         {(locais || []).map((l) => (
@@ -96,7 +96,9 @@ export function BotaoChamar({ clinicaId, agendamentoId, pacienteId, className = 
             titulo: 'Chamar na TV',
             executar: async (local) => {
               const c = await chamarPaciente({ clinicaId: clinicaId!, agendamentoId, pacienteId, local });
-              return `Chamado na TV: ${textoDaChamada(c)}${c.local ? ` · ${c.local}` : ''}.`;
+              const chamado = `Chamado na TV: ${textoDaChamada(c)}${c.local ? ` · ${c.local}` : ''}.`;
+              // Em clínica que mostra só a senha, o paciente com consulta não sabe qual é a dele: quem chama diz.
+              return c.senha && !c.nome_exibicao ? `${chamado} A TV não mostra o nome: diga o número ao paciente.` : chamado;
             },
           });
         }}

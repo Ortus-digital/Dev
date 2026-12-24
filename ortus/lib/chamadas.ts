@@ -7,7 +7,8 @@
  * chamada_tv), que sincroniza normalmente.
  */
 import { supabase } from '@/lib/supabase';
-import { carregarConfig, salvarConfig } from '@/lib/configClinica';
+import { carregarConfigComErro, salvarConfig } from '@/lib/configClinica';
+import { fraseDeErro } from '@/lib/fraseDeErro';
 
 export type ConfigChamada = {
   /** O que a TV mostra: primeiro nome + inicial ("Maria S.") ou só a senha. */
@@ -24,13 +25,20 @@ export type LinkTv = { id: string; nome: string; ativo: boolean; created_at: str
 
 export type ChamadaFeita = { id: string; senha: number | null; nome_exibicao: string | null; local: string | null; created_at: string };
 
-function falha(e: { message?: string } | null, padrao: string): Error {
+/** Erro com a frase pronta para a tela. */
+function falha(e: unknown, padrao: string): Error {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return new Error('Sem internet: a chamada na TV precisa de conexão.');
-  return new Error(e?.message || padrao);
+  return new Error(fraseDeErro(e, padrao));
 }
 
+/** Lança quando a leitura falha: com o padrão no lugar, Salvar trocaria o que a clínica escolheu, e a TV mostraria nome onde só vale a senha. */
 export async function carregarConfigChamada(clinicaId: number): Promise<ConfigChamada> {
-  const valor = await carregarConfig<Partial<ConfigChamada>>(clinicaId, 'chamada_tv', undefined, CONFIG_CHAMADA_PADRAO);
+  let valor: Partial<ConfigChamada> | null;
+  try {
+    valor = await carregarConfigComErro<Partial<ConfigChamada> | null>(clinicaId, 'chamada_tv', CONFIG_CHAMADA_PADRAO);
+  } catch (e) {
+    throw falha(e instanceof Error ? e.cause : e, 'Não foi possível carregar a configuração da chamada na TV. Confira a internet e tente de novo.');
+  }
   return {
     mostrar: valor?.mostrar === 'senha' ? 'senha' : 'nome',
     locais: Array.isArray(valor?.locais) ? valor!.locais.filter((l) => typeof l === 'string' && l.trim()).map((l) => l.trim().slice(0, 60)) : CONFIG_CHAMADA_PADRAO.locais,

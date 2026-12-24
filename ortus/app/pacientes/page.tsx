@@ -1,14 +1,16 @@
 'use client';
-import { useState, useEffect, useRef, cloneElement, type ReactElement, type PointerEvent as ReactPointerEvent } from 'react';
-import { dados as tabelas } from '@/lib/local/consulta';
+import { useState, useEffect, useCallback, cloneElement, type ReactElement, type PointerEvent as ReactPointerEvent } from 'react';
 import { Search, Plus, LayoutGrid, List as ListIcon, Phone, ChevronRight, Filter, AlertCircle, Calendar, X, Smile, ArrowUpDown, Check } from 'lucide-react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { usePatientActionModal } from '@/components/PatientActionModal';
 import { useClinica, getClinicLabel } from '@/app/context/ClinicaContext';
-import { fetchUserClinicas } from '@/lib/clinicScoped';
-import { listar, modoDados } from '@/lib/local/cliente';
+import { modoDados } from '@/lib/local/cliente';
+import { useListaPacientes } from '@/lib/listaPacientes';
+import type { FiltrosPacientes, SituacaoPaciente } from '@/lib/filtroPacientes';
+import { useAoVoltar } from '@/components/ui/useAoVoltar';
 import CustomSelect from '@/components/ui/CustomSelect';
+import { opcoesDeClinica } from '@/components/ui/opcoesDeClinica';
 import Aviso from '@/components/ui/Aviso';
 import ModalPedidoProtese from '@/components/proteses/ModalPedidoProtese';
 import SegmentedControl from '@/components/ui/SegmentedControl';
@@ -16,48 +18,6 @@ import Modal from '@/components/ui/Modal';
 import PatientContactButtons from '@/components/PatientContactButtons';
 import FotoPaciente from '@/components/FotoPaciente';
 import { buildDocumentoContexto } from '@/lib/documentVariables';
-
-/** Lê o cache do sessionStorage de forma síncrona para o useState inicial */
-function readPacientesCache(clinicId: string | null): any[] {
-  if (!clinicId || typeof window === 'undefined') return [];
-  try {
-    const raw = sessionStorage.getItem('ortus:pacientes-lista');
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as { clinicId: string; items: any[] };
-    if (parsed.clinicId === clinicId && Array.isArray(parsed.items)) return parsed.items;
-  } catch { /* ignore */ }
-  return [];
-}
-
-type AgendamentoResumo = {
-  id: number | string;
-  paciente_id: string;
-  data_hora: string;
-  status: string;
-};
-
-type TratamentoResumo = {
-  id: string;
-  paciente_id: string;
-  procedimento: string;
-  status: string;
-};
-
-type ClinicaResumo = { id: string | number; nome: string };
-
-/** Busca linhas de uma tabela para vários pacientes, em lotes aceitos pela API local. */
-async function listarPorPacientes<T>(tabela: string, ids: string[], ordem: string): Promise<T[]> {
-  const resultado: T[] = [];
-  for (let inicio = 0; inicio < ids.length; inicio += 800) {
-    const lote = ids.slice(inicio, inicio + 800);
-    const linhas = await listar<T>(tabela, {
-      filtros: [{ col: 'paciente_id', op: 'in', valor: lote }],
-      ordem: [{ col: ordem, asc: false }],
-    });
-    resultado.push(...linhas);
-  }
-  return resultado;
-}
 
 function DicaAcao({ label, children }: { label: string; children: ReactElement<{ onPointerDown?: (e: ReactPointerEvent) => void }> }) {
   const [visivel, setVisivel] = useState(false);
@@ -80,14 +40,9 @@ function DicaAcao({ label, children }: { label: string; children: ReactElement<{
 }
 
 export default function Pacientes() {
-  const { activeClinicId, activeClinic, loading: clinicLoading, clinics } = useClinica();
-
-  // Inicializa com cache instantâneo — sem esperar useEffect
-  const cachedRef = useRef(readPacientesCache(activeClinicId));
-  const [pacientes, setPacientes] = useState<any[]>(cachedRef.current);
-  const [clinicas, setClinicas] = useState<any[]>([]);
-  // Só mostra loading se não tem nada em cache
-  const [loading, setLoading] = useState(cachedRef.current.length === 0);
+  const { activeClinicId, activeClinic, loading: clinicLoading, clinics, falhaAoCarregar, listaConfirmada, refreshClinics } = useClinica();
+  const [modoLocal, setModoLocal] = useState(false);
+  useEffect(() => { void modoDados().then((modo) => setModoLocal(modo === 'local')); }, []);
   const [visualizacao, setVisualizacao] = useState('lista');
   const [busca, setBusca] = useState('');
 
@@ -95,232 +50,65 @@ export default function Pacientes() {
   const [filtroClinica, setFiltroClinica] = useState(() =>
     activeClinicId ? (activeClinicId === 'all' ? 'todas' : activeClinicId) : 'todas'
   );
-  const [filtroStatus, setFiltroStatus] = useState('todos');
+  const [filtroStatus, setFiltroStatus] = useState<'todos' | SituacaoPaciente>('todos');
   const [filtroDebito, setFiltroDebito] = useState(false);
   const [filtroSemConsulta, setFiltroSemConsulta] = useState<number | null>(null);
   const [filtroProcedimento, setFiltroProcedimento] = useState('');
   const [showFiltros, setShowFiltros] = useState(false);
   const [folhaFiltros, setFolhaFiltros] = useState(false);
-  const [ordenacao, setOrdenacao] = useState<{ campo: 'nome' | 'plano' | 'status'; dir: 'asc' | 'desc' }>({ campo: 'nome', dir: 'asc' });
+  const [ordenacao, setOrdenacao] = useState<FiltrosPacientes['ordem']>({ campo: 'nome', dir: 'asc' });
 
   const router = useRouter();
   const { openQuickCapture } = usePatientActionModal();
-  const [protese, setProtese] = useState<{ id: string; nome: string; clinica_id?: string | null } | null>(null);
+  const [protese, setProtese] = useState<{ id: string; nome: string; clinica_id: number | null } | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
 
-  function abrirProtese(p: { id: string | number; nome: string; clinica_id?: string | null }) {
-    setProtese({ id: String(p.id), nome: p.nome, clinica_id: p.clinica_id ?? null });
-  }
+  // No aplicativo a lista abre mesmo sem unidade resolvida: o banco do computador só tem as da pessoa.
+  const lista = useListaPacientes(
+    clinics.map((c) => String(c.id)),
+    { termo: busca, clinica: String(filtroClinica), situacao: filtroStatus, comDebito: filtroDebito, semConsultaDias: filtroSemConsulta, procedimento: filtroProcedimento, ordem: ordenacao },
+    modoLocal || (!clinicLoading && !!activeClinicId && clinics.length > 0),
+  );
+  const { recarregar } = lista;
 
   // Sincroniza filtro de clínica com contexto global
   useEffect(() => {
       if (activeClinicId) setFiltroClinica(activeClinicId === 'all' ? 'todas' : activeClinicId);
   }, [activeClinicId]);
 
-  useEffect(() => {
-      const filtro = new URLSearchParams(window.location.search).get('filtro');
-      if (filtro === 'debito') { setFiltroDebito(true); setShowFiltros(true); }
-      if (filtro === 'sem30') { setFiltroSemConsulta(30); setShowFiltros(true); }
+  /** Atalho da busca do topo ("Pacientes com débito"): a lista fica só com ele, como quando se chega de outra tela. */
+  const aplicarAtalho = useCallback((filtro: string | null) => {
+      if (filtro !== 'debito' && filtro !== 'sem30') return;
+      setBusca(''); setFiltroStatus('todos'); setFiltroProcedimento('');
+      setFiltroDebito(filtro === 'debito');
+      setFiltroSemConsulta(filtro === 'sem30' ? 30 : null);
+      setShowFiltros(true);
   }, []);
-
-  const lastClinicRef = useRef<string | null>(null);
-  const jaCarregou = useRef(cachedRef.current.length > 0);
-
+  // Com a tela já aberta só o endereço muda, e ela não é montada de novo.
+  const filtroDoEndereco = useSearchParams().get('filtro');
+  useEffect(() => { aplicarAtalho(filtroDoEndereco); }, [filtroDoEndereco, aplicarAtalho]);
+  // O mesmo atalho outra vez (depois de limpar os filtros) não muda nem o endereço: a busca avisa.
   useEffect(() => {
-      let cancelado = false;
-      (async () => {
-          const modo = await modoDados();
-          if (cancelado) return;
+      const ouvir = (evento: Event) => aplicarAtalho((evento as CustomEvent<string>).detail);
+      window.addEventListener('ortus:filtrar-pacientes', ouvir);
+      return () => window.removeEventListener('ortus:filtrar-pacientes', ouvir);
+  }, [aplicarAtalho]);
 
-          if (modo === 'local') {
-              // Offline o ClinicaContext pode não resolver a clínica ativa; o SQLite local
-              // ainda tem os pacientes e as clínicas de referência para montar a tela.
-              const chave = activeClinicId || 'local';
-              if (lastClinicRef.current === chave && jaCarregou.current) return;
-              const silent = jaCarregou.current;
-              lastClinicRef.current = chave;
-              carregarDados({ silent });
-              return;
-          }
-
-          // clinicLoading=true → ainda aguardando; =false → pronto
-          if (clinicLoading || !activeClinicId) return;
-          if (lastClinicRef.current === activeClinicId && jaCarregou.current) return;
-          const silent = jaCarregou.current;
-          lastClinicRef.current = activeClinicId;
-          carregarDados({ silent });
-      })();
-      return () => { cancelado = true; };
-  }, [clinicLoading, activeClinicId]);
-
-  // Atualiza a lista quando um paciente é criado/alterado em outro lugar (ex.: Quick Capture)
+  // Cadastro, consulta marcada ou situação mudada em outro lugar (busca do topo, popup de agendamento).
   useEffect(() => {
-      function handle() { carregarDados({ silent: true }); }
-      window.addEventListener('ortus:paciente-changed', handle);
-      return () => window.removeEventListener('ortus:paciente-changed', handle);
-  }, []);
-
-  async function carregarPacientesLocal(clinicasAtuais: ClinicaResumo[], idsPermitidos: Array<string | number>) {
-    const pacientesBase = await listar<Record<string, unknown>>('pacientes', {
-      ordem: [{ col: 'created_at', asc: false }],
-    });
-
-    const permitidos = idsPermitidos.length > 0
-      ? pacientesBase.filter((p) => p.clinica_id == null || idsPermitidos.some((clinicaId) => String(clinicaId) === String(p.clinica_id)))
-      : pacientesBase;
-
-    let clinicasParaFiltro = clinicasAtuais;
-    if (clinicasParaFiltro.length === 0) {
-      // Tenta a tabela de referência local (quando o espelho já a sincronizou).
-      try {
-        const clinicasLocais = await listar<ClinicaResumo>('clinicas', { ordem: [{ col: 'nome', asc: true }] });
-        if (clinicasLocais.length > 0) {
-          clinicasParaFiltro = clinicasLocais.map((clinica) => ({ id: clinica.id, nome: clinica.nome }));
-          setClinicas(clinicasParaFiltro);
-        }
-      } catch {
-        /* referência ainda não disponível: segue com os ids locais */
-      }
-    }
-    if (clinicasParaFiltro.length === 0) {
-      const idsVistos = new Set<string>();
-      clinicasParaFiltro = [];
-      for (const paciente of pacientesBase) {
-        if (paciente.clinica_id == null) continue;
-        const chave = String(paciente.clinica_id);
-        if (idsVistos.has(chave)) continue;
-        idsVistos.add(chave);
-        clinicasParaFiltro.push({ id: paciente.clinica_id as string | number, nome: `Clínica ${chave}` });
-      }
-      setClinicas(clinicasParaFiltro);
-    }
-
-    const idsPacientes = permitidos.map((p) => String(p.id));
-    const [agendamentos, tratamentos] = await Promise.all([
-      listarPorPacientes<AgendamentoResumo>('agendamentos', idsPacientes, 'data_hora'),
-      listarPorPacientes<TratamentoResumo>('paciente_tratamentos', idsPacientes, 'data'),
-    ]);
-
-    const agendamentosPorPaciente = new Map<string, AgendamentoResumo[]>();
-    for (const agendamento of agendamentos) {
-      const chave = String(agendamento.paciente_id);
-      const lista = agendamentosPorPaciente.get(chave) || [];
-      lista.push(agendamento);
-      agendamentosPorPaciente.set(chave, lista);
-    }
-    for (const lista of agendamentosPorPaciente.values()) {
-      lista.sort((a, b) => new Date(b.data_hora).getTime() - new Date(a.data_hora).getTime());
-    }
-
-    const tratamentosPorPaciente = new Map<string, TratamentoResumo[]>();
-    for (const tratamento of tratamentos) {
-      const chave = String(tratamento.paciente_id);
-      const lista = tratamentosPorPaciente.get(chave) || [];
-      lista.push(tratamento);
-      tratamentosPorPaciente.set(chave, lista);
-    }
-
-    const nomesClinicas = new Map<string, string>();
-    for (const clinica of clinicasParaFiltro) nomesClinicas.set(String(clinica.id), clinica.nome);
-
-    const formatados = permitidos.map((p) => {
-      const agendamentosPaciente = agendamentosPorPaciente.get(String(p.id)) || [];
-      const ultimo = agendamentosPaciente[0];
-      const status = ultimo ? (new Date(ultimo.data_hora) > new Date() ? 'agendado' : 'ativo') : 'novo';
-      const nomeClinica = p.clinica_id != null ? nomesClinicas.get(String(p.clinica_id)) : undefined;
-      return {
-        ...p,
-        agendamentos: agendamentosPaciente,
-        paciente_tratamentos: tratamentosPorPaciente.get(String(p.id)) || [],
-        paciente_anamneses: [],
-        paciente_documentos: [],
-        clinicas: nomeClinica ? { nome: nomeClinica } : null,
-        planos: null,
-        // Sem a tabela de planos local, sinaliza convênio pelo plano_id para a coluna/ordenação não mentir.
-        plano_sem_nome: p.plano_id ? true : undefined,
-        status,
-        nome_clinica: nomeClinica,
+      window.addEventListener('ortus:paciente-changed', recarregar);
+      window.addEventListener('ortus:agenda-changed', recarregar);
+      return () => {
+          window.removeEventListener('ortus:paciente-changed', recarregar);
+          window.removeEventListener('ortus:agenda-changed', recarregar);
       };
-    });
-
-    setPacientes(formatados);
-    try {
-      sessionStorage.setItem(
-        'ortus:pacientes-lista',
-        JSON.stringify({ clinicId: activeClinicId, items: formatados }),
-      );
-    } catch {
-      /* ignore */
-    }
-  }
-
-  async function carregarDados(opts?: { silent?: boolean }) {
-    if (!opts?.silent) setLoading(true);
-
-    try {
-      const modo = await modoDados();
-
-      // 1. Usar clínicas já carregadas pelo ClinicaContext (sem fetch redundante).
-      // No modo local a lista vem do cache do contexto: não há round-trip para a nuvem.
-      const listaClinicas = clinics.length > 0 ? clinics : modo === 'local' ? [] : await fetchUserClinicas();
-      setClinicas(listaClinicas);
-      const idsPermitidos = listaClinicas.map((c) => c.id);
-
-      if (modo === 'local') {
-        await carregarPacientesLocal(listaClinicas, idsPermitidos);
-        jaCarregou.current = true;
-        return;
-      }
-
-      // 2. Carregar Pacientes restritos às clínicas do usuário
-      let pacientesQuery = tabelas.from('pacientes')
-          .select('*, agendamentos(data_hora, status), clinicas(nome), planos(nome, tipo), paciente_tratamentos(procedimento, status), paciente_anamneses(id), paciente_documentos(id)')
-          .order('created_at', { ascending: false });
-      if (idsPermitidos.length > 0) {
-          // Inclui pacientes da clinica OU sem clinica vinculada (null)
-          const idsStr = idsPermitidos.join(',');
-          pacientesQuery = pacientesQuery.or(`clinica_id.in.(${idsStr}),clinica_id.is.null`);
-      } else {
-          // Nenhuma clínica disponível para esse usuário
-          setLoading(false); return;
-      }
-      const { data } = await pacientesQuery;
-
-      if (data) {
-          const formatados = data.map((p: any) => {
-              const agendamentos = p.agendamentos || [];
-              agendamentos.sort((a: any, b: any) => new Date(b.data_hora).getTime() - new Date(a.data_hora).getTime());
-              const ultimo = agendamentos[0];
-              const status = ultimo ? (new Date(ultimo.data_hora) > new Date() ? 'agendado' : 'ativo') : 'novo';
-              return { ...p, status, nome_clinica: p.clinicas?.nome };
-          });
-          setPacientes(formatados);
-          try {
-            sessionStorage.setItem(
-              'ortus:pacientes-lista',
-              JSON.stringify({ clinicId: activeClinicId, items: formatados }),
-            );
-          } catch {
-            /* ignore */
-          }
-      }
-      setLoading(false);
-      jaCarregou.current = true;
-    } catch (erro) {
-      setLoading(false);
-      setAviso(erro instanceof Error ? erro.message : 'Não foi possível carregar os pacientes.');
-    }
-  }
+  }, [recarregar]);
+  useAoVoltar(recarregar, 5 * 60_000);
 
   function novoPaciente() {
       // Quick Capture: abre o modal de cadastro rápido. Se houver filtro de clínica ativo,
       // pré-seleciona-o para o INSERT. Após cadastrar, a UI desliza para o Hub de Ações.
       openQuickCapture(filtroClinica !== 'todas' ? filtroClinica : null);
-  }
-
-  function planoDe(p: any) {
-      if (!p.planos) return p.plano_sem_nome ? 'Convênio' : 'Particular';
-      return p.planos.tipo === 'particular' ? 'Particular' : (p.planos.nome || 'Particular');
   }
 
   function alternarOrdem(campo: 'nome' | 'plano' | 'status') {
@@ -330,44 +118,6 @@ export default function Pacientes() {
   }
 
   const filtrosAtivos = filtroStatus !== 'todos' || filtroDebito || filtroSemConsulta !== null || filtroProcedimento || filtroClinica !== (activeClinicId === 'all' ? 'todas' : activeClinicId || 'todas');
-
-  const filtrados = pacientes.filter((p: any) => {
-      const bateBusca = !busca || p.nome.toLowerCase().includes(busca.toLowerCase()) || (p.telefone || '').includes(busca) || (p.cpf || '').replace(/\D/g, '').includes(busca.replace(/\D/g, ''));
-      const bateClinica = filtroClinica === 'todas' ? true : p.clinica_id == filtroClinica;
-      if (!bateBusca || !bateClinica) return false;
-
-      // Status
-      if (filtroStatus !== 'todos' && p.status !== filtroStatus) return false;
-
-      // Débito
-      const temDebito = (p.agendamentos || []).some((a: any) => a.status === 'fiado');
-      if (filtroDebito && !temDebito) return false;
-
-      // Sem consulta há X dias
-      if (filtroSemConsulta !== null) {
-          const ags = (p.agendamentos || []).filter((a: any) => a.status === 'concluido');
-          if (ags.length === 0) {
-              // Nunca teve consulta — inclui
-          } else {
-              ags.sort((a: any, b: any) => new Date(b.data_hora).getTime() - new Date(a.data_hora).getTime());
-              const dias = Math.floor((Date.now() - new Date(ags[0].data_hora).getTime()) / 86400000);
-              if (dias < filtroSemConsulta) return false;
-          }
-      }
-
-      // Procedimento pendente
-      if (filtroProcedimento) {
-          const trts = p.paciente_tratamentos || p.ficha_medica?.tratamentos || [];
-          const match = trts.some((t: any) => t.procedimento?.toLowerCase().includes(filtroProcedimento.toLowerCase()) && t.status !== 'concluido');
-          if (!match) return false;
-      }
-
-      return true;
-  }).sort((a: any, b: any) => {
-      const valor = (p: any) => ordenacao.campo === 'plano' ? planoDe(p) : ordenacao.campo === 'status' ? (p.status || '') : (p.nome || '');
-      const cmp = String(valor(a)).localeCompare(String(valor(b)), 'pt-BR', { sensitivity: 'base' });
-      return ordenacao.dir === 'asc' ? cmp : -cmp;
-  });
 
   const clinicaAtivaId = !activeClinicId || activeClinicId === 'all' ? 'todas' : String(activeClinicId);
   const clinicaDivergente = filtroClinica !== clinicaAtivaId;
@@ -392,11 +142,11 @@ export default function Pacientes() {
       <>
         <div className="min-w-0">
           <label className={classeRotulo}>Clínica</label>
-          <CustomSelect value={filtroClinica} onChange={setFiltroClinica} options={[{ value: 'todas', label: 'Todas as clínicas' }, ...clinicas.map((c) => ({ value: String(c.id), label: getClinicLabel(c) }))]} size="sm" />
+          <CustomSelect value={filtroClinica} onChange={setFiltroClinica} options={[{ value: 'todas', label: 'Todas as clínicas' }, ...opcoesDeClinica(clinics)]} size="sm" />
         </div>
         <div className="min-w-0">
           <label className={classeRotulo}>Status</label>
-          <CustomSelect value={filtroStatus} onChange={setFiltroStatus} options={[{ value: 'todos', label: 'Todos' }, { value: 'ativo', label: 'Ativo' }, { value: 'agendado', label: 'Agendado' }, { value: 'novo', label: 'Novo' }]} size="sm" />
+          <CustomSelect value={filtroStatus} onChange={(v) => setFiltroStatus(v as typeof filtroStatus)} options={[{ value: 'todos', label: 'Todos' }, { value: 'ativo', label: 'Ativo' }, { value: 'agendado', label: 'Agendado' }, { value: 'novo', label: 'Novo' }]} size="sm" />
         </div>
         <div className="min-w-0">
           <label className={classeRotulo}>Sem consulta há</label>
@@ -433,7 +183,24 @@ export default function Pacientes() {
   }
 
   const card = 'rounded-xl bg-white';
-  const textoVazio = pacientes.length === 0 ? 'Nenhum paciente cadastrado.' : 'Nenhum paciente encontrado com essa busca ou filtro.';
+  // Sem saber as unidades não há o que buscar: dizer "nenhum paciente" levaria a cadastrar todo mundo de novo.
+  const semUnidades = !modoLocal && !clinicLoading && clinics.length === 0;
+  const vazia = lista.itens.length === 0;
+  const naoCarregou = vazia && (lista.falhou || (semUnidades && falhaAoCarregar));
+  const carregandoTudo = vazia && lista.atualizando && !naoCarregou && !(semUnidades && listaConfirmada);
+  const conteudoVazio = naoCarregou ? (
+    <span role="alert">
+      {lista.falhou ? 'Não foi possível carregar os pacientes.' : 'Não foi possível carregar as unidades.'} Confira a internet.{' '}
+      <button type="button" onClick={() => (lista.falhou ? recarregar() : void refreshClinics())} className="alvo-toque font-medium text-neutral-900 underline underline-offset-2">Tentar de novo</button>
+    </span>
+  ) : semUnidades
+    ? 'Seu acesso ainda não tem nenhuma clínica.'
+    : modoLocal && !listaConfirmada
+    ? 'Os pacientes ainda estão chegando a este computador.'
+    : busca.trim() || filtrosAtivos ? 'Nenhum paciente encontrado com essa busca ou filtro.' : 'Nenhum paciente cadastrado.';
+  const contagem = naoCarregou || carregandoTudo ? 'pacientes' : `${lista.total.toLocaleString('pt-BR')} ${lista.total === 1 ? 'paciente' : 'pacientes'}`;
+  // Banco sem a atualização da lista: a busca e a clínica funcionam, os outros filtros não.
+  const filtroParado = lista.semFiltros && (filtroStatus !== 'todos' || filtroDebito || filtroSemConsulta !== null || !!filtroProcedimento.trim());
   // Celular: botão com rótulo e 40px de altura. No computador volta a ser o ícone redondo de antes.
   const acaoCartao = 'inline-flex h-10 items-center gap-1.5 rounded-full border border-black/10 px-3 text-sm font-medium text-neutral-700 hover:bg-white hover:text-neutral-900 md:h-auto md:border-0 md:p-2 md:text-neutral-500';
 
@@ -446,6 +213,7 @@ export default function Pacientes() {
         onClose={() => setFolhaFiltros(false)}
         maxWidth="lg"
         hideCloseButton
+        perguntarAoFechar={false}
         className="max-sm:p-0"
         panelClassName="flex flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white max-sm:max-h-[92dvh] max-sm:rounded-b-none max-sm:rounded-t-2xl max-sm:border-x-0 max-sm:border-b-0"
       >
@@ -464,7 +232,7 @@ export default function Pacientes() {
             Limpar
           </button>
           <button type="button" onClick={() => setFolhaFiltros(false)} className="inline-flex h-11 min-w-0 flex-1 items-center justify-center rounded-md bg-neutral-900 px-4 text-sm font-medium text-white hover:bg-neutral-800">
-            Ver {filtrados.length} {filtrados.length === 1 ? 'paciente' : 'pacientes'}
+            Ver {contagem}
           </button>
         </div>
       </Modal>
@@ -475,9 +243,8 @@ export default function Pacientes() {
         pacienteInicial={protese}
         onAviso={(_tipo, mensagem) => {
           setAviso(mensagem);
-          window.setTimeout(() => setAviso(null), 2400);
+          window.setTimeout(() => setAviso(null), Math.max(2400, mensagem.length * 60));
         }}
-        onSaved={() => setProtese(null)}
       />
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -485,7 +252,7 @@ export default function Pacientes() {
               Pacientes
               <span className="hidden text-neutral-400 md:inline"> · {activeClinic ? getClinicLabel(activeClinic) : 'Todas as clínicas'}</span>
             </h1>
-            <p className="mt-1 text-sm text-neutral-500 sm:text-base">{filtrados.length} {filtrados.length === 1 ? 'paciente' : 'pacientes'}</p>
+            <p className="mt-1 text-sm text-neutral-500 sm:text-base" aria-live="polite">{carregandoTudo ? 'Carregando…' : naoCarregou ? 'Lista não carregada' : contagem}</p>
           </div>
           <div className="flex w-full gap-2 sm:w-auto">
               <button onClick={novoPaciente} className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-md bg-neutral-900 px-4 text-sm font-medium text-white hover:bg-neutral-800 sm:h-10 sm:flex-none"><Plus size={16}/> Novo paciente</button>
@@ -541,8 +308,20 @@ export default function Pacientes() {
           </p>
       )}
 
+      {filtroParado && (
+          <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              Os filtros de status, débito, retorno e procedimento voltam quando o banco receber a atualização. A busca funciona.
+          </p>
+      )}
+      {lista.falhou && lista.itens.length > 0 && (
+          <p role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              A lista pode estar desatualizada: a última leitura falhou.
+              <button type="button" onClick={recarregar} className="alvo-toque font-medium underline underline-offset-2">Tentar de novo</button>
+          </p>
+      )}
+
       {/* Sem spinner bloqueante — skeletons inline se não há dados ainda */}
-      {loading && !jaCarregou.current ? (
+      {carregandoTudo ? (
         <div className={`${card} shrink-0 overflow-hidden`}>
           {Array.from({ length: 6 }).map((_, i) => (
             <div key={i} className="flex items-center gap-3 border-b border-black/5 px-4 py-3 last:border-0 md:px-5">
@@ -573,15 +352,15 @@ export default function Pacientes() {
             <span className="text-right">Ações</span>
           </div>
           <ul>
-            {filtrados.length === 0 && (
-              <li className="border-t border-black/[0.05] px-4 py-10 text-center text-sm text-neutral-400">{textoVazio}</li>
+            {lista.itens.length === 0 && (
+              <li className="border-t border-black/[0.05] px-4 py-10 text-center text-sm text-neutral-400">{conteudoVazio}</li>
             )}
-            {filtrados.map((p: any) => {
+            {lista.itens.map((p) => {
               const partes = String(p.nome || '').trim().split(/\s+/);
               const iniciais = ((partes[0]?.[0] || '') + (partes[1]?.[0] || '')).toUpperCase() || '?';
               const tel = (p.telefone || '').replace(/\D/g, '');
               const telFmt = tel.length >= 11 ? `(${tel.slice(0, 2)}) ${tel.slice(2, 7)}-${tel.slice(7, 11)}` : (p.telefone || 'Sem telefone');
-              const plano = p.planos ? (p.planos.tipo === 'particular' ? 'Particular' : p.planos.nome) : (p.plano_sem_nome ? 'Convênio' : 'Particular');
+              const plano = p.plano_rotulo;
               return (
                 <li key={p.id}>
                   <div
@@ -607,7 +386,7 @@ export default function Pacientes() {
                       <ChevronRight size={18} className="shrink-0 text-neutral-300 md:hidden" aria-hidden />
                     </Link>
                     <span className="hidden text-sm font-medium text-neutral-800 md:block">{plano}</span>
-                    <span className="hidden text-sm capitalize text-neutral-800 md:block">{p.status}</span>
+                    <span className="hidden text-sm capitalize text-neutral-800 md:block">{p.situacao ?? '—'}</span>
                     <div className="hidden items-center justify-end gap-1 md:flex" onClick={stopRowClick}>
                       <PatientContactButtons
                         variant="icons"
@@ -617,14 +396,13 @@ export default function Pacientes() {
                         nome={p.nome}
                         pacienteId={p.id}
                         clinicaId={p.clinica_id}
-                        evento="pos_consulta"
                         contexto={buildDocumentoContexto({
                           paciente_nome: p.nome?.split(' ')[0],
-                          clinica_nome: p.nome_clinica,
+                          clinica_nome: p.clinica_nome ?? undefined,
                         })}
                       />
                       <DicaAcao label="Agendar consulta"><button type="button" aria-label="Agendar consulta" onClick={() => window.dispatchEvent(new CustomEvent('ortus:novo-agendamento', { detail: { pacienteId: String(p.id), pacienteNome: p.nome, clinicaId: p.clinica_id ? String(p.clinica_id) : undefined } }))} className="alvo-toque rounded-full p-2 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"><Calendar size={15}/></button></DicaAcao>
-                      <DicaAcao label="Nova prótese"><button type="button" aria-label="Nova prótese" onClick={() => abrirProtese(p)} className="alvo-toque rounded-full p-2 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"><Smile size={15}/></button></DicaAcao>
+                      <DicaAcao label="Nova prótese"><button type="button" aria-label="Nova prótese" onClick={() => setProtese(p)} className="alvo-toque rounded-full p-2 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"><Smile size={15}/></button></DicaAcao>
                       <ChevronRight size={16} className="text-neutral-300" />
                     </div>
                   </div>
@@ -635,10 +413,10 @@ export default function Pacientes() {
         </div>
        ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {filtrados.length === 0 && (
-            <p className={`${card} col-span-full px-4 py-10 text-center text-sm text-neutral-400`}>{textoVazio}</p>
+          {lista.itens.length === 0 && (
+            <p className={`${card} col-span-full px-4 py-10 text-center text-sm text-neutral-400`}>{conteudoVazio}</p>
           )}
-          {filtrados.map((p: any) => {
+          {lista.itens.map((p) => {
             const partes = String(p.nome || '').trim().split(/\s+/);
             const iniciais = ((partes[0]?.[0] || '') + (partes[1]?.[0] || '')).toUpperCase() || '?';
             return (
@@ -648,19 +426,19 @@ export default function Pacientes() {
                 <FotoPaciente pacienteId={p.id} fotoUrl={p.foto_url} className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-md bg-neutral-100 text-sm font-semibold text-neutral-900">{iniciais}</FotoPaciente>
                 <div className="min-w-0">
                     <h3 className="break-words text-base font-semibold text-neutral-900 md:truncate">{p.nome}</h3>
-                    <p className="truncate text-xs font-medium text-neutral-500">{p.nome_clinica || 'Sem clínica'}</p>
+                    <p className="truncate text-xs font-medium text-neutral-500">{p.clinica_nome || 'Sem clínica'}</p>
                 </div>
                 <div className="order-last col-span-2 mt-3 flex items-center gap-2 border-t border-black/5 pt-3 md:order-none md:col-span-1 md:mt-0 md:gap-1 md:border-0 md:pt-0" onClick={stopRowClick}>
                     {/* O botão do WhatsApp tem 38px no componente; a folga extra leva a 40px só no celular. */}
-                    <PatientContactButtons variant="icons" channels={['whatsapp']} className="max-md:[&_button]:p-[11px]" telefone={p.telefone} email={p.email} nome={p.nome} pacienteId={p.id} clinicaId={p.clinica_id} evento="pos_consulta" contexto={buildDocumentoContexto({ paciente_nome: p.nome?.split(' ')[0], clinica_nome: p.nome_clinica })} />
+                    <PatientContactButtons variant="icons" channels={['whatsapp']} className="max-md:[&_button]:p-[11px]" telefone={p.telefone} email={p.email} nome={p.nome} pacienteId={p.id} clinicaId={p.clinica_id} contexto={buildDocumentoContexto({ paciente_nome: p.nome?.split(' ')[0], clinica_nome: p.clinica_nome ?? undefined })} />
                     <DicaAcao label="Agendar consulta"><button type="button" aria-label="Agendar consulta" onClick={() => window.dispatchEvent(new CustomEvent('ortus:novo-agendamento', { detail: { pacienteId: String(p.id), pacienteNome: p.nome, clinicaId: p.clinica_id ? String(p.clinica_id) : undefined } }))} className={acaoCartao}><Calendar size={16}/><span className="md:hidden">Agendar</span></button></DicaAcao>
-                    <DicaAcao label="Nova prótese"><button type="button" aria-label="Nova prótese" onClick={() => abrirProtese(p)} className={acaoCartao}><Smile size={16}/><span className="md:hidden">Prótese</span></button></DicaAcao>
+                    <DicaAcao label="Nova prótese"><button type="button" aria-label="Nova prótese" onClick={() => setProtese(p)} className={acaoCartao}><Smile size={16}/><span className="md:hidden">Prótese</span></button></DicaAcao>
                 </div>
                 <div className="col-span-2 mt-4 space-y-2 md:col-span-3">
                     <div className="flex items-center gap-2 text-sm text-neutral-600"><Phone size={14}/> {p.telefone || 'Sem telefone'}</div>
                     <div className="flex flex-wrap items-center gap-2">
-                        <span className="rounded-md bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-700">{planoDe(p)}</span>
-                        <span className="rounded-md border border-neutral-200 px-2 py-0.5 text-xs font-medium capitalize text-neutral-600">{p.status}</span>
+                        <span className="rounded-md bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-700">{p.plano_rotulo}</span>
+                        <span className="rounded-md border border-neutral-200 px-2 py-0.5 text-xs font-medium capitalize text-neutral-600">{p.situacao ?? '—'}</span>
                     </div>
                 </div>
             </div>
@@ -668,6 +446,11 @@ export default function Pacientes() {
           })}
         </div>
        )}
+      {lista.temMais && (
+        <button type="button" onClick={lista.carregarMais} disabled={lista.carregando} className={`${card} h-11 w-full text-sm font-medium text-neutral-700 hover:bg-[#f8f8f6] disabled:opacity-60`}>
+          {lista.carregando ? 'Carregando…' : `Mostrar mais (${lista.itens.length.toLocaleString('pt-BR')} de ${lista.total.toLocaleString('pt-BR')})`}
+        </button>
+      )}
     </div>
   );
 }

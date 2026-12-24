@@ -1,12 +1,12 @@
 import { dados as tabelas } from '@/lib/local/consulta';
 
-import { carregarConfig, salvarConfig } from '@/lib/configClinica';
-
-import { CONFIG_KEYS } from '@/lib/configKeys';
-
 import { buildDocumentoContexto } from '@/lib/documentVariables';
 
 import { montarMensagemEvento } from '@/lib/comunicacao';
+
+import { marcaDeLembreteVale } from '@/lib/lembretesModelo';
+
+import { emBlocos, lerTudo } from '@/lib/paginar';
 
 import type { FiltroLocal } from '@/lib/local/cliente';
 
@@ -30,11 +30,9 @@ export type LembreteAgendamento = {
 
   clinica_nome?: string;
 
+  clinica_telefone?: string | null;
+
 };
-
-
-
-type LembretesEnviadosLegado = Record<string, string>;
 
 
 
@@ -70,14 +68,6 @@ type PacienteLocalLembrete = {
 
 
 
-function chaveLembrete(agendamentoId: string | number): string {
-
-  return `lembrete:${agendamentoId}`;
-
-}
-
-
-
 /** No servidor (cron/rotas) o caminho é sempre a nuvem. */
 
 async function modoDadosSeguro(): Promise<'local' | 'nuvem'> {
@@ -92,65 +82,47 @@ async function modoDadosSeguro(): Promise<'local' | 'nuvem'> {
 
 
 
-export async function lembreteJaEnviado(clinicaId: string | number, agendamentoId: string | number): Promise<boolean> {
+/** Consultas da lista que já receberam lembrete por qualquer canal. Falha de leitura sobe para a tela avisar. */
 
-  const modo = await modoDadosSeguro();
+async function idsJaLembrados(agendamentos: LembreteAgendamento[]): Promise<Set<string>> {
 
-  if (modo === 'local') {
+  const vistos = new Set<string>();
 
-    try {
+  const quando = new Map(agendamentos.map((a) => [String(a.id), a.data_hora]));
 
-      const { contar } = await import('@/lib/local/cliente');
+  for (const bloco of emBlocos(agendamentos, 200)) {
 
-      const total = await contar('whatsapp_envios', [
+    const { data, error } = await tabelas.from('lembretes_agenda')
 
-        { col: 'clinica_id', op: 'eq', valor: Number(clinicaId) },
+      .select('agendamento_id, enviado_em')
 
-        { col: 'chave', op: 'eq', valor: chaveLembrete(agendamentoId) },
+      .in('agendamento_id', bloco.map((a) => Number(a.id)));
 
-      ]);
+    if (error) throw error;
 
-      return total > 0;
+    for (const marca of data || []) {
 
-    } catch {
+      const id = String(marca.agendamento_id);
 
-      return false;
+      if (marcaDeLembreteVale(marca.enviado_em, quando.get(id) || '')) vistos.add(id);
 
     }
 
   }
 
-  const { count } = await tabelas.from('lembretes_agenda')
-
-    .select('id', { count: 'exact', head: true })
-
-    .eq('clinica_id', Number(clinicaId))
-
-    .eq('agendamento_id', Number(agendamentoId));
-
-
-
-  if ((count ?? 0) > 0) return true;
-
-
-
-  const legado = await carregarConfig<LembretesEnviadosLegado>(
-
-    clinicaId,
-
-    CONFIG_KEYS.lembretes_enviados,
-
-    'ortus_lembretes_enviados',
-
-    {},
-
-  );
-
-  return !!legado[String(agendamentoId)];
+  return vistos;
 
 }
 
 
+
+/**
+
+ * Marca que o lembrete desta consulta saiu, no site e no aplicativo (a tabela é a mesma e sincroniza).
+
+ * Devolve false quando a marca não foi gravada: o lembrete pode aparecer de novo na lista.
+
+ */
 
 export async function marcarLembreteEnviado(
 
@@ -160,91 +132,21 @@ export async function marcarLembreteEnviado(
 
   canal: 'whatsapp' | 'email' | 'sms' | 'manual' = 'manual',
 
-) {
+): Promise<boolean> {
 
-  const modo = await modoDadosSeguro();
+  const { error } = await tabelas.from('lembretes_agenda').upsert({
 
-  if (modo === 'local') {
+    clinica_id: Number(clinicaId),
 
-    // Marcação offline: a linha em `whatsapp_envios` funciona como flag
+    agendamento_id: Number(agendamentoId),
 
-    // (`chave = lembrete:<id>`); a tabela `lembretes_agenda` não é local.
+    canal,
 
-    try {
+    enviado_em: new Date().toISOString(),
 
-      const { contar, inserir } = await import('@/lib/local/cliente');
+  }, { onConflict: 'agendamento_id,canal' });
 
-      const total = await contar('whatsapp_envios', [
-
-        { col: 'clinica_id', op: 'eq', valor: Number(clinicaId) },
-
-        { col: 'chave', op: 'eq', valor: chaveLembrete(agendamentoId) },
-
-      ]);
-
-      if (total === 0) {
-
-        await inserir('whatsapp_envios', {
-
-          clinica_id: Number(clinicaId),
-
-          chave: chaveLembrete(agendamentoId),
-
-          tipo: 'lembrete',
-
-          status: 'enviada',
-
-        });
-
-      }
-
-    } catch {
-
-      /* melhor-esforço: o lembrete já foi aberto no canal escolhido */
-
-    }
-
-    return;
-
-  }
-
-  await tabelas.from('lembretes_agenda').upsert(
-
-    {
-
-      clinica_id: Number(clinicaId),
-
-      agendamento_id: Number(agendamentoId),
-
-      canal,
-
-      enviado_em: new Date().toISOString(),
-
-    },
-
-    { onConflict: 'agendamento_id,canal' },
-
-  );
-
-
-
-  const legado = await carregarConfig<LembretesEnviadosLegado>(
-
-    clinicaId,
-
-    CONFIG_KEYS.lembretes_enviados,
-
-    'ortus_lembretes_enviados',
-
-    {},
-
-  );
-
-  // Cópia legada em configuração (só o administrador grava): falhar aqui não desfaz o lembrete registrado acima.
-  await salvarConfig(clinicaId, CONFIG_KEYS.lembretes_enviados, {
-    ...legado,
-    [String(agendamentoId)]: new Date().toISOString(),
-  }).catch(() => undefined);
+  return !error;
 
 }
 
@@ -274,7 +176,7 @@ export async function buscarAgendamentosLembrete24h(clinicaIds: (number | string
 
   if (modo === 'local') {
 
-    const { lerSessaoCacheUI, listar } = await import('@/lib/local/cliente');
+    const { listar } = await import('@/lib/local/cliente');
 
     const filtros: FiltroLocal[] = [
 
@@ -318,9 +220,13 @@ export async function buscarAgendamentosLembrete24h(clinicaIds: (number | string
 
     const mapaPacientes = new Map(pacientes.map((p) => [String(p.id), p]));
 
-    const sessao = await lerSessaoCacheUI();
+    const clinicas = await listar<{ id: number; nome: string; telefone: string | null }>('clinicas', {
 
-    const mapaClinicas = new Map((sessao?.clinicas || []).map((c) => [String(c.id), c.nome]));
+      filtros: [{ col: 'id', op: 'in', valor: clinicaIds }],
+
+    });
+
+    const mapaClinicas = new Map(clinicas.map((c) => [String(c.id), c]));
 
     return agendamentos.map((a) => {
 
@@ -336,7 +242,9 @@ export async function buscarAgendamentosLembrete24h(clinicaIds: (number | string
 
         clinica_id: a.clinica_id,
 
-        clinica_nome: mapaClinicas.get(String(a.clinica_id)),
+        clinica_nome: mapaClinicas.get(String(a.clinica_id))?.nome,
+
+        clinica_telefone: mapaClinicas.get(String(a.clinica_id))?.telefone ?? null,
 
         paciente_nome: paciente?.nome ?? '',
 
@@ -350,9 +258,9 @@ export async function buscarAgendamentosLembrete24h(clinicaIds: (number | string
 
   }
 
-  const { data } = await tabelas.from('agendamentos')
+  const linhas = await lerTudo<any>((de, ate) => tabelas.from('agendamentos')
 
-    .select('id, data_hora, procedimento, clinica_id, pacientes(nome, telefone, email), clinicas(nome)')
+    .select('id, data_hora, procedimento, clinica_id, pacientes(nome, telefone, email), clinicas(nome, telefone)')
 
     .in('clinica_id', clinicaIds as number[])
 
@@ -360,11 +268,17 @@ export async function buscarAgendamentosLembrete24h(clinicaIds: (number | string
 
     .lte('data_hora', fim.toISOString())
 
-    .in('status', ['agendado']);
+    .in('status', ['agendado'])
+
+    .order('data_hora')
+
+    .order('id')
+
+    .range(de, ate));
 
 
 
-  return (data || []).map((r: any) => ({
+  return linhas.map((r) => ({
 
     id: r.id,
 
@@ -375,6 +289,8 @@ export async function buscarAgendamentosLembrete24h(clinicaIds: (number | string
     clinica_id: r.clinica_id,
 
     clinica_nome: Array.isArray(r.clinicas) ? r.clinicas[0]?.nome : r.clinicas?.nome,
+
+    clinica_telefone: Array.isArray(r.clinicas) ? r.clinicas[0]?.telefone : r.clinicas?.telefone,
 
     paciente_nome: Array.isArray(r.pacientes) ? r.pacientes[0]?.nome : r.pacientes?.nome,
 
@@ -401,6 +317,8 @@ export function ctxLembreteAgendamento(ag: LembreteAgendamento) {
     paciente_telefone: ag.paciente_telefone || undefined,
 
     clinica_nome: ag.clinica_nome,
+
+    clinica_telefone: ag.clinica_telefone || '',
 
     data_consulta: dt.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }),
 
@@ -436,16 +354,12 @@ export async function montarLembreteCanal(
 
 export async function filtrarPendentesLembrete(clinicaId: string | number, agendamentos: LembreteAgendamento[]) {
 
-  const pendentes: LembreteAgendamento[] = [];
+  const daClinica = agendamentos.filter((x) => String(x.clinica_id) === String(clinicaId));
 
-  for (const a of agendamentos.filter((x) => String(x.clinica_id) === String(clinicaId))) {
+  if (!daClinica.length) return [];
 
-    if (!(await lembreteJaEnviado(clinicaId, a.id))) pendentes.push(a);
+  const vistos = await idsJaLembrados(daClinica);
 
-  }
-
-  return pendentes;
+  return daClinica.filter((a) => !vistos.has(String(a.id)));
 
 }
-
-

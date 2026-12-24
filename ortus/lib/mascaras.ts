@@ -35,7 +35,9 @@ export function cpfValido(valor: string) {
 
 /** (11)9 1234-7598 — celular. Fixo fica (11)1234-5678. */
 export function mascaraTelefone(valor: string) {
-  const d = apenasDigitos(valor, 11);
+  // Número colado com o código do país: a máscara é do DDD em diante. Quem digita já tem o "(" na frente.
+  const digitos = apenasDigitos(valor);
+  const d = (/^\s*\+?\s*55/.test(valor) ? digitos.replace(/^55(?=\d{10,11}$)/, '') : digitos).slice(0, 11);
   if (d.length === 0) return '';
   if (d.length < 3) return `(${d}`;
   if (d.length <= 10) {
@@ -53,6 +55,7 @@ export function mascaraCep(valor: string) {
   return `${d.slice(0, 5)}-${d.slice(5)}`;
 }
 
+/** Número do endereço como está na rua: 123, 123A, 12/14, S/N. */
 export function mascaraNumero(valor: string) {
-  return apenasDigitos(valor, 10);
+  return valor.replace(/[^\p{L}\d/ -]/gu, '').replace(/^ +/, '').slice(0, 10);
 }

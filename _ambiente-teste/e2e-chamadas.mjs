@@ -39,7 +39,8 @@ const ultima = naTv.dados?.chamadas?.at(-1);
 ok('a TV recebe a chamada com nome curto e local', ultima?.nome_exibicao === esperado && ultima?.local === 'Consultório 1', JSON.stringify(ultima));
 ok('a TV nunca recebe o nome completo nem o paciente', !JSON.stringify(naTv.dados).includes(ag.nome) && !('paciente_id' in (ultima || {})), JSON.stringify(ultima));
 const depois = await tv(token, ultima?.created_at);
-ok('com "depois", só vêm as novas', depois.status === 200 && depois.dados.chamadas.length === 0, JSON.stringify(depois.dados?.chamadas));
+// O banco conta microssegundos e o pedido vai em milissegundos: a última chamada pode voltar, e a tela já a conhece.
+ok('com "depois", não vem nenhuma que a TV não tenha visto', depois.status === 200 && depois.dados.chamadas.every((c) => c.id === ultima.id), JSON.stringify(depois.dados?.chamadas));
 
 const s1 = await bia.c.rpc('chamada_proxima_senha', { p_clinica: cA });
 const s2 = await bia.c.rpc('chamada_proxima_senha', { p_clinica: cA });
@@ -56,6 +57,11 @@ await sql(`INSERT INTO configuracoes_clinica (clinica_id, chave, valor) VALUES (
 const soSenha = await bia.c.from('chamadas').insert({ clinica_id: cA, agendamento_id: ag.id, local: 'Consultório 1' }).select('nome_exibicao, senha').single();
 ok('com "só a senha", o paciente da agenda recebe senha e nenhum nome', !soSenha.error && soSenha.data.nome_exibicao === null && soSenha.data.senha > 0, JSON.stringify(soSenha.error || soSenha.data));
 ok('a TV sabe que a voz está desligada', (await tv(token)).dados?.voz === false);
+const deNovo = await bia.c.from('chamadas').insert({ clinica_id: cA, agendamento_id: ag.id, local: 'Consultório 2' }).select('senha').single();
+ok('chamar de novo a mesma consulta no mesmo dia repete a senha', deNovo.data?.senha === soSenha.data?.senha, JSON.stringify([soSenha.data, deNovo.error || deNovo.data]));
+const [outra] = await sql(`SELECT id FROM agendamentos WHERE clinica_id = $1 AND id <> $2 AND paciente_id IS NOT NULL ORDER BY id LIMIT 1`, [cA, ag.id]);
+const deOutra = await bia.c.from('chamadas').insert({ clinica_id: cA, agendamento_id: outra.id, local: 'Consultório 1' }).select('senha').single();
+ok('outra consulta recebe outra senha', deOutra.data?.senha > deNovo.data?.senha, JSON.stringify(deOutra.error || deOutra.data));
 
 secao('Revogar');
 const rev = await ana.c.from('chamadas_tv').update({ ativo: false }).eq('id', criado.data.id).select('revogado_em').single();

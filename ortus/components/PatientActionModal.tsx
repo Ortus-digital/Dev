@@ -3,21 +3,32 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { AlertCircle, Camera, Loader2, User, X } from 'lucide-react';
-import { getClinicLabel, useClinica } from '@/app/context/ClinicaContext';
+import { useClinica } from '@/app/context/ClinicaContext';
+import { unidadesDaRede } from '@/lib/agendaAcesso';
 import { validarPaciente, isMenorDeIdade } from '@/lib/pacienteValidation';
 import Modal from '@/components/ui/Modal';
 import Aviso from '@/components/ui/Aviso';
 import CustomSelect from '@/components/ui/CustomSelect';
+import { opcoesDeClinica } from '@/components/ui/opcoesDeClinica';
 import { PARENTESCO_OPTIONS, SEXO_OPTIONS, UF_OPTIONS } from '@/lib/formOptions';
 import { prepararFotoPaciente } from '@/lib/prepararFotoPaciente';
 import { enviarFotoPaciente } from '@/lib/armazenamento';
 import { guardarFotoPaciente } from '@/hooks/useFotoPaciente';
 import { cpfValido, mascaraCep, mascaraCpf, mascaraNumero, mascaraTelefone, variantesCpf } from '@/lib/mascaras';
 import CampoData from '@/components/ui/CampoData';
-import { atualizar, inserir, listar, modoDados } from '@/lib/local/cliente';
+import { inserir, listar, modoDados } from '@/lib/local/cliente';
+import { fraseDeErro } from '@/lib/fraseDeErro';
+import type { PacienteBusca } from '@/lib/buscaPaciente';
+
+type OpcoesCadastro = {
+  /** O que a pessoa já tinha digitado na busca. */
+  nome?: string;
+  /** A tela que pediu o cadastro recebe o paciente novo, já para escolher. */
+  aoCadastrar?: (paciente: PacienteBusca) => void;
+};
 
 type PatientActionModalContextValue = {
-  openQuickCapture: (initialClinicaId?: string | null) => void;
+  openQuickCapture: (initialClinicaId?: string | null, opcoes?: OpcoesCadastro) => void;
   closePatientActions: () => void;
 };
 
@@ -50,6 +61,8 @@ async function carregarClinicasDisponiveis(): Promise<Array<{ id: string; nome: 
   }
 }
 
+const SEM_ENDERECO = { cep: '', rua: '', bairro: '', cidade: '', uf: '' };
+
 const qcInput = 'box-border h-10 max-h-10 w-full rounded-md border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-neutral-900';
 const qcLabel = 'mb-1.5 block text-xs font-medium text-neutral-500';
 const qcSection = 'mb-3 text-sm font-semibold text-neutral-900';
@@ -64,6 +77,7 @@ export function PatientActionModalProvider({ children }: { children: React.React
   const [qcTelefone, setQcTelefone] = useState('');
   const [qcSexo, setQcSexo] = useState('');
   const [qcDataNascimento, setQcDataNascimento] = useState('');
+  const [qcNascimentoErro, setQcNascimentoErro] = useState<string | null>(null);
   const [qcCpf, setQcCpf] = useState('');
   
   // Endereço com ViaCEP
@@ -84,9 +98,19 @@ export function PatientActionModalProvider({ children }: { children: React.React
   // Plano/Convênio
   const [qcPlanoId, setQcPlanoId] = useState<string>('');
   const [planos, setPlanos] = useState<{id: string, nome: string}[]>([]);
+  const [planosFalhou, setPlanosFalhou] = useState(false);
+  const planosDeRef = useRef('');
+  const aoCadastrarRef = useRef<OpcoesCadastro['aoCadastrar']>(undefined);
+  /** Muda ao abrir e ao fechar: cadastro que termina depois disso não mexe no popup, só avisa. */
+  const aberturaRef = useRef(0);
+  /** O que a última busca de CEP pôs no endereço. */
+  const doCepRef = useRef(SEM_ENDERECO);
+  const cepPedidoRef = useRef('');
   const [clinicasFallback, setClinicasFallback] = useState<Array<{ id: string; nome: string }>>([]);
   
   const [qcSaving, setQcSaving] = useState(false);
+  /** O cadastro está indo para o banco: fechar agora parecia desistir, e o paciente era cadastrado do mesmo jeito. */
+  const [qcGravando, setQcGravando] = useState(false);
   const [qcError, setQcError] = useState<string | null>(null);
   const [qcCpfExistente, setQcCpfExistente] = useState<{ id: string; nome: string } | null>(null);
   const [qcDuplicado, setQcDuplicado] = useState<{ chave: string; aviso: string } | null>(null);
@@ -123,35 +147,36 @@ export function PatientActionModalProvider({ children }: { children: React.React
   }
 
   const closePatientActions = useCallback(() => {
+    aberturaRef.current += 1;
     setOpen(false);
   }, []);
 
   const carregarPlanosClinica = useCallback(async (clinicaId: string) => {
-    if (!clinicaId) {
-      setPlanos([]);
-      return;
-    }
-    const modo = await modoDados();
-    if (modo === 'local') {
-      // Planos/convênios não fazem parte do espelho local do desktop.
-      setPlanos([]);
-      return;
-    }
-    try {
-      const { data } = await tabelas.from('planos').select('id, nome').eq('clinica_id', clinicaId).eq('ativo', true).order('nome');
-      setPlanos(data || []);
-    } catch {
-      setPlanos([]);
-    }
+    planosDeRef.current = clinicaId;
+    setPlanos([]);
+    setPlanosFalhou(false);
+    if (!clinicaId) return;
+    // Os planos também estão no computador (migration 20261119): a mesma leitura serve aos dois.
+    const { data, error } = await tabelas.from('planos').select('id, nome, tipo').eq('clinica_id', clinicaId).eq('ativo', true).order('nome');
+    // Trocou a clínica enquanto a lista vinha: os convênios desta já não servem.
+    if (planosDeRef.current !== clinicaId) return;
+    setPlanosFalhou(!!error);
+    // O plano "Particular" do catálogo é o mesmo que não ter convênio, que já é a primeira opção.
+    setPlanos(((data || []) as { id: string; nome: string; tipo: string | null }[]).filter((plano) => plano.tipo !== 'particular'));
   }, []);
 
-  const openQuickCapture = useCallback(async (initialClinicaId?: string | null) => {
+  const openQuickCapture = useCallback(async (initialClinicaId?: string | null, opcoes?: OpcoesCadastro) => {
+    aberturaRef.current += 1;
+    aoCadastrarRef.current = opcoes?.aoCadastrar;
+    doCepRef.current = SEM_ENDERECO;
+    cepPedidoRef.current = '';
     const preselect = initialClinicaId || (activeClinicId && activeClinicId !== 'all' ? activeClinicId : '');
     setQcClinicaId(preselect || '');
-    setQcNome('');
+    setQcNome(opcoes?.nome || '');
     setQcTelefone('');
     setQcSexo('');
     setQcDataNascimento('');
+    setQcNascimentoErro(null);
     setQcCpf('');
     setQcCep('');
     setQcRua('');
@@ -214,18 +239,28 @@ export function PatientActionModalProvider({ children }: { children: React.React
     }
   }
 
-  /** Paciente da mesma clínica com este CPF ou este nome. Devolve o aviso pronto, ou null se não houver. */
+  /**
+   * Paciente com este CPF ou este nome na clínica, ou em outra unidade da rede em que a pessoa entra: a Agenda marca com o
+   * cadastro que já existe, e um segundo nasceria sem as alergias do primeiro. Devolve o aviso pronto, ou null.
+   */
   async function buscarDuplicado(nome: string, cpf: string, clinicaId: string): Promise<string | null> {
+    type Achado = { nome?: string | null; clinica_id?: string | number | null };
+    const daqui = (p: Achado) => String(p.clinica_id) === clinicaId;
+    // O desta clínica vem antes do de outra unidade.
+    const primeiro = (data: unknown) => { const lista = (data || []) as Achado[]; return lista.find(daqui) ?? lista[0]; };
+    const onde = (p: Achado) => (daqui(p) ? 'nesta clínica' : `em ${clinics.find((c) => String(c.id) === String(p.clinica_id))?.nome || 'outra unidade da rede'}`);
+    const usar = (p: Achado) => (daqui(p) ? '' : ' Para marcar aqui, use esse cadastro: a Agenda acha pelo nome.');
+    const naRede = () => tabelas.from('pacientes').select('id, nome, clinica_id').in('clinica_id', unidadesDaRede(clinicaId, clinics));
     try {
       if (cpfValido(cpf)) {
-        const { data } = await tabelas.from('pacientes').select('id, nome').eq('clinica_id', clinicaId).in('cpf', variantesCpf(cpf)).limit(1);
-        const mesmoCpf = (data as Array<{ nome?: string | null }> | null)?.[0];
-        if (mesmoCpf) return `Este CPF já está cadastrado nesta clínica, em nome de ${mesmoCpf.nome || 'outro paciente'}.`;
+        const { data } = await naRede().in('cpf', variantesCpf(cpf)).limit(20);
+        const mesmoCpf = primeiro(data);
+        if (mesmoCpf) return `Este CPF já está cadastrado ${onde(mesmoCpf)}, em nome de ${mesmoCpf.nome || 'outro paciente'}.${usar(mesmoCpf)}`;
       }
       // % e * são curingas na busca; trocados por _ (um caractere qualquer) a comparação continua sendo do nome inteiro.
-      const { data } = await tabelas.from('pacientes').select('id, nome').eq('clinica_id', clinicaId).ilike('nome', nome.replace(/[%*\\]/g, '_')).limit(1);
-      const mesmoNome = (data as Array<{ nome?: string | null }> | null)?.[0];
-      if (mesmoNome) return `Já existe um paciente chamado ${mesmoNome.nome || nome} nesta clínica.`;
+      const { data } = await naRede().ilike('nome', nome.replace(/[%*\\]/g, '_')).limit(20);
+      const mesmoNome = primeiro(data);
+      if (mesmoNome) return `Já existe um paciente chamado ${mesmoNome.nome || nome} ${onde(mesmoNome)}.${usar(mesmoNome)}`;
     } catch {
       /* sem conferência (offline ou falha na consulta): o cadastro segue */
     }
@@ -253,7 +288,8 @@ export function PatientActionModalProvider({ children }: { children: React.React
       responsavel_telefone: qcResponsavelTelefone.trim(),
     };
 
-    const erro = validarPaciente(payload);
+    // O nascimento é opcional: sem isto, a data digitada errada era gravada em branco.
+    const erro = validarPaciente(payload) || (qcNascimentoErro ? `Nascimento: ${qcNascimentoErro}` : null);
     if (erro) {
       setQcError(erro);
       return;
@@ -263,6 +299,7 @@ export function PatientActionModalProvider({ children }: { children: React.React
       return;
     }
 
+    const abertura = aberturaRef.current;
     setQcSaving(true);
     setQcError(null);
 
@@ -270,6 +307,7 @@ export function PatientActionModalProvider({ children }: { children: React.React
     // Homônimo existe, e criança costuma usar o CPF do responsável; por isso o segundo toque, sem mudar os dados, cadastra.
     if (qcDuplicado?.chave !== chaveCadastro) {
       const avisoDuplicado = await buscarDuplicado(payload.nome, qcCpf, qcClinicaId);
+      if (aberturaRef.current !== abertura) return; // fechou antes de gravar: desistiu
       if (avisoDuplicado) {
         setQcDuplicado({ chave: chaveCadastro, aviso: avisoDuplicado });
         setQcSaving(false);
@@ -279,7 +317,7 @@ export function PatientActionModalProvider({ children }: { children: React.React
 
     const insertPayload: Record<string, unknown> = {
       nome: payload.nome,
-      telefone: qcTelefone.trim(),
+      telefone: qcTelefone.trim() || null,
       clinica_id: qcClinicaId,
       sexo: payload.sexo,
       data_nascimento: payload.data_nascimento,
@@ -304,8 +342,11 @@ export function PatientActionModalProvider({ children }: { children: React.React
       insertPayload.responsavel_telefone = payload.responsavel_telefone || null;
     }
 
+    const aoCadastrar = aoCadastrarRef.current;
     const modo = await modoDados();
+    if (aberturaRef.current !== abertura) return;
     let data: { id: string; nome: string } | null = null;
+    setQcGravando(true);
     try {
       if (modo === 'local') {
         const salvo = await inserir<Record<string, unknown>>('pacientes', insertPayload);
@@ -315,50 +356,54 @@ export function PatientActionModalProvider({ children }: { children: React.React
           .insert([insertPayload])
           .select('id, nome')
           .single();
-        if (resposta.error || !resposta.data) {
-          setQcSaving(false);
-          setQcError(resposta.error?.message || 'Não foi possível cadastrar o paciente.');
-          return;
-        }
+        if (resposta.error || !resposta.data) throw resposta.error ?? new Error('sem linha');
         data = resposta.data as { id: string; nome: string };
       }
     } catch (erro) {
+      const frase = fraseDeErro(erro, 'Não foi possível cadastrar o paciente. Confira os dados e tente de novo.');
+      if (aberturaRef.current !== abertura) {
+        setToast({ message: `${payload.nome} não foi cadastrado. ${frase}`, tone: 'info' });
+        return;
+      }
       setQcSaving(false);
-      setQcError(erro instanceof Error ? erro.message : 'Não foi possível cadastrar o paciente.');
+      setQcError(frase);
       return;
+    } finally {
+      setQcGravando(false);
     }
 
-    setQcSaving(false);
-
+    // O botão continua preso enquanto a foto sobe: o paciente já existe, e outro toque o cadastraria de novo.
     let avisoFoto = '';
     if (qcFotoBlob) {
-      if (modo === 'local' && typeof navigator !== 'undefined' && navigator.onLine === false) {
-        avisoFoto = ' A foto não foi salva porque o aplicativo está sem internet.';
-      } else {
-        try {
-          // A foto do paciente é privada: foto_url guarda o caminho interno com a versão, não um link aberto.
-          const fotoUrl = await enviarFotoPaciente(String(data.id), qcFotoBlob);
-          if (modo === 'local') {
-            await atualizar('pacientes', data.id, { foto_url: fotoUrl });
-          } else {
-            const { error: updErr } = await tabelas.from('pacientes').update({ foto_url: fotoUrl }).eq('id', data.id);
-            if (updErr) avisoFoto = ' A foto não foi salva.';
-          }
-          if (!avisoFoto) guardarFotoPaciente(String(data.id), fotoUrl, qcFotoBlob);
-        } catch (err) {
-          avisoFoto = modo === 'local'
-            ? ' A foto não foi salva (sem conexão com o armazenamento).'
-            : ` A foto não foi salva${err instanceof Error && err.message ? `: ${err.message}` : '.'}`;
-        }
+      try {
+        // A foto do paciente é privada: foto_url guarda o caminho interno com a versão, não um link aberto.
+        // No aplicativo ela fica no computador e sobe quando houver internet.
+        const fotoUrl = await enviarFotoPaciente(String(data.id), qcFotoBlob);
+        const { data: gravada, error: updErr } = await tabelas.from('pacientes').update({ foto_url: fotoUrl }).eq('id', data.id).select('id');
+        if (updErr || !Array.isArray(gravada) || gravada.length === 0) avisoFoto = ' A foto não foi salva.';
+        else guardarFotoPaciente(String(data.id), fotoUrl, qcFotoBlob);
+      } catch (err) {
+        avisoFoto = ` A foto não foi salva${err instanceof Error && err.message && !(err instanceof TypeError) ? `: ${err.message}` : '. Confira a internet e tente pela ficha.'}`;
       }
     }
-    limparFotoCadastro();
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('ortus:paciente-changed'));
     }
+    aoCadastrar?.({
+      id: data.id,
+      nome: data.nome,
+      telefone: qcTelefone.trim() || null,
+      cpf: qcCpf.trim() || null,
+      clinica_id: Number(qcClinicaId) || null,
+      plano_id: qcPlanoId || null,
+    });
 
-    setOpen(false);
+    if (aberturaRef.current === abertura) {
+      limparFotoCadastro();
+      setQcSaving(false);
+      setOpen(false);
+    }
     setToast({ message: `${data.nome || 'Paciente'} cadastrado.${avisoFoto}`, tone: avisoFoto ? 'info' : 'success' });
   }
 
@@ -373,28 +418,41 @@ export function PatientActionModalProvider({ children }: { children: React.React
   // Buscar endereço via ViaCEP
   async function buscarCep(cep: string) {
     const cleanCep = cep.replace(/\D/g, '');
-    if (cleanCep.length !== 8) return;
+    // Sair do campo com o mesmo CEP não busca de novo: a resposta apagava o que a pessoa corrigiu no endereço.
+    if (cleanCep.length !== 8 || cleanCep === doCepRef.current.cep) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setQcError('Sem internet para buscar o CEP. Preencha o endereço manualmente — o cadastro funciona offline.');
       return;
     }
     
+    if (cepPedidoRef.current === cleanCep) return; // já está a caminho
+    cepPedidoRef.current = cleanCep;
     setQcBuscandoCep(true);
     try {
       const response = await fetch(`https://viacep.com.br/ws/${cleanCep}/json/`);
       const data = await response.json();
-      
-      if (!data.erro) {
-        setQcRua(data.logradouro || '');
-        setQcBairro(data.bairro || '');
-        setQcCidade(data.localidade || '');
-        setQcUf(data.uf || '');
-        setQcError(null);
+      if (cepPedidoRef.current !== cleanCep) return; // a pessoa já pôs outro CEP
+      if (data.erro) {
+        setQcError('CEP não encontrado. Confira o número ou preencha o endereço.');
+        return;
       }
+      const antes = doCepRef.current;
+      const achado = { cep: cleanCep, rua: data.logradouro || '', bairro: data.bairro || '', cidade: data.localidade || '', uf: data.uf || '' };
+      doCepRef.current = achado;
+      // O que a pessoa escreveu fica: o CEP só preenche campo vazio ou o que um CEP anterior tinha posto.
+      const trocar = (campo: 'rua' | 'bairro' | 'cidade' | 'uf') => (atual: string) => (!atual.trim() || atual === antes[campo] ? achado[campo] : atual);
+      setQcRua(trocar('rua'));
+      setQcBairro(trocar('bairro'));
+      setQcCidade(trocar('cidade'));
+      setQcUf(trocar('uf'));
+      setQcError(null);
     } catch {
-      setQcError('Não foi possível consultar o CEP agora. Preencha o endereço manualmente.');
+      if (cepPedidoRef.current === cleanCep) setQcError('Não foi possível consultar o CEP agora. Preencha o endereço manualmente.');
     } finally {
-      setQcBuscandoCep(false);
+      if (cepPedidoRef.current === cleanCep) {
+        cepPedidoRef.current = '';
+        setQcBuscandoCep(false);
+      }
     }
   }
 
@@ -405,7 +463,7 @@ export function PatientActionModalProvider({ children }: { children: React.React
       {/* Cabeçalho e rodapé ficam fixos e só os campos rolam: num bloco único o formulário passava da altura do popup,
           era cortado sem rolagem e o botão Cadastrar sumia. No celular ocupa a tela inteira: são 17 campos, e sem fundo
           à mostra um toque fora do formulário não fecha o cadastro pela metade. */}
-      <Modal open={open} onClose={closePatientActions} maxWidth="4xl" zIndex={80} hideCloseButton className="max-sm:p-0" panelClassName="flex flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-2xl max-sm:h-[100dvh] max-sm:max-h-[100dvh] max-sm:rounded-none max-sm:border-0">
+      <Modal open={open} onClose={closePatientActions} closeOnBackdrop={!qcGravando} closeOnEscape={!qcGravando} maxWidth="4xl" zIndex={80} hideCloseButton className="max-sm:p-0" panelClassName="flex flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-2xl max-sm:h-[100dvh] max-sm:max-h-[100dvh] max-sm:rounded-none max-sm:border-0">
             {quickCapture && (
               <>
               <div className="shrink-0 px-5 pt-[max(1rem,env(safe-area-inset-top))] sm:px-6 sm:pt-5">
@@ -434,7 +492,7 @@ export function PatientActionModalProvider({ children }: { children: React.React
                       </div>
                     </div>
                   </div>
-                  <button type="button" onClick={closePatientActions} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-neutral-400 hover:bg-neutral-100 hover:text-neutral-800 sm:h-auto sm:w-auto sm:p-2" aria-label="Fechar">
+                  <button type="button" onClick={closePatientActions} disabled={qcGravando} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-neutral-400 hover:bg-neutral-100 hover:text-neutral-800 disabled:opacity-40 sm:h-auto sm:w-auto sm:p-2" aria-label="Fechar">
                     <X size={18} />
                   </button>
                 </div>
@@ -454,7 +512,7 @@ export function PatientActionModalProvider({ children }: { children: React.React
                   </label>
                   <label className="min-w-0">
                     <span className={qcLabel}>Nascimento</span>
-                    <CampoData value={qcDataNascimento} onChange={setQcDataNascimento} />
+                    <CampoData passado value={qcDataNascimento} onChange={setQcDataNascimento} onErro={setQcNascimentoErro} />
                   </label>
                   <label className="min-w-0">
                     <span className={qcLabel}>CPF</span>
@@ -474,7 +532,8 @@ export function PatientActionModalProvider({ children }: { children: React.React
                         setQcPlanoId('');
                         void carregarPlanosClinica(v);
                       }}
-                      options={[{ value: '', label: 'Selecione a clínica' }, ...(clinics.length > 0 ? clinics.map((c) => ({ value: c.id, label: getClinicLabel(c) })) : clinicasFallback.map((c) => ({ value: c.id, label: c.nome })))]}
+                      // O id chega do banco como número: sem o texto, a clínica já escolhida aparecia como "Selecione...".
+                      options={[{ value: '', label: 'Selecione a clínica' }, ...opcoesDeClinica(clinics.length > 0 ? clinics : clinicasFallback)]}
                       size="md"
                     />
                   </label>
@@ -487,6 +546,7 @@ export function PatientActionModalProvider({ children }: { children: React.React
                       options={[{ value: '', label: 'Particular (sem convênio)' }, ...planos.map(p => ({ value: p.id, label: p.nome }))]}
                       size="md"
                     />
+                    {planosFalhou && <span className="mt-1 block text-[11px] font-medium text-amber-700">Não foi possível carregar os convênios.</span>}
                   </label>
                   </div>
                 </section>
@@ -512,23 +572,23 @@ export function PatientActionModalProvider({ children }: { children: React.React
                   </label>
                   <label className="min-w-0">
                     <span className={qcLabel}>Rua / avenida <span className="text-red-500">*</span>{qcBuscandoCep && <Loader2 size={12} className="ml-1 inline animate-spin" />}</span>
-                    <input type="text" value={qcRua} onChange={(e) => setQcRua(e.target.value)} placeholder="Rua / Avenida" className={qcInput} />
+                    <input type="text" maxLength={255} value={qcRua} onChange={(e) => setQcRua(e.target.value)} placeholder="Rua / Avenida" className={qcInput} />
                   </label>
                   <label className="min-w-0">
                     <span className={qcLabel}>Número <span className="text-red-500">*</span></span>
-                    <input type="text" inputMode="numeric" value={qcNumero} onChange={(e) => setQcNumero(mascaraNumero(e.target.value))} placeholder="Nº" className={qcInput} />
+                    <input type="text" value={qcNumero} onChange={(e) => setQcNumero(mascaraNumero(e.target.value))} placeholder="Nº" className={qcInput} />
                   </label>
                   <label className="min-w-0">
                     <span className={qcLabel}>Complemento</span>
-                    <input type="text" value={qcComplemento} onChange={(e) => setQcComplemento(e.target.value)} placeholder="Apto, bloco, sala" className={qcInput} />
+                    <input type="text" maxLength={100} value={qcComplemento} onChange={(e) => setQcComplemento(e.target.value)} placeholder="Apto, bloco, sala" className={qcInput} />
                   </label>
                   <label className="min-w-0">
                     <span className={qcLabel}>Bairro <span className="text-red-500">*</span></span>
-                    <input type="text" value={qcBairro} onChange={(e) => setQcBairro(e.target.value)} placeholder="Bairro" className={qcInput} />
+                    <input type="text" maxLength={100} value={qcBairro} onChange={(e) => setQcBairro(e.target.value)} placeholder="Bairro" className={qcInput} />
                   </label>
                   <label className="min-w-0">
                     <span className={qcLabel}>Cidade <span className="text-red-500">*</span></span>
-                    <input type="text" value={qcCidade} onChange={(e) => setQcCidade(e.target.value)} placeholder="Cidade" className={qcInput} />
+                    <input type="text" maxLength={100} value={qcCidade} onChange={(e) => setQcCidade(e.target.value)} placeholder="Cidade" className={qcInput} />
                   </label>
                   <label className="min-w-0">
                     <span className={qcLabel}>UF <span className="text-red-500">*</span></span>
@@ -542,7 +602,7 @@ export function PatientActionModalProvider({ children }: { children: React.React
                   <div className="grid grid-cols-1 gap-x-3 gap-y-2.5 sm:grid-cols-2 lg:grid-cols-4">
                   <label className="min-w-0">
                     <span className={qcLabel}>Nome{responsavelObrigatorio && <span className="text-red-500"> *</span>}</span>
-                    <input type="text" value={qcResponsavelNome} onChange={(e) => setQcResponsavelNome(e.target.value)} placeholder="Nome do responsável" className={qcInput} />
+                    <input type="text" maxLength={150} value={qcResponsavelNome} onChange={(e) => setQcResponsavelNome(e.target.value)} placeholder="Nome do responsável" className={qcInput} />
                   </label>
                   <label className="min-w-0">
                     <span className={qcLabel}>Parentesco{responsavelObrigatorio && <span className="text-red-500"> *</span>}</span>

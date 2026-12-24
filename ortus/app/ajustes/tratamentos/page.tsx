@@ -3,6 +3,10 @@
 import { FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpDown, CircleAlert, CircleHelp, CreditCard, MoreHorizontal, Pencil, Plus, User, X } from 'lucide-react';
+import { lerDinheiro } from '@/lib/dinheiro';
+import { fraseDeErro } from '@/lib/fraseDeErro';
+import { lerTudo } from '@/lib/paginar';
+import { pareceAvaliacao } from '@/lib/precoTratamento';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { useClinica, getClinicLabel } from '@/app/context/ClinicaContext';
 import { clinicScope, readRouteCache, writeRouteCache } from '@/lib/routeListCache';
@@ -68,7 +72,6 @@ type Tratamento = {
   valor_sugerido: number | null;
   custo_padrao: number | null;
   codigo_tuss_padrao: string | null;
-  aceita_faces: boolean;
   ativo: boolean;
   /** Consulta/avaliação: entra no funil de oportunidades quando não vira orçamento. */
   avaliacao?: boolean | null;
@@ -86,7 +89,6 @@ type Preco = {
   valor: number | null;
   custo: number | null;
   codigo_tuss: string | null;
-  aceita_faces: boolean;
   ativo: boolean;
 };
 type Snap = {
@@ -105,9 +107,10 @@ type FormTratamento = {
   valor: string;
   custo: string;
   tuss: string;
-  faces: boolean;
   ativo: boolean;
   avaliacao: boolean;
+  /** A pessoa mexeu na chave: o nome não decide mais por ela. */
+  avaliacaoEscolhida: boolean;
   aplicar: string[];
   todosPlanos: boolean;
 };
@@ -128,11 +131,14 @@ function moeda(valor: number | null | undefined) {
   return Number(valor).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
 
+/** "1.500,00", "1500" e "1500,5" são dinheiro escrito à mão; campo vazio fica sem valor. */
 function numero(valor: string): number | null {
-  const texto = valor.trim().replace(',', '.');
-  if (!texto) return null;
-  const n = Number(texto);
-  return Number.isFinite(n) ? n : null;
+  return /\d/.test(valor) ? lerDinheiro(valor) : null;
+}
+
+/** Do banco para o campo, com vírgula: 1200.5 vira 1200,50. */
+function paraCampo(valor: number | string | null | undefined): string {
+  return valor == null || valor === '' ? '' : (Number(valor) || 0).toFixed(2).replace('.', ',');
 }
 
 function nomeIgual(a: string, b: string) {
@@ -140,9 +146,32 @@ function nomeIgual(a: string, b: string) {
 }
 
 function mensagemErro(err: unknown, fallback: string) {
-  const msg = err && typeof err === 'object' && 'message' in err ? String((err as { message: string }).message) : '';
-  if (/duplicate|unique/i.test(msg)) return 'Já existe um registro com esse nome.';
-  return fallback;
+  if ((err as { code?: unknown } | null)?.code === '23505') return 'Já existe um registro com esse nome.';
+  return fraseDeErro(err, fallback);
+}
+
+/** Alteração ou exclusão que a regra de acesso barra não dá erro: volta sem linha nenhuma. Aqui ela vira erro. */
+async function conferir(gravacao: PromiseLike<{ data: unknown; error: unknown }>): Promise<unknown> {
+  const { data, error } = await gravacao;
+  if (error) return error;
+  if (Array.isArray(data) && data.length > 0) return null;
+  return Object.assign(new Error('Nada foi gravado: este item não existe mais ou você não pode alterá-lo.'), { code: 'P0001' });
+}
+
+/** O plano Particular nasce na primeira vez que alguém abre esta tela. Duas telas abrindo juntas criariam dois: fica o mais antigo. */
+async function criarParticular(clinicaId: number): Promise<Plano> {
+  const colunas = 'id, nome, tipo, observacoes, ativo';
+  const { data, error } = await tabelas.from('planos')
+    .insert({ clinica_id: clinicaId, nome: 'Particular', tipo: 'particular', ativo: true })
+    .select(colunas)
+    .single();
+  if (error) throw error;
+  const criado = data as Plano;
+  const { data: todos } = await tabelas.from('planos').select(colunas)
+    .eq('clinica_id', clinicaId).eq('tipo', 'particular').order('created_at').order('id');
+  const primeiro = (todos as Plano[] | null)?.[0] ?? criado;
+  if (primeiro.id !== criado.id) await tabelas.from('planos').delete().eq('id', criado.id).select('id');
+  return primeiro;
 }
 
 function ordenarPlanos(lista: Plano[]) {
@@ -159,9 +188,9 @@ const formVazio: FormTratamento = {
   valor: '',
   custo: '',
   tuss: '',
-  faces: false,
   ativo: true,
   avaliacao: false,
+  avaliacaoEscolhida: false,
   aplicar: [],
   todosPlanos: true,
 };
@@ -197,6 +226,8 @@ export default function TratamentosPage() {
   const [tratModal, setTratModal] = useState<Tratamento | 'novo' | null>(null);
   const [form, setForm] = useState<FormTratamento>(formVazio);
   const [salvando, setSalvando] = useState(false);
+  // Não volta atrás enquanto o popup some da tela.
+  const [criandoTratamento, setCriandoTratamento] = useState(true);
   const tituloEspModal = useRef('Nova especialidade');
   const tituloPlanoModal = useRef('Novo plano');
   const criandoPlano = useRef(true);
@@ -287,52 +318,52 @@ export default function TratamentosPage() {
     } satisfies Snap);
   }, [dadosDe, clinicaId, planos, especialidades, tratamentos, precos, selecionadoId, espId]);
 
-  async function carregar(id: number, ticket: number) {
+  async function carregar(id: number, ticket: number, semAviso = false) {
     try {
-      const [planosRes, espRes, trRes] = await Promise.all([
+      const [planosRes, espRes, catalogo] = await Promise.all([
         tabelas.from('planos').select('id, nome, tipo, observacoes, ativo').eq('clinica_id', id).order('nome'),
         tabelas.from('especialidades').select('id, nome, ativo').eq('clinica_id', id).order('nome'),
-        tabelas.from('tratamentos_base')
-          .select('id, nome, especialidade_id, valor_sugerido, custo_padrao, codigo_tuss_padrao, aceita_faces, ativo, avaliacao')
+        lerTudo<Tratamento>((de, ate) => tabelas.from('tratamentos_base')
+          .select('id, nome, especialidade_id, valor_sugerido, custo_padrao, codigo_tuss_padrao, ativo, avaliacao')
           .eq('clinica_id', id)
-          .order('nome'),
+          .order('nome').order('id').range(de, ate)),
       ]);
       if (planosRes.error) throw planosRes.error;
       if (espRes.error) throw espRes.error;
-      if (trRes.error) throw trRes.error;
       let lista = (planosRes.data || []) as Plano[];
-      if (!lista.some((p) => p.tipo === 'particular')) {
-        const { data: criado, error } = await tabelas.from('planos')
-          .insert({ clinica_id: id, nome: 'Particular', tipo: 'particular', ativo: true })
-          .select('id, nome, tipo, observacoes, ativo')
-          .single();
-        if (error) throw error;
-        lista = [criado as Plano, ...lista];
-      }
+      if (!lista.some((p) => p.tipo === 'particular')) lista = [await criarParticular(id), ...lista];
       const ids = lista.map((p) => p.id);
       let linhas: Preco[] = [];
       if (ids.length) {
-        const { data, error } = await tabelas.from('planos_tratamentos')
-          .select('plano_id, tratamento_id, valor, custo, codigo_tuss, aceita_faces, ativo')
-          .in('plano_id', ids);
-        if (error) throw error;
-        linhas = (data || []) as Preco[];
+        // Planos × tratamentos passa de 1000 linhas rápido, e a leitura simples corta aí sem avisar.
+        linhas = await lerTudo<Preco>((de, ate) => tabelas.from('planos_tratamentos')
+          .select('plano_id, tratamento_id, valor, custo, codigo_tuss, ativo')
+          .in('plano_id', ids)
+          .order('plano_id').order('tratamento_id').range(de, ate));
       }
       if (ticket !== geracao.current) return;
       const ordem = ordenarPlanos(lista);
       setPlanos(ordem);
       setEspecialidades((espRes.data || []) as Especialidade[]);
-      setTratamentos((trRes.data || []) as Tratamento[]);
+      setTratamentos(catalogo);
       setPrecos(linhas);
       setSelecionadoId((atual) => (atual && ordem.some((p) => p.id === atual) ? atual : ordem[0]?.id ?? null));
       setDadosDe(id);
     } catch (err) {
       if (ticket !== geracao.current) return;
-      showAlert(mensagemErro(err, 'Não foi possível carregar os tratamentos.'), { type: 'error' });
+      if (!semAviso) showAlert(mensagemErro(err, 'Não foi possível carregar os tratamentos.'), { type: 'error' });
     } finally {
       if (ticket === geracao.current) setCarregando(false);
     }
   }
+
+  /** Gravação em mais de um passo que falhou no meio: a tela mostra o que ficou no banco, e não o que ela supunha. */
+  function reler() {
+    if (clinicaId) void carregar(clinicaId, ++geracao.current, true);
+  }
+
+  /** Qual abertura de popup está na tela: gravação que termina depois não fecha o que foi aberto em seguida. */
+  const popupRef = useRef(0);
 
   function precoDe(planoId: string | undefined, tratamentoId: number) {
     if (!planoId) return undefined;
@@ -372,6 +403,7 @@ export default function TratamentosPage() {
   }, []);
 
   function abrirEspecialidade(esp: Especialidade | 'nova') {
+    popupRef.current += 1;
     setEspModal(esp);
     setEspNome(esp === 'nova' ? '' : esp.nome);
   }
@@ -390,13 +422,14 @@ export default function TratamentosPage() {
       return;
     }
     const anterior = especialidades;
+    const abertura = popupRef.current;
     if (editando) {
       setEspecialidades((atual) => atual.map((item) => (item.id === editando.id ? { ...item, nome } : item)));
     }
     setSalvando(true);
     try {
       if (editando) {
-        const { error } = await tabelas.from('especialidades').update({ nome }).eq('id', editando.id);
+        const error = await conferir(tabelas.from('especialidades').update({ nome }).eq('id', editando.id).select('id'));
         if (error) throw error;
       } else {
         const { data, error } = await tabelas.from('especialidades')
@@ -407,11 +440,12 @@ export default function TratamentosPage() {
         setEspecialidades((atual) => [...atual, data as Especialidade].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')));
         setEspId((data as Especialidade).id);
       }
-      setEspModal(null);
+      if (popupRef.current === abertura) setEspModal(null);
       avisar(editando ? 'Especialidade atualizada.' : 'Especialidade criada.');
     } catch (err) {
       setEspecialidades(anterior);
       showAlert(mensagemErro(err, 'Não foi possível salvar a especialidade.'), { type: 'error' });
+      reler();
     } finally {
       setSalvando(false);
     }
@@ -434,10 +468,10 @@ export default function TratamentosPage() {
     if (espId === esp.id) setEspId(null);
     try {
       if (ids.length) {
-        const { error } = await tabelas.from('tratamentos_base').delete().in('id', ids);
+        const error = await conferir(tabelas.from('tratamentos_base').delete().in('id', ids).select('id'));
         if (error) throw error;
       }
-      const { error } = await tabelas.from('especialidades').delete().eq('id', esp.id);
+      const error = await conferir(tabelas.from('especialidades').delete().eq('id', esp.id).select('id'));
       if (error) throw error;
       showAlert('Especialidade excluída.', { type: 'success' });
     } catch (err) {
@@ -445,6 +479,7 @@ export default function TratamentosPage() {
       setTratamentos(anteriorTr);
       setPrecos(anteriorPr);
       showAlert(mensagemErro(err, 'Não foi possível excluir a especialidade.'), { type: 'error' });
+      reler();
     }
   }
 
@@ -453,7 +488,9 @@ export default function TratamentosPage() {
       showAlert('Crie uma especialidade antes de cadastrar o tratamento.', { type: 'warning' });
       return;
     }
+    popupRef.current += 1;
     setTratModal(item);
+    setCriandoTratamento(item === 'novo');
     if (item === 'novo') {
       setForm({ ...formVazio, especialidadeId: espId || especialidadesAtivas[0]?.id || '' });
       return;
@@ -462,14 +499,15 @@ export default function TratamentosPage() {
     setForm({
       nome: item.nome,
       especialidadeId: item.especialidade_id || '',
-      valor: String((ehParticular ? item.valor_sugerido : linha?.valor) ?? ''),
-      custo: String((ehParticular ? item.custo_padrao : linha?.custo) ?? ''),
+      valor: paraCampo(ehParticular ? item.valor_sugerido : linha?.valor),
+      custo: paraCampo(ehParticular ? item.custo_padrao : linha?.custo),
       tuss: (ehParticular ? item.codigo_tuss_padrao : linha?.codigo_tuss) || '',
-      faces: ehParticular ? item.aceita_faces : (linha?.aceita_faces ?? item.aceita_faces),
       ativo: ehParticular ? item.ativo : (linha?.ativo ?? false),
       avaliacao: Boolean(item.avaliacao),
+      avaliacaoEscolhida: true,
       aplicar: [],
-      todosPlanos: true,
+      // Editar muda só este plano: ligada, a chave trocava o preço próprio de cada convênio sem a pessoa pedir.
+      todosPlanos: false,
     });
   }
 
@@ -492,13 +530,18 @@ export default function TratamentosPage() {
     }
     const valor = numero(form.valor);
     const custo = numero(form.custo);
+    if ((valor ?? 0) < 0 || (custo ?? 0) < 0) {
+      showAlert('Valor e custo não podem ser negativos.', { type: 'warning' });
+      return;
+    }
+    const abertura = popupRef.current;
     const tuss = form.tuss.trim() || null;
     const editando = tratModal === 'novo' ? null : tratModal;
     const tempId = editando?.id ?? -Date.now();
     if (!editando) tratamentoEmGravacao.current = tempId;
     const anteriorTr = tratamentos;
     const anteriorPr = precos;
-    const comercial = { valor, custo, codigo_tuss: tuss, aceita_faces: form.faces, ativo: form.ativo };
+    const comercial = { valor, custo, codigo_tuss: tuss, ativo: form.ativo };
     const extras = (form.todosPlanos ? outrosPlanos.map((plano) => plano.id) : form.aplicar).filter((id) => id !== planoAtual?.id);
 
     if (ehParticular) {
@@ -509,7 +552,6 @@ export default function TratamentosPage() {
         valor_sugerido: valor,
         custo_padrao: custo,
         codigo_tuss_padrao: tuss,
-        aceita_faces: form.faces,
         ativo: form.ativo,
         avaliacao: form.avaliacao,
       };
@@ -525,18 +567,18 @@ export default function TratamentosPage() {
       let id = editando?.id;
       if (ehParticular) {
         if (id) {
-          const { error } = await tabelas.from('tratamentos_base')
+          const error = await conferir(tabelas.from('tratamentos_base')
             .update({
               nome,
               especialidade_id: form.especialidadeId,
               valor_sugerido: valor,
               custo_padrao: custo,
               codigo_tuss_padrao: tuss,
-              aceita_faces: form.faces,
               ativo: form.ativo,
               avaliacao: form.avaliacao,
             })
-            .eq('id', id);
+            .eq('id', id)
+            .select('id'));
           if (error) throw error;
         } else {
           const { data, error } = await tabelas.from('tratamentos_base')
@@ -547,11 +589,10 @@ export default function TratamentosPage() {
               valor_sugerido: valor,
               custo_padrao: custo,
               codigo_tuss_padrao: tuss,
-              aceita_faces: form.faces,
               ativo: form.ativo,
               avaliacao: form.avaliacao,
             })
-            .select('id, nome, especialidade_id, valor_sugerido, custo_padrao, codigo_tuss_padrao, aceita_faces, ativo, avaliacao')
+            .select('id, nome, especialidade_id, valor_sugerido, custo_padrao, codigo_tuss_padrao, ativo, avaliacao')
             .single();
           if (error) throw error;
           id = (data as Tratamento).id;
@@ -564,31 +605,32 @@ export default function TratamentosPage() {
         const convenios = extras.filter((pid) => pid !== particular?.id);
         if (convenios.length) await gravarPrecos(editando.id, convenios, comercial);
         if (particular && extras.includes(particular.id)) {
-          const { error } = await tabelas.from('tratamentos_base')
+          const error = await conferir(tabelas.from('tratamentos_base')
             .update({
               valor_sugerido: valor,
               custo_padrao: custo,
               codigo_tuss_padrao: tuss,
-              aceita_faces: form.faces,
             })
-            .eq('id', editando.id);
+            .eq('id', editando.id)
+            .select('id'));
           if (error) throw error;
           setTratamentos((atual) =>
             atual.map((t) =>
               t.id === editando.id
-                ? { ...t, valor_sugerido: valor, custo_padrao: custo, codigo_tuss_padrao: tuss, aceita_faces: form.faces }
+                ? { ...t, valor_sugerido: valor, custo_padrao: custo, codigo_tuss_padrao: tuss }
                 : t,
             ),
           );
           await gravarPrecos(editando.id, [particular.id], { ...comercial, ativo: true });
         }
       }
-      setTratModal(null);
+      if (popupRef.current === abertura) setTratModal(null);
       showAlert(editando ? 'Tratamento atualizado.' : 'Tratamento criado.', { type: 'success' });
     } catch (err) {
       setTratamentos(anteriorTr);
       setPrecos(anteriorPr);
       showAlert(mensagemErro(err, 'Não foi possível salvar o tratamento.'), { type: 'error' });
+      reler();
     } finally {
       tratamentoEmGravacao.current = null;
       setSalvando(false);
@@ -598,7 +640,7 @@ export default function TratamentosPage() {
   async function gravarPrecos(
     tratamentoId: number,
     planoIds: string[],
-    valores: { valor: number | null; custo: number | null; codigo_tuss: string | null; aceita_faces: boolean; ativo: boolean },
+    valores: { valor: number | null; custo: number | null; codigo_tuss: string | null; ativo: boolean },
   ) {
     if (!clinicaId || planoIds.length === 0) return;
     const rows = planoIds.map((planoId) => ({
@@ -608,7 +650,6 @@ export default function TratamentosPage() {
       valor: valores.valor,
       custo: valores.custo,
       codigo_tuss: valores.codigo_tuss,
-      aceita_faces: valores.aceita_faces,
       ativo: valores.ativo,
     }));
     const { error } = await tabelas.from('planos_tratamentos').upsert(rows, { onConflict: 'plano_id,tratamento_id' });
@@ -622,7 +663,6 @@ export default function TratamentosPage() {
           valor: row.valor,
           custo: row.custo,
           codigo_tuss: row.codigo_tuss,
-          aceita_faces: row.aceita_faces,
           ativo: row.ativo,
         });
       }
@@ -641,11 +681,12 @@ export default function TratamentosPage() {
     const anteriorPr = precos;
     setTratamentos((atual) => atual.filter((t) => t.id !== item.id));
     setPrecos((atual) => atual.filter((p) => p.tratamento_id !== item.id));
-    const { error } = await tabelas.from('tratamentos_base').delete().eq('id', item.id);
+    const error = await conferir(tabelas.from('tratamentos_base').delete().eq('id', item.id).select('id'));
     if (error) {
       setTratamentos(anteriorTr);
       setPrecos(anteriorPr);
       showAlert(mensagemErro(error, 'Não foi possível excluir o tratamento.'), { type: 'error' });
+      reler();
       return;
     }
     showAlert('Tratamento excluído.', { type: 'success' });
@@ -657,20 +698,21 @@ export default function TratamentosPage() {
     const anteriorPr = precos;
     if (ehParticular) {
       setTratamentos((atual) => atual.map((t) => (t.id === item.id ? { ...t, ativo: ligado } : t)));
-      const { error } = await tabelas.from('tratamentos_base').update({ ativo: ligado }).eq('id', item.id);
-      if (error) {
+      try {
+        const error = await conferir(tabelas.from('tratamentos_base').update({ ativo: ligado }).eq('id', item.id).select('id'));
+        if (error) throw error;
+        if (particular) {
+          await gravarPrecos(item.id, [particular.id], {
+            valor: item.valor_sugerido,
+            custo: item.custo_padrao,
+            codigo_tuss: item.codigo_tuss_padrao,
+            ativo: ligado,
+          });
+        }
+      } catch (err) {
         setTratamentos(anteriorTr);
-        showAlert(mensagemErro(error, 'Não foi possível atualizar o tratamento.'), { type: 'error' });
-        return;
-      }
-      if (particular) {
-        await gravarPrecos(item.id, [particular.id], {
-          valor: item.valor_sugerido,
-          custo: item.custo_padrao,
-          codigo_tuss: item.codigo_tuss_padrao,
-          aceita_faces: item.aceita_faces,
-          ativo: ligado,
-        });
+        showAlert(mensagemErro(err, 'Não foi possível atualizar o tratamento.'), { type: 'error' });
+        reler();
       }
       return;
     }
@@ -680,7 +722,6 @@ export default function TratamentosPage() {
       valor: linha?.valor ?? item.valor_sugerido,
       custo: linha?.custo ?? item.custo_padrao,
       codigo_tuss: linha?.codigo_tuss ?? item.codigo_tuss_padrao,
-      aceita_faces: linha?.aceita_faces ?? item.aceita_faces,
       ativo: ligado,
     };
     setPrecos((atual) => [
@@ -692,6 +733,7 @@ export default function TratamentosPage() {
     } catch (err) {
       setPrecos(anteriorPr);
       showAlert(mensagemErro(err, 'Não foi possível atualizar a cobertura.'), { type: 'error' });
+      reler();
     }
   }
 
@@ -700,6 +742,7 @@ export default function TratamentosPage() {
   }
 
   function abrirPlano(plano: 'novo' | Plano) {
+    popupRef.current += 1;
     setPlanoModal(plano);
     setOrigem('particular');
     setEscolhidos([]);
@@ -726,16 +769,20 @@ export default function TratamentosPage() {
     }
     const anterior = planos;
     const anteriorPr = precos;
+    const abertura = popupRef.current;
     if (planoModal !== 'novo') {
       if (planoModal.tipo === 'particular') return;
+      setSalvando(true);
       setPlanos((atual) => atual.map((p) => (p.id === planoModal.id ? { ...p, nome, ativo: planoAtivo } : p)));
-      const { error } = await tabelas.from('planos').update({ nome, ativo: planoAtivo }).eq('id', planoModal.id);
+      const error = await conferir(tabelas.from('planos').update({ nome, ativo: planoAtivo }).eq('id', planoModal.id).select('id'));
+      setSalvando(false);
       if (error) {
         setPlanos(anterior);
         showAlert(mensagemErro(error, 'Não foi possível salvar o plano.'), { type: 'error' });
+        reler();
         return;
       }
-      setPlanoModal(null);
+      if (popupRef.current === abertura) setPlanoModal(null);
       showAlert('Plano atualizado.', { type: 'success' });
       return;
     }
@@ -765,7 +812,6 @@ export default function TratamentosPage() {
           valor: t.valor_sugerido,
           custo: t.custo_padrao,
           codigo_tuss: t.codigo_tuss_padrao,
-          aceita_faces: t.aceita_faces,
           ativo: true,
         }));
         const { error: precoErro } = await tabelas.from('planos_tratamentos').upsert(rows, { onConflict: 'plano_id,tratamento_id' });
@@ -776,19 +822,19 @@ export default function TratamentosPage() {
           valor: row.valor,
           custo: row.custo,
           codigo_tuss: row.codigo_tuss,
-          aceita_faces: row.aceita_faces,
           ativo: true,
         }));
       }
       setPlanos((atual) => ordenarPlanos([...atual, criado]));
       setPrecos((atual) => [...atual, ...novas]);
       setSelecionadoId(criado.id);
-      setPlanoModal(null);
+      if (popupRef.current === abertura) setPlanoModal(null);
       showAlert('Plano criado.', { type: 'success' });
     } catch (err) {
       setPlanos(anterior);
       setPrecos(anteriorPr);
       showAlert(mensagemErro(err, 'Não foi possível criar o plano.'), { type: 'error' });
+      reler();
     } finally {
       setSalvando(false);
     }
@@ -807,12 +853,13 @@ export default function TratamentosPage() {
     setPlanos((atual) => atual.filter((p) => p.id !== plano.id));
     setPrecos((atual) => atual.filter((p) => p.plano_id !== plano.id));
     if (selecionadoId === plano.id) setSelecionadoId(particular?.id ?? null);
-    const { error } = await tabelas.from('planos').delete().eq('id', plano.id);
+    const error = await conferir(tabelas.from('planos').delete().eq('id', plano.id).select('id'));
     if (error) {
       setPlanos(anterior);
       setPrecos(anteriorPr);
       setSelecionadoId(plano.id);
       showAlert(mensagemErro(error, 'Não foi possível excluir o plano.'), { type: 'error' });
+      reler();
       return;
     }
     showAlert('Plano excluído.', { type: 'success' });
@@ -866,6 +913,11 @@ export default function TratamentosPage() {
               <div key={i} className="h-12 animate-pulse rounded-md bg-neutral-50" />
             ))}
           </div>
+        </div>
+      ) : dadosDe !== clinicaId ? (
+        <div role="alert" className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-neutral-200 bg-white px-4 text-center text-sm text-neutral-500">
+          Não foi possível carregar o catálogo. Confira a internet.
+          <button type="button" onClick={() => { setCarregando(true); void carregar(clinicaId, ++geracao.current); }} className="alvo-toque font-medium text-neutral-900 underline underline-offset-2">Tentar de novo</button>
         </div>
       ) : (
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white lg:flex-row">
@@ -1021,7 +1073,7 @@ export default function TratamentosPage() {
               </div>
 
               <div className="min-h-0 flex-1 overflow-y-auto">
-                <div className="sticky top-0 z-10 grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 border-b border-black/5 bg-white px-1 py-1 sm:grid-cols-[minmax(0,1fr)_6rem_4.5rem_6rem_4.5rem_2rem] sm:gap-2 sm:py-2">
+                <div className="sticky top-0 z-10 grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 border-b border-black/5 bg-white px-1 py-1 sm:grid-cols-[minmax(0,1fr)_6rem_6rem_4.5rem_2rem] sm:gap-2 sm:py-2">
                   <button
                     type="button"
                     onClick={() => alternarOrdem('nome')}
@@ -1031,7 +1083,6 @@ export default function TratamentosPage() {
                     <ArrowUpDown size={12} />
                   </button>
                   <span className="hidden text-xs font-medium text-neutral-400 sm:block">TUSS</span>
-                  <span className="hidden text-xs font-medium text-neutral-400 sm:block">Aceita</span>
                   <button
                     type="button"
                     onClick={() => alternarOrdem('valor')}
@@ -1063,42 +1114,30 @@ export default function TratamentosPage() {
                     const coberto = ehParticular ? item.ativo : !!linha?.ativo;
                     const especialidade = especialidades.find((esp) => esp.id === item.especialidade_id)?.nome;
                     const tuss = (ehParticular ? item.codigo_tuss_padrao : linha?.codigo_tuss) || '';
-                    const aceita = ehParticular ? item.aceita_faces : (linha?.aceita_faces ?? item.aceita_faces);
                     return (
-                      <div key={item.id} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1 border-b border-neutral-100 px-1 py-2.5 sm:grid-cols-[minmax(0,1fr)_6rem_4.5rem_6rem_4.5rem_2rem] sm:gap-2 sm:py-2">
+                      <div key={item.id} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1 border-b border-neutral-100 px-1 py-2.5 sm:grid-cols-[minmax(0,1fr)_6rem_6rem_4.5rem_2rem] sm:gap-2 sm:py-2">
                         <span className="col-span-3 min-w-0 sm:col-span-1">
                           <span className={`block break-words text-sm font-medium sm:truncate ${coberto ? 'text-neutral-900' : 'text-neutral-400'}`}>{item.nome}</span>
                           {espId === null && especialidade && (
                             <span className="block break-words text-xs text-neutral-500 sm:truncate">{especialidade}</span>
                           )}
-                          <span className="block break-words text-xs text-neutral-500 sm:hidden">
-                            {tuss || '—'} · {aceita ? 'Aceita' : 'Não aceita'}
-                          </span>
+                          {tuss && <span className="block break-words text-xs text-neutral-500 sm:hidden">TUSS {tuss}</span>}
                         </span>
                         <span className="hidden text-sm tabular-nums text-neutral-700 sm:block">{tuss || '—'}</span>
-                        <span className={`hidden text-sm sm:block ${aceita ? 'text-neutral-900' : 'text-neutral-400'}`}>{aceita ? 'Sim' : 'Não'}</span>
                         <span className="justify-self-start text-sm font-medium tabular-nums text-neutral-900 sm:justify-self-end sm:text-right sm:font-normal">{moeda(valor)}</span>
                         <span className="justify-self-center">
                           <Switch checked={coberto} onChange={(ligado) => void alternarCobertura(item, ligado)}>
                             <span className="sr-only">{ehParticular ? 'Ativo' : 'Coberto'}</span>
                           </Switch>
                         </span>
-                        {ehParticular ? (
-                          <button
-                            type="button"
-                            onClick={() => abrirTratamento(item)}
-                            className="inline-flex h-10 w-10 justify-self-end items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 sm:h-8 sm:w-8"
-                            aria-label={`Editar ${item.nome}`}
-                          >
-                            <Pencil size={14} />
-                          </button>
-                        ) : (
-                          <Legenda texto="Só é possível editar se estiver em Particular.">
-                            <span className="inline-flex h-10 w-10 cursor-not-allowed items-center justify-center rounded-md text-neutral-300 sm:h-8 sm:w-8">
-                              <Pencil size={14} />
-                            </span>
-                          </Legenda>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => abrirTratamento(item)}
+                          className="inline-flex h-10 w-10 justify-self-end items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 sm:h-8 sm:w-8"
+                          aria-label={ehParticular ? `Editar ${item.nome}` : `Editar ${item.nome} em ${tituloPlano}`}
+                        >
+                          <Pencil size={14} />
+                        </button>
                       </div>
                     );
                   })
@@ -1158,11 +1197,18 @@ export default function TratamentosPage() {
                 value={origem}
                 onChange={setOrigem}
                 options={[
-                  { value: 'particular', label: <span className="whitespace-nowrap text-[11px] leading-none">Com base no Particular</span> },
-                  { value: 'vazio', label: <span className="whitespace-nowrap text-[11px] leading-none">Vazio</span> },
-                  { value: 'escolha', label: <span className="whitespace-nowrap text-[11px] leading-none">Tratamentos selecionados</span> },
+                  { value: 'particular', label: 'Do Particular' },
+                  { value: 'vazio', label: 'Vazio' },
+                  { value: 'escolha', label: 'Escolher' },
                 ]}
               />
+            )}
+            {criandoPlano.current && (
+              <p className="mt-1.5 text-xs text-neutral-500">
+                {origem === 'vazio'
+                  ? 'Começa sem cobrir nada. Você liga os tratamentos depois.'
+                  : `Copia ${origem === 'particular' ? 'todos os tratamentos ativos' : 'os tratamentos que você marcar'}, com o preço do Particular.`}
+              </p>
             )}
             {criandoPlano.current && origem === 'escolha' && (
               <div className="mt-3">
@@ -1233,7 +1279,7 @@ export default function TratamentosPage() {
                 <label className={rotulo}>
                   Nome <span className="text-red-500">*</span>
                 </label>
-                <input className={tratDuplicado ? campoErro : campo} value={form.nome} onChange={(ev) => setForm({ ...form, nome: ev.target.value })} autoFocus />
+                <input className={tratDuplicado ? campoErro : campo} value={form.nome} onChange={(ev) => setForm({ ...form, nome: ev.target.value, avaliacao: form.avaliacaoEscolhida ? form.avaliacao : pareceAvaliacao(ev.target.value) })} autoFocus />
                 {tratDuplicado && <p className="mt-1 text-xs text-red-500">Já existe um tratamento com esse nome.</p>}
               </div>
               <div className="sm:col-span-2">
@@ -1266,23 +1312,24 @@ export default function TratamentosPage() {
             </div>
           </div>
           <div className="mt-3 flex flex-wrap gap-4">
-            <Switch checked={form.faces} onChange={(faces) => setForm({ ...form, faces })}>
-              <span className="text-sm text-neutral-700">Aceita faces</span>
-            </Switch>
             <Switch checked={form.ativo} onChange={(ativo) => setForm({ ...form, ativo })}>
               <span className="text-sm text-neutral-700">{ehParticular ? 'Ativo' : 'Coberto'}</span>
             </Switch>
             {ehParticular && (
-              <Switch checked={form.avaliacao} onChange={(avaliacao) => setForm({ ...form, avaliacao })}>
+              <Switch checked={form.avaliacao} onChange={(avaliacao) => setForm({ ...form, avaliacao, avaliacaoEscolhida: true })}>
                 <span className="text-sm text-neutral-700" title="Atendida e sem orçamento depois, entra nas Oportunidades de Orçamentos">Consulta ou avaliação</span>
               </Switch>
             )}
           </div>
+          {!ehParticular && !form.ativo && <p className="mt-2 text-xs text-neutral-500">Sem “Coberto”, a Agenda usa o preço do Particular.</p>}
           {outrosPlanos.length > 0 && (
             <div className="mt-4 border-t border-neutral-100 pt-3">
               <Switch checked={form.todosPlanos} onChange={(todosPlanos) => setForm({ ...form, todosPlanos, aplicar: [] })}>
                 <span className="text-sm text-neutral-700">Adicionar a todos os planos</span>
               </Switch>
+              {!criandoTratamento && !form.todosPlanos && form.aplicar.length === 0 && (
+                <p className="mt-1 text-xs text-neutral-500">Só {tituloPlano} muda. Os outros planos ficam com o preço que já têm.</p>
+              )}
               <div className={`mt-2 grid max-h-28 grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2 ${form.todosPlanos ? 'pointer-events-none opacity-40' : ''}`}>
                 {outrosPlanos.map((plano) => (
                   <label key={plano.id} className="flex min-h-[40px] items-center gap-2 rounded-md border border-neutral-200 px-2 py-1.5 text-sm text-neutral-900 sm:min-h-0">

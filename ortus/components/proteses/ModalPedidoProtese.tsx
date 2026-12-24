@@ -1,11 +1,17 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { Check, Loader2, Plus, Search, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, Loader2, Plus, X } from 'lucide-react';
+import { useClinica } from '@/app/context/ClinicaContext';
+import { unidadesDaRede } from '@/lib/agendaAcesso';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { fraseDeErro } from '@/lib/fraseDeErro';
+import { soOQueMudou } from '@/lib/mudancas';
 import Modal from '@/components/ui/Modal';
 import CustomSelect from '@/components/ui/CustomSelect';
+import { unidadeERede } from '@/components/ui/opcoesDeClinica';
+import BuscaPaciente from '@/components/forms/BuscaPaciente';
+import { usePatientActionModal } from '@/components/PatientActionModal';
 
 type Category = 'Removível' | 'Fixa' | '';
 type Position = 'Superior' | 'Inferior' | 'Ambas' | '';
@@ -15,8 +21,7 @@ type ChecklistItem = { tarefa: string; feito: boolean };
 export type PacientePedido = {
   id: string | number;
   nome: string;
-  telefone?: string | null;
-  clinica_id?: string | null;
+  clinica_id?: number | string | null;
 };
 
 export type PedidoProtese = {
@@ -79,7 +84,6 @@ function buildChecklist(tipo: string): ChecklistItem[] {
 
 const marca = 'flex h-7 w-7 items-center justify-center rounded-md border border-[#d7dece] bg-[#eef2e8] text-xs font-medium text-neutral-800';
 const SEM_COLUNAS: ColunaPedido[] = [];
-const SEM_PACIENTES: PacientePedido[] = [];
 
 type Props = {
   open: boolean;
@@ -87,12 +91,10 @@ type Props = {
   clinicId: string | null;
   colunaId?: number | null;
   columns?: ColunaPedido[];
-  patients?: PacientePedido[];
   pedido?: PedidoProtese | null;
   pacienteInicial?: PacientePedido | null;
   totalPedidos?: number;
   onSaved?: () => void;
-  onPatientCreated?: (paciente: PacientePedido) => void;
   onAviso?: (tipo: 'success' | 'warning', mensagem: string) => void;
 };
 
@@ -102,26 +104,31 @@ export default function ModalPedidoProtese({
   clinicId,
   colunaId = null,
   columns = SEM_COLUNAS,
-  patients = SEM_PACIENTES,
   pedido = null,
   pacienteInicial = null,
   totalPedidos = 0,
   onSaved,
-  onPatientCreated,
   onAviso,
 }: Props) {
   const [form, setForm] = useState<CardForm>(EMPTY_FORM);
   // Provas do pedido em edição. O quadro só deixa finalizar com todas marcadas e não havia onde marcá-las.
   const [provas, setProvas] = useState<ChecklistItem[]>([]);
-  const [patientSearch, setPatientSearch] = useState('');
-  const [listaPacientes, setListaPacientes] = useState<PacientePedido[]>(patients);
-  const [colunas, setColunas] = useState<ColunaPedido[]>(columns);
+  // Aberto pela lista de Pacientes, sem o quadro por trás: as etapas são lidas aqui, e só valem para a clínica delas.
+  const [lidas, setLidas] = useState<{ clinica: string | null; lista: ColunaPedido[]; falhou: boolean }>({ clinica: null, lista: [], falhou: false });
+  const etapasProntas = columns.length > 0 || lidas.clinica === clinicId;
+  const colunas = columns.length > 0 ? columns : etapasProntas ? lidas.lista : SEM_COLUNAS;
   const [saving, setSaving] = useState(false);
-  const [creatingPatient, setCreatingPatient] = useState(false);
+  const { openQuickCapture } = usePatientActionModal();
+  const { clinics } = useClinica();
+  const ondeBuscar = clinicId ? unidadesDaRede(clinicId, clinics) : [];
   const chave = `${open ? '1' : '0'}:${pedido?.id ?? ''}:${pacienteInicial?.id ?? ''}:${colunaId ?? ''}`;
+  /** Qual abertura está na tela: gravação que termina depois de fechar não fecha o pedido aberto em seguida. */
+  const aberturaRef = useRef(0);
 
   useEffect(() => {
+    aberturaRef.current += 1;
     if (!open) return;
+    setSaving(false);
     const categoria = pedido?.categoria === 'Removível' || pedido?.categoria === 'Fixa' ? pedido.categoria : '';
     const posicao = pedido?.posicao === 'Superior' || pedido?.posicao === 'Inferior' || pedido?.posicao === 'Ambas' ? pedido.posicao : '';
     const status = pedido?.status && pedido.status in STATUS_TOKENS ? pedido.status : 'espera';
@@ -138,82 +145,33 @@ export default function ModalPedidoProtese({
         descricao: pedido.descricao || '',
         status,
       });
-      setPatientSearch(pedido.paciente_nome || '');
     } else if (pacienteInicial) {
       setForm({ ...EMPTY_FORM, paciente_id: String(pacienteInicial.id), paciente_nome: pacienteInicial.nome });
-      setPatientSearch(pacienteInicial.nome);
     } else {
       setForm(EMPTY_FORM);
-      setPatientSearch('');
     }
     // A chave já representa o pedido e o paciente desta abertura.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chave]);
 
+  const semQuadro = columns.length === 0;
   useEffect(() => {
-    if (!open) return;
-    if (columns.length > 0) setColunas(columns);
-    if (patients.length > 0) setListaPacientes(patients);
-    if (columns.length > 0 && patients.length > 0) return;
-    // Sem clínica escolhida ("Todas as clínicas"), etapas e pacientes de várias clínicas se
-    // misturariam: o popup não carrega nada e o salvar pede a clínica.
-    if (!clinicId) return;
+    // Sem clínica escolhida ("Todas as clínicas"), etapas de várias clínicas se misturariam: o popup não carrega
+    // nada e o salvar pede a clínica.
+    if (!open || !semQuadro || !clinicId) return;
     let cancelado = false;
-    async function completar() {
-      const cols = tabelas.from('kanban_colunas').select('id, titulo').eq('clinica_id', clinicId).order('ordem', { ascending: true });
-      const pacs = tabelas.from('pacientes').select('id, nome, telefone, clinica_id').eq('clinica_id', clinicId).order('nome', { ascending: true });
-      const [colRes, pacRes] = await Promise.all([
-        columns.length > 0 ? Promise.resolve({ data: columns }) : cols,
-        patients.length > 0 ? Promise.resolve({ data: patients }) : pacs,
-      ]);
-      if (cancelado) return;
-      if (columns.length === 0) setColunas((colRes.data || []) as ColunaPedido[]);
-      if (patients.length === 0) setListaPacientes((pacRes.data || []) as PacientePedido[]);
-    }
-    completar();
+    void tabelas.from('kanban_colunas').select('id, titulo').eq('clinica_id', clinicId).order('ordem', { ascending: true }).order('id')
+      .then(({ data, error }: { data: ColunaPedido[] | null; error: unknown }) => {
+        if (!cancelado) setLidas({ clinica: clinicId, lista: data || [], falhou: !!error });
+      });
     return () => { cancelado = true; };
-  }, [open, clinicId, columns, patients]);
+  }, [open, clinicId, semQuadro]);
 
   const visibleTypes = form.categoria === 'Removível' ? REMOVABLE_TYPES : form.categoria === 'Fixa' ? FIXED_TYPES : [];
   // Só o pedido já salvo, e com o mesmo tipo, tem provas para marcar. Trocar o tipo cria um checklist novo ao salvar.
   const provasDoPedido = !!pedido && pedido.tipo_protese === form.tipo_protese && Array.isArray(pedido.checklist) && provas.length > 0;
-  const filteredPatients = useMemo(() => {
-    const search = patientSearch.trim().toLowerCase();
-    if (!search) return listaPacientes.slice(0, 8);
-    return listaPacientes.filter((patient) => patient.nome.toLowerCase().includes(search)).slice(0, 8);
-  }, [listaPacientes, patientSearch]);
-
-  function selectPatient(patient: PacientePedido) {
-    setForm((current) => ({ ...current, paciente_id: String(patient.id), paciente_nome: patient.nome }));
-    setPatientSearch(patient.nome);
-  }
-
-  async function quickCreatePatient() {
-    const nome = patientSearch.trim();
-    if (!nome || creatingPatient) return;
-    if (!clinicId) {
-      onAviso?.('warning', 'Escolha uma clínica no menu para cadastrar o paciente.');
-      return;
-    }
-    setCreatingPatient(true);
-    let resultado: { data: unknown; error: unknown };
-    try {
-      resultado = await tabelas.from('pacientes').insert([{ nome, clinica_id: clinicId }]).select('id, nome, telefone, clinica_id').single();
-    } catch (erro) {
-      resultado = { data: null, error: erro };
-    }
-    setCreatingPatient(false);
-    const { data, error } = resultado;
-    if (error || !data) {
-      onAviso?.('warning', fraseDeErro(error, 'Não foi possível cadastrar o paciente agora. Tente de novo.'));
-      return;
-    }
-    const novo = data as PacientePedido;
-    setListaPacientes((current) => [...current, novo].sort((a, b) => a.nome.localeCompare(b.nome)));
-    selectPatient(novo);
-    onPatientCreated?.(novo);
-    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ortus:paciente-changed'));
-    onAviso?.('success', `${novo.nome} cadastrado e selecionado.`);
+  function escolherPaciente(paciente: { id: string | number; nome: string } | null) {
+    setForm((atual) => ({ ...atual, paciente_id: paciente ? String(paciente.id) : null, paciente_nome: paciente?.nome || '' }));
   }
 
   async function salvar() {
@@ -222,17 +180,22 @@ export default function ModalPedidoProtese({
       || colunas.find((column) => column.titulo === 'Solicitado')
       || colunas[0];
     if (!clinicId) return onAviso?.('warning', 'Escolha uma clínica no menu para registrar o pedido.');
-    if (!coluna || coluna.id < 0) return onAviso?.('warning', 'As etapas padrão ainda não foram carregadas.');
-    if (!form.paciente_nome.trim()) return onAviso?.('warning', 'Selecione ou informe o paciente.');
-    if (!form.paciente_id) return onAviso?.('warning', 'Selecione o paciente da lista ou clique em “Cadastrar como novo paciente”.');
+    // No aplicativo, etapa criada sem internet tem id negativo até sincronizar: ela vale como qualquer outra.
+    if (!coluna) {
+      return onAviso?.('warning', !etapasProntas
+        ? 'As etapas do Laboratório ainda estão chegando. Tente de novo em instantes.'
+        : lidas.falhou
+          ? 'Não foi possível carregar as etapas do Laboratório. Confira a internet e abra o pedido de novo.'
+          : 'Esta clínica ainda não tem as etapas do Laboratório. Elas são criadas na primeira vez que alguém abre a tela Laboratório.');
+    }
+    if (!form.paciente_id) return onAviso?.('warning', 'Escolha o paciente.');
     if (!form.categoria) return onAviso?.('warning', 'Escolha a categoria da prótese.');
     if (!form.tipo_protese) return onAviso?.('warning', 'Escolha o tipo da prótese.');
     if (!pedido && totalPedidos >= 2000) return onAviso?.('warning', 'Limite de 2000 pedidos atingido.');
 
+    const abertura = aberturaRef.current;
     setSaving(true);
     const payload = {
-      coluna_id: coluna.id,
-      clinica_id: clinicId,
       paciente_id: form.paciente_id,
       paciente_nome: form.paciente_nome.trim(),
       descricao: form.descricao.trim(),
@@ -250,34 +213,41 @@ export default function ModalPedidoProtese({
     let gravouAlgo = true;
     try {
       if (pedido) {
-        const { data, error } = await tabelas.from('kanban_cartoes').update(payload).eq('id', pedido.id).eq('clinica_id', clinicId).select('id');
+        // A etapa não vai junto (quem move é o quadro) e só vai o que mudou: outra pessoa pode ter movido o pedido ou
+        // marcado uma prova com este popup aberto.
+        const mudou = soOQueMudou(payload, pedido);
+        if (Object.keys(mudou).length > 0) {
+          const { data, error } = await tabelas.from('kanban_cartoes').update(mudou).eq('id', pedido.id).eq('clinica_id', clinicId).select('id');
+          erro = error;
+          gravouAlgo = Array.isArray(data) && data.length > 0;
+        }
+      } else {
+        const { data, error } = await tabelas.from('kanban_cartoes').insert([{ ...payload, coluna_id: coluna.id, clinica_id: clinicId }]).select('id');
         erro = error;
         gravouAlgo = Array.isArray(data) && data.length > 0;
-      } else {
-        const { error } = await tabelas.from('kanban_cartoes').insert([payload]);
-        erro = error;
       }
     } catch (e) {
       erro = e;
     }
-    setSaving(false);
+    const aindaAberto = aberturaRef.current === abertura;
+    if (aindaAberto) setSaving(false);
     if (erro) return onAviso?.('warning', fraseDeErro(erro, `Não foi possível ${pedido ? 'atualizar' : 'criar'} o pedido agora. Tente de novo.`));
-    if (!gravouAlgo) return onAviso?.('warning', 'Este pedido não existe mais nesta clínica. Feche e atualize o quadro.');
+    if (!gravouAlgo) return onAviso?.('warning', pedido ? 'Este pedido não existe mais nesta clínica. Feche e atualize o quadro.' : 'O pedido não foi criado. Atualize a tela e tente de novo.');
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ortus:protese-changed'));
     onAviso?.('success', pedido ? 'Pedido atualizado.' : 'Pedido de prótese criado.');
     onSaved?.();
-    onClose();
+    if (aindaAberto) onClose();
   }
 
   return (
     // Altura em dvh: com vh o popup passava da área visível do celular quando a barra do navegador aparece, e o topo saía da tela.
-    <Modal open={open} onClose={onClose} maxWidth="2xl" zIndex={85} hideCloseButton panelClassName="flex !max-h-[calc(100dvh-1rem)] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white sm:!max-h-[92dvh]">
+    <Modal open={open} onClose={onClose} closeOnBackdrop={!saving} closeOnEscape={!saving} maxWidth="2xl" zIndex={85} hideCloseButton panelClassName="flex !max-h-[calc(100dvh-1rem)] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white sm:!max-h-[92dvh]">
       <div className="flex shrink-0 items-start justify-between gap-4 border-b border-neutral-200 bg-white px-4 py-3 sm:p-5">
         <div className="min-w-0">
           <p className="hidden text-xs font-medium text-neutral-500 sm:block">{pedido ? 'Editar pedido' : 'Novo pedido'}</p>
           <h2 className="text-base font-semibold text-neutral-900">{pedido ? 'Editar pedido' : 'Novo pedido'}</h2>
         </div>
-        <button type="button" onClick={onClose} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-100 sm:h-8 sm:w-8" aria-label="Fechar"><X size={16} /></button>
+        <button type="button" onClick={onClose} disabled={saving} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-100 disabled:opacity-40 sm:h-8 sm:w-8" aria-label="Fechar"><X size={16} /></button>
       </div>
 
       <div className="custom-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto p-3 sm:space-y-5 sm:p-5">
@@ -286,25 +256,16 @@ export default function ModalPedidoProtese({
             <span className={marca}>A</span>
             <h3 className="text-sm font-semibold text-neutral-900">Selecionar paciente <span className="text-red-500">*</span></h3>
           </div>
-          <div className="relative">
-            <Search size={16} className="absolute left-3 top-2.5 text-neutral-400" />
-            <input value={patientSearch} onChange={(event) => { const v = event.target.value; setPatientSearch(v); setForm((current) => ({ ...current, paciente_nome: v, paciente_id: current.paciente_nome === v ? current.paciente_id : null })); }} aria-label="Paciente" className="h-10 w-full rounded-md border border-neutral-200 bg-white pl-10 pr-3 text-sm font-medium text-neutral-900 outline-none placeholder:text-sm focus:border-neutral-900" placeholder="Buscar ou digitar nome do paciente" />
-          </div>
-          {patientSearch.trim() && filteredPatients.length === 0 && !listaPacientes.some((p) => p.nome.toLowerCase() === patientSearch.trim().toLowerCase()) && (
-            <button type="button" onClick={quickCreatePatient} disabled={creatingPatient} className="mt-3 flex w-full items-center justify-center gap-2 rounded-md border border-dashed border-neutral-300 bg-white px-3 py-2.5 text-sm font-medium text-neutral-800 hover:border-neutral-900 disabled:cursor-wait disabled:opacity-60">
-              {creatingPatient ? <><Loader2 size={16} className="animate-spin" /> Cadastrando...</> : <><Plus size={16} /> Cadastrar &quot;<span className="font-semibold">{patientSearch.trim()}</span>&quot; como novo paciente</>}
-            </button>
-          )}
-          {patientSearch && filteredPatients.length > 0 && (
-            <div className="mt-3 grid gap-2 sm:grid-cols-2">
-              {filteredPatients.map((patient) => (
-                <button key={patient.id} type="button" onClick={() => selectPatient(patient)} className={`rounded-md border p-3 text-left ${form.paciente_nome === patient.nome ? 'border-neutral-900 bg-white text-neutral-900' : 'border-neutral-200 bg-white hover:bg-neutral-50'}`}>
-                  <p className="break-words text-sm font-semibold sm:truncate">{patient.nome}</p>
-                  <p className="truncate text-xs font-medium text-neutral-500">{patient.telefone || 'Sem telefone'}</p>
-                </button>
-              ))}
-            </div>
-          )}
+          <BuscaPaciente
+            value={form.paciente_id || ''}
+            nome={form.paciente_nome}
+            onChange={escolherPaciente}
+            clinicaIds={ondeBuscar}
+            nomeDaClinica={ondeBuscar.length < 2 ? undefined : (id) => unidadeERede(clinics.find((c) => String(c.id) === String(id)))}
+            onCadastrar={(nome) => openQuickCapture(clinicId, { nome, aoCadastrar: escolherPaciente })}
+            disabled={!clinicId}
+            placeholder={clinicId ? 'Buscar paciente' : 'Escolha uma clínica no menu primeiro'}
+          />
         </section>
 
         <section className="rounded-xl border border-neutral-200 bg-white p-3 sm:p-4">
@@ -391,7 +352,7 @@ export default function ModalPedidoProtese({
                     </label>
                   ))}
                 </div>
-                <p className="mt-2 text-xs text-neutral-500">Com todas marcadas e o pedido salvo, ele pode ir para Finalizado / Entregue.</p>
+                <p className="mt-2 text-xs text-neutral-500">Com todas marcadas e o pedido salvo, ele pode ir para a etapa de entrega.</p>
               </div>
             ) : (
               <div className="mt-3 rounded-md border border-neutral-200 bg-[#f3f4f1] p-3">
@@ -408,8 +369,8 @@ export default function ModalPedidoProtese({
       </div>
 
       <div className="flex shrink-0 gap-2 border-t border-neutral-200 bg-white p-3 sm:p-5">
-        <button type="button" onClick={onClose} className="h-11 rounded-md px-3 text-sm font-medium text-neutral-500 hover:bg-neutral-50 sm:h-9">Cancelar</button>
-        <button type="button" onClick={salvar} disabled={saving || !form.paciente_nome || !form.categoria || !form.tipo_protese} className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 disabled:cursor-not-allowed disabled:bg-neutral-100 disabled:text-neutral-400 sm:h-9">
+        <button type="button" onClick={onClose} disabled={saving} className="h-11 rounded-md px-3 text-sm font-medium text-neutral-500 hover:bg-neutral-50 disabled:opacity-40 sm:h-9">Cancelar</button>
+        <button type="button" onClick={salvar} disabled={saving || !form.paciente_id || !form.categoria || !form.tipo_protese} className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 disabled:cursor-not-allowed disabled:bg-neutral-100 disabled:text-neutral-400 sm:h-9">
           {saving ? <Loader2 className="animate-spin" size={18} /> : <Plus size={18} />} {pedido ? 'Salvar Pedido' : 'Criar Pedido'}
         </button>
       </div>

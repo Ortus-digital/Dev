@@ -1,7 +1,8 @@
 'use client';
 import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { dados as tabelas } from '@/lib/local/consulta';
-import { modoDados, listar, inserir, atualizar, remover } from '@/lib/local/cliente';
+import { incluirSemDobrar } from '@/lib/db/inclusao';
+import { modoDados, listar } from '@/lib/local/cliente';
 import { clinicScope, readRouteCache, writeRouteCache } from '@/lib/routeListCache';
 import {
     Plus, Search, Calendar,
@@ -12,7 +13,16 @@ import { useClinica, getClinicLabel } from '@/app/context/ClinicaContext';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
 import Modal from '@/components/ui/Modal';
 import CustomSelect from '@/components/ui/CustomSelect';
+import { opcoesDeClinica } from '@/components/ui/opcoesDeClinica';
 import CampoData from '@/components/ui/CampoData';
+import BuscaPaciente from '@/components/forms/BuscaPaciente';
+import { carregarPaciente, type PacienteBusca } from '@/lib/buscaPaciente';
+import { useAoVoltar } from '@/components/ui/useAoVoltar';
+import { fraseDeErro } from '@/lib/fraseDeErro';
+import { mesmaRede, unidadesDaRede, type Unidade } from '@/lib/agendaAcesso';
+import { criarFila, mesmoValor, soOQueMudou } from '@/lib/mudancas';
+import { emBlocos, lerTudo } from '@/lib/paginar';
+import { semAcento } from '@/lib/textoBusca';
 import { TAREFA_PRIORIDADE_OPTIONS, TAREFA_STATUS_OPTIONS } from '@/lib/formOptions';
 
 interface Tarefa {
@@ -37,13 +47,6 @@ interface Profissional {
     nome: string;
     /** Clínicas em que atende (de `profissionais_clinicas`). Ausente quando não se sabe. */
     clinicas?: string[];
-}
-
-interface Paciente {
-    id: string;
-    nome: string;
-    telefone: string | null;
-    clinica_id?: string | number | null;
 }
 
 const TAREFAS_CACHE_KEY = 'ortus:tarefas:v1';
@@ -95,7 +98,6 @@ function readCoresQuadro(): Record<string, string> {
 type TarefasSnapshot = {
     tarefas: Tarefa[];
     profissionais: Profissional[];
-    pacientes: Paciente[];
 };
 
 function readTarefasBoot(): TarefasSnapshot | null {
@@ -103,23 +105,6 @@ function readTarefasBoot(): TarefasSnapshot | null {
     const cid = localStorage.getItem('ortus_clinica_id');
     const clinicId = !cid || cid === 'all' || cid === 'todas' ? 'all' : cid;
     return readRouteCache<TarefasSnapshot>(TAREFAS_CACHE_KEY, clinicScope(clinicId));
-}
-
-function mensagemErro(err: unknown, padrao: string): string {
-    // TypeError é a falha de rede do navegador ("Failed to fetch"): texto técnico, em inglês.
-    return err instanceof Error && !(err instanceof TypeError) && err.message ? err.message : padrao;
-}
-
-/**
- * Aviso de falha do Supabase que pode ir para a tela. Texto do banco ou do navegador
- * ("TypeError: Failed to fetch", "JWT expired", mensagens do Postgres) vira a frase fixa;
- * só a frase do modo de consulta (PT402, "Assinatura suspensa...") passa como veio.
- */
-function avisoDeFalha(erro: { message?: string; code?: string } | null, padrao: string): string {
-    const texto = (erro?.message || '').trim();
-    if (erro?.code === 'PT402' || /^Assinatura suspensa/.test(texto)) return texto || padrao;
-    if (erro?.code === '42501') return 'Você não tem permissão para alterar tarefas desta clínica.';
-    return padrao;
 }
 
 /** Replica no cliente o `alerta_data` da view `v_tarefas_completo`. */
@@ -157,9 +142,9 @@ function comClinicas(lista: Profissional[], vinculos: VinculoClinica[] | null): 
     return lista.map((p) => ({ ...p, clinicas: porProfissional.get(String(p.id)) }));
 }
 
-/** Paciente de outra clínica. Sem a clínica dele (cache antigo), não dá para saber: não barra. */
-function pacienteDeOutraClinica(p: Paciente | undefined, clinica: string): boolean {
-    return !!clinica && p?.clinica_id != null && String(p.clinica_id) !== clinica;
+/** Paciente de outra rede: a tarefa não pode ser dele. Enquanto a clínica dele não chegou, não dá para saber: não barra. */
+function pacienteDeOutraRede(p: PacienteBusca | null, clinica: string, unidades: Unidade[]): boolean {
+    return !!clinica && p?.clinica_id != null && mesmaRede(p.clinica_id, clinica, unidades) === false;
 }
 
 /** Responsável que não atende na clínica. Sem os vínculos dele, não dá para saber: não barra. */
@@ -167,63 +152,37 @@ function responsavelDeOutraClinica(p: Profissional | undefined, clinica: string)
     return !!clinica && !!p?.clinicas && !p.clinicas.includes(clinica);
 }
 
-type CacheProfissionaisLocal = { tentado: boolean; lista: Profissional[] };
-
-/**
- * Monta o snapshot que a tela consome a partir do SQLite local.
- * `v_tarefas_completo` não existe offline, então os relacionamentos são
- * resolvidos aqui (pacientes). `profissionais` não é espelhada no SQLite;
- * quando não existe, o cartão cai para o id do responsável.
- */
-async function carregarSnapshotLocal(
-    clinicasIds: number[],
-    cacheProfissionais: CacheProfissionaisLocal,
-): Promise<TarefasSnapshot> {
-    const [tarefasBase, pacientes, vinculos] = await Promise.all([
+/** `v_tarefas_completo` não existe no computador: os nomes são resolvidos aqui. */
+async function carregarSnapshotLocal(clinicasIds: number[]): Promise<TarefasSnapshot> {
+    const [tarefasBase, vinculos] = await Promise.all([
         listar<Tarefa>('tarefas', {
             filtros: [{ col: 'clinica_id', op: 'in', valor: clinicasIds }],
             ordem: [{ col: 'data_limite', asc: true }],
-        }),
-        listar<Paciente>('pacientes', {
-            filtros: [{ col: 'clinica_id', op: 'in', valor: clinicasIds }],
-            ordem: [{ col: 'nome', asc: true }],
         }),
         // Em que clínica cada responsável atende (popup em "Todas as clínicas"). Sem a tabela, não filtra.
         listar<VinculoClinica>('profissionais_clinicas', {
             filtros: [{ col: 'clinica_id', op: 'in', valor: clinicasIds }],
         }).catch(() => null),
     ]);
+    const porIds = async <T,>(tabela: string, ids: (string | number)[]): Promise<T[]> => (await Promise.all(
+        emBlocos([...new Set(ids)]).map((bloco) => listar<T>(tabela, { filtros: [{ col: 'id', op: 'in', valor: bloco }] })),
+    )).flat();
 
-    const responsavelIds = [...new Set(
-        tarefasBase
-            .map((t) => t.responsavel_id)
-            .filter((id): id is number => typeof id === 'number' && Number.isFinite(id)),
-    )];
-
-    if (!cacheProfissionais.tentado && responsavelIds.length > 0) {
-        cacheProfissionais.tentado = true;
-        try {
-            cacheProfissionais.lista = await listar<Profissional>('profissionais', {
-                filtros: [{ col: 'id', op: 'in', valor: responsavelIds }],
-            });
-        } catch {
-            // Tabela não espelhada no desktop: seguimos com o id do responsável.
-            cacheProfissionais.lista = [];
-        }
-    }
-
-    const pacientesPorId = new Map<string, Paciente>(
-        pacientes.map((p): [string, Paciente] => [p.id, p]),
-    );
-    const profissionaisPorId = new Map<number, Profissional>(
-        cacheProfissionais.lista.map((p): [number, Profissional] => [Number(p.id), p]),
-    );
+    // A equipe das clínicas inteira, e não só quem já tem tarefa: senão a primeira tarefa de alguém não podia ser criada.
+    const idsEquipe = [...tarefasBase.map((t) => t.responsavel_id), ...(vinculos ?? []).map((v) => v.profissional_id)]
+        .filter((id): id is number => id != null);
+    const [pacientes, equipe] = await Promise.all([
+        porIds<{ id: string; nome: string; telefone?: string | null }>('pacientes', tarefasBase.map((t) => t.paciente_id).filter((id): id is string => !!id)),
+        porIds<Profissional>('profissionais', idsEquipe).catch(() => [] as Profissional[]),
+    ]);
+    const pacientesPorId = new Map(pacientes.map((p) => [String(p.id), p]));
+    const profissionaisPorId = new Map(equipe.map((p) => [Number(p.id), p]));
 
     const tarefas = tarefasBase
         .slice()
         .sort(ordenarPorDataLimite)
         .map((t): Tarefa => {
-            const paciente = t.paciente_id ? pacientesPorId.get(t.paciente_id) : undefined;
+            const paciente = t.paciente_id ? pacientesPorId.get(String(t.paciente_id)) : undefined;
             const responsavel = t.responsavel_id != null ? profissionaisPorId.get(Number(t.responsavel_id)) : undefined;
             return {
                 ...t,
@@ -234,21 +193,22 @@ async function carregarSnapshotLocal(
             };
         });
 
-    return { tarefas, profissionais: comClinicas(cacheProfissionais.lista, vinculos), pacientes };
+    return { tarefas, profissionais: comClinicas(equipe.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')), vinculos) };
 }
 
 export default function Tarefas() {
-    const { activeClinicId, activeClinic, clinics, loading: clinicLoading } = useClinica();
-    const boot = readTarefasBoot();
+    const { activeClinicId, activeClinic, clinics, loading: clinicLoading, falhaAoCarregar, refreshClinics } = useClinica();
+    // Uma vez só: sem isto o navegador relia e desmontava a lista guardada a cada letra digitada.
+    const [boot] = useState(readTarefasBoot);
     const jaCarregou = useRef(!!boot?.tarefas?.length);
     const fetchGen = useRef(0);
-    const cacheProfissionaisLocal = useRef<CacheProfissionaisLocal>({ tentado: false, lista: [] });
     const { showAlert, showConfirm } = useCustomAlert();
 
     const [tarefas, setTarefas] = useState<Tarefa[]>(() => boot?.tarefas ?? []);
     const [profissionais, setProfissionais] = useState<Profissional[]>(() => boot?.profissionais ?? []);
-    const [pacientes, setPacientes] = useState<Paciente[]>(() => boot?.pacientes ?? []);
     const [loading, setLoading] = useState(() => !(boot?.tarefas?.length));
+    /** Nada carregou: o quadro vazio passaria por "não há tarefas". */
+    const [naoCarregou, setNaoCarregou] = useState(false);
     const clinicas = useMemo(() => clinics, [clinics]);
     // Clínica escolhida no topo. Em "Todas as clínicas" (ou sem escolha) a tarefa leva a do popup.
     const clinicaFixa = activeClinicId && activeClinicId !== 'all' ? String(activeClinicId) : null;
@@ -281,6 +241,9 @@ export default function Tarefas() {
         paciente_id: '',
         clinica_id: '',
     });
+    // O paciente escolhido no popup (o nome e a clínica dele).
+    const [paciente, setPaciente] = useState<PacienteBusca | null>(null);
+    const [erroData, setErroData] = useState<string | null>(null);
 
     // No desktop a tabela `profissionais` pode não existir: mantemos o id visível
     // em vez de o seletor cair para "Sem responsável".
@@ -296,25 +259,12 @@ export default function Tarefas() {
         return opcoes;
     }, [profissionais, form.responsavel_id, form.clinica_id]);
 
-    // Paciente da clínica da tarefa. Sem clínica escolhida a lista junta todas (com o nome
-    // da clínica, para desfazer homônimos) e escolher o paciente define a clínica.
-    const opcoesPaciente = useMemo(() => {
-        const nomeDaClinica = new Map(clinicas.map((c): [string, string] => [String(c.id), c.nome]));
-        const opcoes = pacientes
-            .filter((p) => !pacienteDeOutraClinica(p, form.clinica_id))
-            .map((p) => {
-                const clinica = !form.clinica_id && clinicas.length > 1 && p.clinica_id != null
-                    ? nomeDaClinica.get(String(p.clinica_id))
-                    : undefined;
-                return { value: p.id, label: clinica ? `${p.nome} · ${clinica}` : p.nome };
-            });
-        // Tarefa antiga com paciente de outra clínica: aparece o nome, e o Salvar avisa.
-        if (form.paciente_id && !opcoes.some((o) => o.value === form.paciente_id)) {
-            const atual = pacientes.find((p) => p.id === form.paciente_id);
-            opcoes.unshift({ value: form.paciente_id, label: atual?.nome || tarefaEditando?.paciente_nome || 'Paciente' });
-        }
-        return [{ value: '', label: 'Nenhum paciente' }, ...opcoes];
-    }, [pacientes, clinicas, form.clinica_id, form.paciente_id, tarefaEditando]);
+    const clinicasIds = useMemo(() => {
+        if (activeClinicId && activeClinicId !== 'all') return [Number(activeClinicId)].filter(Number.isFinite);
+        return clinics.map((c) => Number(c.id)).filter(Number.isFinite);
+    }, [activeClinicId, clinics]);
+    // Em "Todas as clínicas" a lista de unidades pode chegar depois (rede que falhou e voltou): as tarefas vêm com ela.
+    const chaveClinicas = clinicasIds.join(',');
 
     useEffect(() => {
         if (clinicLoading) return;
@@ -323,25 +273,29 @@ export default function Tarefas() {
         if (snap) {
             setTarefas(snap.tarefas);
             setProfissionais(snap.profissionais);
-            setPacientes(snap.pacientes);
+            jaCarregou.current = true;
+            setNaoCarregou(false);
             setLoading(false);
         } else {
             // Sem cache desta clínica: a lista da clínica anterior sai da tela. Ela ficava
             // visível (e editável) até a carga chegar, e numa falha da carga ficaria de vez.
             setTarefas([]);
             setProfissionais([]);
-            setPacientes([]);
             jaCarregou.current = false;
         }
         carregarDados({ silent: !!snap });
-    }, [activeClinicId, clinicLoading]);
+    }, [activeClinicId, clinicLoading, chaveClinicas]);
 
-    const clinicasIds = useMemo(() => {
-        if (activeClinicId && activeClinicId !== 'all') return [Number(activeClinicId)].filter(Number.isFinite);
-        return clinics.map((c) => Number(c.id)).filter(Number.isFinite);
-    }, [activeClinicId, clinics]);
+    // Ao voltar para a aba, mostra o que os outros mudaram. Se falhar, fica o que já estava, sem aviso.
+    useAoVoltar(() => void carregarDados({ silent: true, semAviso: true }));
+    useEffect(() => {
+        if (!naoCarregou) return;
+        const tentar = () => void carregarDados({ semAviso: true });
+        window.addEventListener('online', tentar);
+        return () => window.removeEventListener('online', tentar);
+    });
 
-    async function carregarDados(opts?: { silent?: boolean }) {
+    async function carregarDados(opts?: { silent?: boolean; semAviso?: boolean }) {
         const gen = ++fetchGen.current;
         if (!opts?.silent) setLoading(true);
 
@@ -352,16 +306,18 @@ export default function Tarefas() {
 
         if (await modoDados() === 'local') {
             try {
-                const snapshot = await carregarSnapshotLocal(clinicasIds, cacheProfissionaisLocal.current);
+                const snapshot = await carregarSnapshotLocal(clinicasIds);
                 if (gen !== fetchGen.current) return;
                 writeRouteCache(TAREFAS_CACHE_KEY, clinicScope(activeClinicId), snapshot);
                 setTarefas(snapshot.tarefas);
                 setProfissionais(snapshot.profissionais);
-                setPacientes(snapshot.pacientes);
                 jaCarregou.current = true;
+                setNaoCarregou(false);
             } catch (err) {
                 if (gen === fetchGen.current) {
-                    showAlert('Erro ao carregar tarefas: ' + mensagemErro(err, 'banco local indisponível.'), { type: 'error' });
+                    setNaoCarregou(!jaCarregou.current);
+                    // Sem nada na tela quem avisa é a faixa, que fica até dar certo.
+                    if (!opts?.semAviso && jaCarregou.current) showAlert(fraseDeErro(err, 'Não foi possível carregar as tarefas deste computador.'), { type: 'error' });
                 }
             } finally {
                 if (gen === fetchGen.current) setLoading(false);
@@ -369,22 +325,26 @@ export default function Tarefas() {
             return;
         }
 
-        const [tarefasRes, vinculosRes, pacsRes] = await Promise.all([
-            tabelas.from('v_tarefas_completo').select('*').in('clinica_id', clinicasIds).order('data_limite', { ascending: true }),
+        const [tarefasRes, vinculosRes] = await Promise.all([
+            // Em páginas: a leitura simples para em 1000, e as tarefas de prazo mais novo eram as que faltavam.
+            lerTudo<Tarefa>((de, ate) => tabelas.from('v_tarefas_completo').select('*').in('clinica_id', clinicasIds)
+                .order('data_limite', { ascending: true }).order('id').range(de, ate))
+                .then((data) => ({ data, error: null as unknown }), (error: unknown) => ({ data: [] as Tarefa[], error })),
             tabelas.from('profissionais_clinicas').select('profissional_id, clinica_id').in('clinica_id', clinicasIds),
-            tabelas.from('pacientes').select('id, nome, telefone, clinica_id').in('clinica_id', clinicasIds).order('nome'),
         ]);
 
         if (gen !== fetchGen.current) return;
 
         // Falha na confirmação (rede, 5xx, sessão): o postgrest devolve `error` em vez de lançar.
         // Fica a lista que já está na tela e no cache; zerar dava a entender que não há tarefas.
-        const falhouNaCarga = () => {
-            showAlert('Não foi possível atualizar as tarefas. Confira a conexão e tente de novo.', { type: 'error' });
+        const falhouNaCarga = (erro: unknown) => {
+            setNaoCarregou(!jaCarregou.current);
+            // Sem nada na tela quem avisa é a faixa, que fica até dar certo.
+            if (!opts?.semAviso && jaCarregou.current) showAlert(fraseDeErro(erro, 'Não foi possível atualizar as tarefas. Confira a conexão e tente de novo.'), { type: 'error' });
             setLoading(false);
         };
-        if (tarefasRes.error || vinculosRes.error || pacsRes.error) {
-            falhouNaCarga();
+        if (tarefasRes.error || vinculosRes.error) {
+            falhouNaCarga(tarefasRes.error || vinculosRes.error);
             return;
         }
 
@@ -396,7 +356,7 @@ export default function Tarefas() {
 
         if (gen !== fetchGen.current) return;
         if (profsRes.error) {
-            falhouNaCarga();
+            falhouNaCarga(profsRes.error);
             return;
         }
 
@@ -405,19 +365,28 @@ export default function Tarefas() {
             // meia-noite a tarefa do dia já saía atrasada. Vale a data do aparelho, como no desktop.
             tarefas: ((tarefasRes.data || []) as Tarefa[]).map((t) => ({ ...t, alerta_data: alertaDataLocal(t.data_limite, t.status) })),
             profissionais: comClinicas((profsRes.data || []) as Profissional[], vinculos),
-            pacientes: (pacsRes.data || []) as Paciente[],
         };
         writeRouteCache(TAREFAS_CACHE_KEY, clinicScope(activeClinicId), snapshot);
 
         setTarefas(snapshot.tarefas);
         setProfissionais(snapshot.profissionais);
-        setPacientes(snapshot.pacientes);
         jaCarregou.current = true;
+        setNaoCarregou(false);
         setLoading(false);
     }
 
+    /** Qual abertura do popup está na tela: gravação que termina depois não fecha a tarefa aberta em seguida. */
+    const popupRef = useRef(0);
+    function fecharPopup(abertura: number) {
+        if (popupRef.current === abertura) setModalOpen(false);
+    }
+
     function abrirNovaTarefa() {
+        popupRef.current += 1;
+        setSalvando(false);
         setTarefaEditando(null);
+        setPaciente(null);
+        setErroData(null);
         setForm({
             titulo: '',
             descricao: '',
@@ -433,7 +402,14 @@ export default function Tarefas() {
     }
 
     function abrirEditarTarefa(t: Tarefa) {
+        popupRef.current += 1;
+        setSalvando(false);
         setTarefaEditando(t);
+        setErroData(null);
+        const id = t.paciente_id ? String(t.paciente_id) : '';
+        setPaciente(id ? { id, nome: t.paciente_nome || 'Paciente', telefone: null, cpf: null, clinica_id: null, plano_id: null } : null);
+        // A clínica dele chega depois: é ela que diz se o paciente fica quando a clínica da tarefa muda.
+        if (id) carregarPaciente(id).then((p) => { if (p) setPaciente((atual) => (atual?.id === p.id ? p : atual)); }, () => undefined);
         setForm({
             titulo: t.titulo,
             descricao: t.descricao || '',
@@ -450,22 +426,24 @@ export default function Tarefas() {
 
     /** Trocar a clínica tira o paciente e o responsável que não são dela. */
     function escolherClinica(clinica: string) {
+        const outroPaciente = pacienteDeOutraRede(paciente, clinica, clinicas);
+        if (outroPaciente) setPaciente(null);
         setForm((f) => ({
             ...f,
             clinica_id: clinica,
-            paciente_id: pacienteDeOutraClinica(pacientes.find((p) => p.id === f.paciente_id), clinica) ? '' : f.paciente_id,
+            paciente_id: outroPaciente ? '' : f.paciente_id,
             responsavel_id: responsavelDeOutraClinica(profissionais.find((p) => String(p.id) === f.responsavel_id), clinica) ? '' : f.responsavel_id,
         }));
     }
 
     /** Sem clínica escolhida, o paciente define a clínica da tarefa. */
-    function escolherPaciente(id: string) {
-        const paciente = pacientes.find((p) => p.id === id);
+    function escolherPaciente(escolhido: PacienteBusca | null) {
+        setPaciente(escolhido);
         setForm((f) => {
-            const clinica = f.clinica_id || (paciente?.clinica_id != null ? String(paciente.clinica_id) : '');
+            const clinica = f.clinica_id || (escolhido?.clinica_id != null ? String(escolhido.clinica_id) : '');
             return {
                 ...f,
-                paciente_id: id,
+                paciente_id: escolhido?.id ?? '',
                 clinica_id: clinica,
                 responsavel_id: responsavelDeOutraClinica(profissionais.find((p) => String(p.id) === f.responsavel_id), clinica) ? '' : f.responsavel_id,
             };
@@ -480,16 +458,28 @@ export default function Tarefas() {
 
         // A clínica vem do contexto: a do topo, a da própria tarefa ou a escolhida no popup em
         // "Todas as clínicas". Antes ia para a primeira da lista, mesmo com paciente de outra.
-        const clinicaId = form.clinica_id;
+        // O popup pode ter aberto antes de as unidades chegarem, com a clínica em branco.
+        const clinicaId = form.clinica_id || clinicaFixa || '';
         if (!clinicaId || (clinicaId !== clinicaFixa && !clinicas.some((c) => String(c.id) === clinicaId))) {
             showAlert('Selecione a clínica da tarefa.', { type: 'warning' });
             return;
         }
-        if (pacienteDeOutraClinica(pacientes.find((p) => p.id === form.paciente_id), clinicaId)) {
-            showAlert('Este paciente é de outra clínica. Escolha um paciente da clínica da tarefa.', { type: 'warning' });
+        // A data é opcional: sem isto, um prazo digitado errado era gravado como "sem prazo".
+        if (erroData) {
+            showAlert(`Data limite: ${erroData}`, { type: 'warning' });
             return;
         }
-        if (responsavelDeOutraClinica(profissionais.find((p) => String(p.id) === form.responsavel_id), clinicaId)) {
+        const abertura = popupRef.current;
+        const editada = tarefaEditando;
+        // Só confere o que a pessoa escolheu agora. O responsável que saiu da clínica já estava na tarefa: barrado aqui, ele
+        // não deixava mudar nem o prazo.
+        const outraClinica = !editada || !mesmoValor(editada.clinica_id, clinicaId);
+        if ((outraClinica || !mesmoValor(editada.paciente_id, form.paciente_id)) && pacienteDeOutraRede(paciente, clinicaId, clinicas)) {
+            showAlert('Este paciente é de outra rede. Escolha um paciente da clínica da tarefa.', { type: 'warning' });
+            return;
+        }
+        if ((outraClinica || !mesmoValor(editada.responsavel_id, form.responsavel_id))
+            && responsavelDeOutraClinica(profissionais.find((p) => String(p.id) === form.responsavel_id), clinicaId)) {
             showAlert('Este responsável não atende nesta clínica. Escolha outro responsável.', { type: 'warning' });
             return;
         }
@@ -507,94 +497,54 @@ export default function Tarefas() {
             paciente_id: form.paciente_id || null
         };
 
-        if (await modoDados() === 'local') {
-            try {
-                if (tarefaEditando) {
-                    // O banco local devolve null quando a tarefa não existe mais: o popup fica aberto.
-                    const salva: Tarefa | null = await atualizar<Tarefa>('tarefas', tarefaEditando.id, payload);
-                    if (!salva) {
+        try {
+            if (editada) {
+                // Só o que mudou: com o popup aberto, outra pessoa pode ter movido a tarefa ou trocado o responsável.
+                const mudou = soOQueMudou(payload, { ...editada });
+                if (Object.keys(mudou).length > 0) {
+                    const { data, error } = await tabelas.from('tarefas').update(mudou).eq('id', editada.id).select('id');
+                    if (error) throw error;
+                    // Nenhuma linha gravada: a tarefa foi excluída (aqui ou em outro aparelho). Sem o
+                    // retorno, o banco respondia 204 e a tela dizia "atualizada" sem ter gravado nada.
+                    if (!Array.isArray(data) || data.length === 0) {
                         showAlert('Esta tarefa não existe mais.', { type: 'error' });
                         void carregarDados({ silent: true });
                         return;
                     }
-                    showAlert('Tarefa atualizada!', { type: 'success' });
-                } else {
-                    await inserir<Tarefa>('tarefas', payload);
-                    showAlert('Tarefa criada!', { type: 'success' });
                 }
-                setModalOpen(false);
-                void carregarDados({ silent: true });
-            } catch (err) {
-                showAlert(
-                    'Erro ao ' + (tarefaEditando ? 'atualizar: ' : 'criar: ') + mensagemErro(err, 'banco local indisponível.'),
-                    { type: 'error' },
-                );
-            } finally {
-                setSalvando(false);
+                showAlert('Tarefa atualizada!', { type: 'success' });
+            } else {
+                await incluirSemDobrar('tarefas', payload, ['clinica_id', 'titulo', 'responsavel_id', 'data_limite', 'paciente_id']);
+                showAlert('Tarefa criada!', { type: 'success' });
             }
-            return;
+            fecharPopup(abertura);
+            void carregarDados({ silent: true });
+        } catch (err) {
+            // Falhou: o popup fica aberto com o aviso, para a pessoa não perder o que digitou.
+            showAlert(fraseDeErro(err, `Não foi possível ${editada ? 'salvar' : 'criar'} a tarefa. Confira a conexão e tente de novo.`), { type: 'error' });
+        } finally {
+            if (popupRef.current === abertura) setSalvando(false);
         }
-
-        if (tarefaEditando) {
-            const { data, error } = await tabelas.from('tarefas')
-                .update(payload)
-                .eq('id', tarefaEditando.id)
-                .select('id');
-            if (error) {
-                // Falhou: o popup fica aberto com o aviso, para a pessoa não perder o que digitou.
-                showAlert(avisoDeFalha(error, 'Não foi possível salvar a tarefa. Confira a conexão e tente de novo.'), { type: 'error' });
-                setSalvando(false);
-                return;
-            }
-            // Nenhuma linha gravada: a tarefa foi excluída (aqui ou em outro aparelho). Sem o
-            // retorno, o banco respondia 204 e a tela dizia "atualizada" sem ter gravado nada.
-            if (!Array.isArray(data) || data.length === 0) {
-                showAlert('Esta tarefa não existe mais.', { type: 'error' });
-                setSalvando(false);
-                void carregarDados({ silent: true });
-                return;
-            }
-            showAlert('Tarefa atualizada!', { type: 'success' });
-        } else {
-            const { error } = await tabelas.from('tarefas').insert([payload]);
-            if (error) {
-                showAlert(avisoDeFalha(error, 'Não foi possível criar a tarefa. Confira a conexão e tente de novo.'), { type: 'error' });
-                setSalvando(false);
-                return;
-            }
-            showAlert('Tarefa criada!', { type: 'success' });
-        }
-
-        setSalvando(false);
-        setModalOpen(false);
-        carregarDados({ silent: true });
     }
 
     async function excluirTarefa(id: string) {
-        if (!(await showConfirm('Excluir esta tarefa?', { title: 'Excluir', type: 'warning' }))) return;
+        const abertura = popupRef.current;
+        if (!(await showConfirm('Excluir esta tarefa?', { title: 'Excluir', type: 'warning', confirmLabel: 'Excluir' }))) return;
 
-        if (await modoDados() === 'local') {
-            try {
-                await remover('tarefas', id);
-                showAlert('Tarefa excluída!', { type: 'success' });
-                // Fecha e esquece a tarefa apagada: com o popup aberto, o Salvar seguinte fingia gravar.
-                setModalOpen(false);
-                setTarefaEditando(null);
-                void carregarDados({ silent: true });
-            } catch (err) {
-                showAlert('Erro ao excluir: ' + mensagemErro(err, 'banco local indisponível.'), { type: 'error' });
-            }
+        const { data, error } = await tabelas.from('tarefas').delete().eq('id', id).select('id');
+        if (error) {
+            showAlert(fraseDeErro(error, 'Não foi possível excluir a tarefa. Confira a conexão e tente de novo.'), { type: 'error' });
             return;
         }
-
-        const { error } = await tabelas.from('tarefas').delete().eq('id', id);
-        if (error) showAlert(avisoDeFalha(error, 'Não foi possível excluir a tarefa. Confira a conexão e tente de novo.'), { type: 'error' });
-        else {
-            showAlert('Tarefa excluída!', { type: 'success' });
-            setModalOpen(false);
-            setTarefaEditando(null);
-            carregarDados({ silent: true });
+        // Exclusão barrada pela regra de acesso não dá erro: volta sem linha nenhuma, como a que já foi excluída.
+        if (!Array.isArray(data) || data.length === 0) {
+            showAlert('A tarefa não foi excluída. Só o responsável ou quem tem a Agenda pode excluir. Se ela já tinha sido excluída, some da lista agora.', { type: 'warning' });
+            void carregarDados({ silent: true });
+            return;
         }
+        showAlert('Tarefa excluída!', { type: 'success' });
+        fecharPopup(abertura);
+        void carregarDados({ silent: true });
     }
 
     function proximoStatus(t: Tarefa, direcao: 'avancar' | 'voltar'): Tarefa['status'] {
@@ -602,30 +552,29 @@ export default function Tarefas() {
         return t.status === 'concluido' ? 'em_andamento' : 'a_fazer';
     }
 
-    async function moverStatus(id: string, novoStatus: 'a_fazer' | 'em_andamento' | 'concluido') {
-        const prev = tarefas;
-        setTarefas((list) => list.map((t) => (t.id === id ? { ...t, status: novoStatus } : t)));
+    // Dois "Avançar" seguidos na mesma tarefa: o segundo espera o primeiro chegar ao banco, que confere o status.
+    const [naFila] = useState(criarFila);
 
-        if (await modoDados() === 'local') {
-            try {
-                await atualizar('tarefas', id, { status: novoStatus });
-                const next = prev.map((t) => (t.id === id ? { ...t, status: novoStatus } : t));
-                writeRouteCache(TAREFAS_CACHE_KEY, clinicScope(activeClinicId), { tarefas: next, profissionais, pacientes });
-            } catch (err) {
-                setTarefas(prev);
-                showAlert('Erro ao mover: ' + mensagemErro(err, 'banco local indisponível.'), { type: 'error' });
-            }
+    async function moverStatus(t: Tarefa, novoStatus: Tarefa['status']) {
+        const mudar = (status: Tarefa['status']) => setTarefas((list) => list.map((item) => (
+            item.id === t.id ? { ...item, status, alerta_data: alertaDataLocal(item.data_limite, status) } : item)));
+        mudar(novoStatus);
+
+        // Só move quem ainda está onde a tela mostra: com a lista atrasada, "Avançar" reabria tarefa já concluída.
+        const { data, error } = await naFila(() => tabelas.from('tarefas').update({ status: novoStatus }).eq('id', t.id).eq('status', t.status).select('id'));
+        if (error) {
+            mudar(t.status);
+            showAlert(fraseDeErro(error, 'Não foi possível mover a tarefa. Confira a conexão e tente de novo.'), { type: 'error' });
             return;
         }
-
-        const { error } = await tabelas.from('tarefas').update({ status: novoStatus }).eq('id', id);
-        if (error) {
-            setTarefas(prev);
-            showAlert(avisoDeFalha(error, 'Não foi possível mover a tarefa. Confira a conexão e tente de novo.'), { type: 'error' });
-        } else {
-            const next = prev.map((t) => (t.id === id ? { ...t, status: novoStatus } : t));
-            writeRouteCache(TAREFAS_CACHE_KEY, clinicScope(activeClinicId), { tarefas: next, profissionais, pacientes });
+        if (!Array.isArray(data) || data.length === 0) {
+            mudar(t.status);
+            showAlert('Esta tarefa mudou ou foi excluída em outra tela. A lista foi atualizada.', { type: 'warning' });
+            void carregarDados({ silent: true, semAviso: true });
+            return;
         }
+        const lista = tarefas.map((item) => (item.id === t.id ? { ...item, status: novoStatus, alerta_data: alertaDataLocal(item.data_limite, novoStatus) } : item));
+        writeRouteCache(TAREFAS_CACHE_KEY, clinicScope(activeClinicId), { tarefas: lista, profissionais });
     }
 
     // Filtrar tarefas. O status só filtra o quadro: no celular o seletor fica escondido e
@@ -633,10 +582,7 @@ export default function Tarefas() {
     const passaBuscaEPrioridade = (t: Tarefa) => {
         if (filtroPrioridade !== 'todos' && t.prioridade !== filtroPrioridade) return false;
         if (filtroBusca) {
-            const busca = filtroBusca.toLowerCase();
-            return t.titulo.toLowerCase().includes(busca) ||
-                   (t.descricao?.toLowerCase().includes(busca)) ||
-                   (t.paciente_nome?.toLowerCase().includes(busca));
+            return semAcento(`${t.titulo} ${t.descricao || ''} ${t.paciente_nome || ''}`).includes(semAcento(filtroBusca).trim());
         }
         return true;
     };
@@ -690,10 +636,10 @@ export default function Tarefas() {
                     </div>
                     <div className="flex shrink-0 gap-0.5">
                         <DicaBotao texto="Voltar status">
-                            <button type="button" disabled={t.status === 'a_fazer'} onClick={() => moverStatus(t.id, proximoStatus(t, 'voltar'))} aria-label="Voltar status" className="inline-flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-50 disabled:opacity-30"><ChevronLeft size={16} /></button>
+                            <button type="button" disabled={t.status === 'a_fazer'} onClick={() => moverStatus(t, proximoStatus(t, 'voltar'))} aria-label="Voltar status" className="inline-flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-50 disabled:opacity-30"><ChevronLeft size={16} /></button>
                         </DicaBotao>
                         <DicaBotao texto="Avançar status">
-                            <button type="button" disabled={t.status === 'concluido'} onClick={() => moverStatus(t.id, proximoStatus(t, 'avancar'))} aria-label="Avançar status" className="inline-flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-50 disabled:opacity-30"><ChevronRight size={16} /></button>
+                            <button type="button" disabled={t.status === 'concluido'} onClick={() => moverStatus(t, proximoStatus(t, 'avancar'))} aria-label="Avançar status" className="inline-flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-50 disabled:opacity-30"><ChevronRight size={16} /></button>
                         </DicaBotao>
                     </div>
                 </div>
@@ -726,12 +672,12 @@ export default function Tarefas() {
                 </button>
                 <div className="flex items-center justify-between gap-2 px-2 pb-2">
                     {t.status !== 'a_fazer' && (
-                        <button type="button" onClick={() => moverStatus(t.id, proximoStatus(t, 'voltar'))} className="inline-flex h-11 items-center justify-center gap-1 rounded-lg px-3 text-sm font-medium text-neutral-500 active:bg-neutral-100">
+                        <button type="button" onClick={() => moverStatus(t, proximoStatus(t, 'voltar'))} className="inline-flex h-11 items-center justify-center gap-1 rounded-lg px-3 text-sm font-medium text-neutral-500 active:bg-neutral-100">
                             <ChevronLeft size={16} /> {t.status === 'concluido' ? 'Em andamento' : 'A fazer'}
                         </button>
                     )}
                     {t.status !== 'concluido' && (
-                        <button type="button" onClick={() => moverStatus(t.id, proximoStatus(t, 'avancar'))} className="ml-auto inline-flex h-11 min-w-[7.5rem] items-center justify-center gap-1 rounded-full bg-neutral-900 px-4 text-sm font-medium text-white active:bg-neutral-700">
+                        <button type="button" onClick={() => moverStatus(t, proximoStatus(t, 'avancar'))} className="ml-auto inline-flex h-11 min-w-[7.5rem] items-center justify-center gap-1 rounded-full bg-neutral-900 px-4 text-sm font-medium text-white active:bg-neutral-700">
                             {ACAO_CELULAR[t.status]} <ChevronRight size={16} />
                         </button>
                     )}
@@ -747,6 +693,11 @@ export default function Tarefas() {
     ];
 
     const kpiLoading = loading && !jaCarregou.current;
+    // Sem a leitura não há zero para mostrar: os números viram traço e a tela diz por quê.
+    const semDados = !kpiLoading && (naoCarregou || (falhaAoCarregar && clinics.length === 0));
+    const numero = (n: number) => (kpiLoading || semDados ? '—' : n);
+
+    const ondeBuscar = form.clinica_id ? unidadesDaRede(form.clinica_id, clinicas) : clinicas.map((c) => c.id);
 
     return (
         <div className="flex h-full min-h-0 flex-col overflow-hidden px-2.5 py-2.5 font-poppins sm:px-3 sm:py-3 md:px-4 md:py-3.5">
@@ -770,10 +721,10 @@ export default function Tarefas() {
                     <p className="mt-2 text-sm font-medium text-red-600 md:hidden">{contagemTarefas.atrasadas} {contagemTarefas.atrasadas === 1 ? 'tarefa atrasada' : 'tarefas atrasadas'}</p>
                 )}
                 <div className="mt-3 hidden flex-wrap gap-x-6 gap-y-1 md:flex">
-                    <p className="text-sm text-neutral-500"><span className="font-medium tabular-nums text-neutral-900">{kpiLoading ? '—' : contagemTarefas.a_fazer}</span> a fazer</p>
-                    <p className="text-sm text-neutral-500"><span className="font-medium tabular-nums text-neutral-900">{kpiLoading ? '—' : contagemTarefas.em_andamento}</span> em andamento</p>
-                    <p className="text-sm text-neutral-500"><span className="font-medium tabular-nums text-neutral-900">{kpiLoading ? '—' : contagemTarefas.atrasadas}</span> atrasadas</p>
-                    <p className="text-sm text-neutral-500"><span className="font-medium tabular-nums text-neutral-900">{kpiLoading ? '—' : contagemTarefas.concluido}</span> concluídas</p>
+                    <p className="text-sm text-neutral-500"><span className="font-medium tabular-nums text-neutral-900">{numero(contagemTarefas.a_fazer)}</span> a fazer</p>
+                    <p className="text-sm text-neutral-500"><span className="font-medium tabular-nums text-neutral-900">{numero(contagemTarefas.em_andamento)}</span> em andamento</p>
+                    <p className="text-sm text-neutral-500"><span className="font-medium tabular-nums text-neutral-900">{numero(contagemTarefas.atrasadas)}</span> atrasadas</p>
+                    <p className="text-sm text-neutral-500"><span className="font-medium tabular-nums text-neutral-900">{numero(contagemTarefas.concluido)}</span> concluídas</p>
                 </div>
             </div>
 
@@ -816,6 +767,13 @@ export default function Tarefas() {
                 )}
             </div>
 
+            {semDados && (
+                <p role="alert" className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                    Não foi possível carregar as tarefas. Confira a internet.
+                    <button type="button" onClick={() => { if (falhaAoCarregar) void refreshClinics(); void carregarDados(); }} className="alvo-toque font-medium underline underline-offset-2">Tentar de novo</button>
+                </p>
+            )}
+
             {/* Celular: abas de status e uma lista só. Três colunas empilhadas viravam três rolagens pequenas. */}
             <div className="flex min-h-0 flex-1 flex-col md:hidden">
                 <div role="tablist" aria-label="Status das tarefas" className="mb-2 grid shrink-0 grid-cols-3 gap-1 rounded-xl border border-neutral-200 bg-white p-1">
@@ -832,7 +790,7 @@ export default function Tarefas() {
                                 className={`flex h-11 items-center justify-center gap-1.5 rounded-lg px-1 text-[13px] font-medium ${ativa ? 'bg-neutral-900 text-white' : 'text-neutral-600 active:bg-neutral-100'}`}
                             >
                                 <span className="truncate">{ROTULO_ABA_CELULAR[col.id]}</span>
-                                <span className={`tabular-nums ${ativa ? 'text-white/70' : 'text-neutral-400'}`}>{kpiLoading ? '—' : total}</span>
+                                <span className={`tabular-nums ${ativa ? 'text-white/70' : 'text-neutral-400'}`}>{numero(total)}</span>
                             </button>
                         );
                     })}
@@ -845,7 +803,7 @@ export default function Tarefas() {
                         if (itens.length === 0) {
                             return (
                                 <p className="rounded-xl border border-dashed border-neutral-300 px-4 py-10 text-center text-sm text-neutral-500">
-                                    {filtroBusca || filtroPrioridade !== 'todos' ? 'Nenhuma tarefa com esse filtro.' : 'Nada por aqui.'}
+                                    {semDados ? 'Tarefas não carregadas.' : filtroBusca || filtroPrioridade !== 'todos' ? 'Nenhuma tarefa com esse filtro.' : 'Nada por aqui.'}
                                 </p>
                             );
                         }
@@ -863,7 +821,7 @@ export default function Tarefas() {
                             <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-2.5">
                                 <h2 className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-neutral-900">
                                     <span className="truncate">{col.label}</span>
-                                    <span className="text-xs font-medium tabular-nums text-neutral-400">{kpiLoading ? '—' : items.length}</span>
+                                    <span className="text-xs font-medium tabular-nums text-neutral-400">{numero(items.length)}</span>
                                 </h2>
                                 <div className="flex shrink-0 items-center">
                                     <div className={`grid transition-[grid-template-columns,opacity] duration-200 ease-out ${pintando === col.id ? 'grid-cols-[1fr] opacity-100' : 'grid-cols-[0fr] opacity-0'}`}>
@@ -923,7 +881,7 @@ export default function Tarefas() {
                                     <>
                                         {items.map((t) => renderTarefaCard(t))}
                                         {items.length === 0 && (
-                                            <p className="py-6 text-center text-xs text-neutral-400">Nenhuma tarefa</p>
+                                            <p className="py-6 text-center text-xs text-neutral-400">{semDados ? 'Não carregou' : 'Nenhuma tarefa'}</p>
                                         )}
                                     </>
                                 )}
@@ -934,14 +892,15 @@ export default function Tarefas() {
             </div>
 
                         {/* Modal Criar/Editar */}
-            <Modal open={modalOpen} onClose={() => setModalOpen(false)} maxWidth="lg" hideCloseButton panelClassName="flex max-h-[85vh] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white">
+            {/* Gravando, não fecha: fechar parecia desistir, e a tarefa era criada do mesmo jeito. */}
+            <Modal open={modalOpen} onClose={() => setModalOpen(false)} closeOnBackdrop={!salvando} closeOnEscape={!salvando} maxWidth="lg" hideCloseButton panelClassName="flex max-h-[85vh] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white">
                         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-black/5 px-5 py-4 sm:px-6">
                             <div>
                                 <h2 className="text-base font-semibold text-neutral-900">{tarefaEditando ? 'Editar tarefa' : 'Nova tarefa'}</h2>
                                 <p className="mt-0.5 text-sm text-neutral-500">Título, prazo e responsável.</p>
                             </div>
                             {/* No celular os botões do popup têm 40px de toque; do sm em diante, o tamanho de antes. */}
-                            <button type="button" onClick={() => setModalOpen(false)} className="inline-flex h-10 w-10 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-100 sm:h-8 sm:w-8" aria-label="Fechar">
+                            <button type="button" onClick={() => setModalOpen(false)} disabled={salvando} className="inline-flex h-10 w-10 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-100 disabled:opacity-40 sm:h-8 sm:w-8" aria-label="Fechar">
                                 <X size={16}/>
                             </button>
                         </div>
@@ -950,7 +909,7 @@ export default function Tarefas() {
                             {!clinicaFixa && (
                                 <label>
                                     <span className="mb-1.5 block text-xs font-medium text-neutral-500">Clínica <span className="text-red-500">*</span></span>
-                                    <CustomSelect value={form.clinica_id} onChange={escolherClinica} options={clinicas.map((c) => ({ value: String(c.id), label: getClinicLabel(c) }))} placeholder="Selecione..." size="md" />
+                                    <CustomSelect value={form.clinica_id} onChange={escolherClinica} options={opcoesDeClinica(clinicas)} placeholder="Selecione..." size="md" />
                                 </label>
                             )}
 
@@ -958,6 +917,7 @@ export default function Tarefas() {
                                 <span className="mb-1.5 block text-xs font-medium text-neutral-500">Título <span className="text-red-500">*</span></span>
                                 <input 
                                     value={form.titulo}
+                                    maxLength={255}
                                     onChange={e => setForm({...form, titulo: e.target.value})}
                                     className="box-border h-10 w-full rounded-md border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none focus:border-neutral-900"
                                     placeholder="Nome da tarefa"
@@ -982,7 +942,7 @@ export default function Tarefas() {
                                 </label>
                                 <label>
                                     <span className="mb-1.5 block text-xs font-medium text-neutral-500">Data limite</span>
-                                    <CampoData value={form.data_limite} onChange={(iso) => setForm({ ...form, data_limite: iso })} />
+                                    <CampoData value={form.data_limite} onChange={(iso) => setForm((f) => ({ ...f, data_limite: iso }))} onErro={setErroData} />
                                 </label>
                                 <label>
                                     <span className="mb-1.5 block text-xs font-medium text-neutral-500">Prioridade</span>
@@ -996,18 +956,26 @@ export default function Tarefas() {
 
                             <label>
                                 <span className="mb-1.5 block text-xs font-medium text-neutral-500">Paciente</span>
-                                <CustomSelect value={form.paciente_id} onChange={escolherPaciente} options={opcoesPaciente} size="md" searchable />
+                                <BuscaPaciente
+                                    value={form.paciente_id}
+                                    nome={paciente?.nome}
+                                    onChange={escolherPaciente}
+                                    clinicaIds={ondeBuscar}
+                                    nomeDaClinica={ondeBuscar.length > 1 ? (id) => clinicas.find((c) => String(c.id) === String(id))?.nome : undefined}
+                                    nenhum="Nenhum paciente"
+                                    placeholder="Nenhum paciente"
+                                />
                             </label>
                         </div>
                         
                         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-black/5 px-5 py-4 sm:px-6">
                             {tarefaEditando ? (
-                                <button type="button" onClick={() => excluirTarefa(tarefaEditando.id)} className="inline-flex h-10 items-center gap-1.5 rounded-md px-3 text-sm font-medium text-rose-600 hover:bg-rose-50 sm:h-9">
+                                <button type="button" onClick={() => excluirTarefa(tarefaEditando.id)} disabled={salvando} className="inline-flex h-10 items-center gap-1.5 rounded-md px-3 text-sm font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-40 sm:h-9">
                                     <Trash2 size={14}/> Excluir
                                 </button>
                             ) : <span />}
                             <div className="flex items-center gap-2">
-                                <button type="button" onClick={() => setModalOpen(false)} className="inline-flex h-10 items-center rounded-md px-3 text-sm font-medium text-neutral-600 hover:bg-neutral-50 sm:h-9">Cancelar</button>
+                                <button type="button" onClick={() => setModalOpen(false)} disabled={salvando} className="inline-flex h-10 items-center rounded-md px-3 text-sm font-medium text-neutral-600 hover:bg-neutral-50 disabled:opacity-40 sm:h-9">Cancelar</button>
                                 <button type="button" onClick={salvarTarefa} disabled={salvando} className="inline-flex h-10 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-40 sm:h-9">
                                     {salvando ? <Loader2 size={14} className="animate-spin"/> : null} Salvar
                                 </button>

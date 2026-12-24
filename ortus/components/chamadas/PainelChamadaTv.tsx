@@ -5,7 +5,7 @@
  * mostra (nome curto ou senha), voz, locais de atendimento e os links das
  * TVs (criar, copiar uma vez, revogar).
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink, Loader2, Plus, Tv } from 'lucide-react';
 import { useClinica } from '@/app/context/ClinicaContext';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
@@ -33,6 +33,9 @@ export default function PainelChamadaTv() {
   const clinicaId = activeClinicId && activeClinicId !== 'all' ? Number(activeClinicId) : null;
   const admin = useAdminDaClinica(clinicaId);
   const [config, setConfig] = useState<ConfigChamada>(CONFIG_CHAMADA_PADRAO);
+  /** De qual unidade é a configuração na tela. Sem a leitura desta não há o que salvar: iria o padrão, ou a de outra unidade, por cima da dela. */
+  const [lidaDe, setLidaDe] = useState<number | null>(null);
+  const [falha, setFalha] = useState<string | null>(null);
   const [links, setLinks] = useState<LinkTv[] | null>(null);
   const [salvando, setSalvando] = useState(false);
   const [nomeTv, setNomeTv] = useState('');
@@ -40,26 +43,42 @@ export default function PainelChamadaTv() {
   const [novoLink, setNovoLink] = useState<string | null>(null);
   const [copiado, setCopiado] = useState(false);
 
+  const pedido = useRef(0);
   const carregar = useCallback(async () => {
     if (!clinicaId) return;
+    const este = ++pedido.current;
+    setFalha(null);
     try {
       const [c, l] = await Promise.all([carregarConfigChamada(clinicaId), admin ? listarLinksTv(clinicaId) : Promise.resolve([] as LinkTv[])]);
+      // Trocou de unidade enquanto vinha: a resposta já não é a desta.
+      if (este !== pedido.current) return;
       setConfig(c);
+      setLidaDe(clinicaId);
       setLinks(l);
     } catch (e) {
-      setLinks([]);
-      void showAlert(e instanceof Error ? e.message : 'Não foi possível carregar a chamada na TV.', { type: 'error' });
+      if (este === pedido.current) setFalha(e instanceof Error ? e.message : 'Não foi possível carregar a chamada na TV.');
     }
-  }, [clinicaId, admin, showAlert]);
+  }, [clinicaId, admin]);
 
   useEffect(() => { void carregar(); }, [carregar]);
+  const pronta = lidaDe === clinicaId;
+
+  /** Depois de criar ou revogar: só a lista das TVs. A configuração pode ter mudança que ainda não foi salva. */
+  async function atualizarLinks() {
+    if (!clinicaId) return;
+    try {
+      setLinks(await listarLinksTv(clinicaId));
+    } catch (e) {
+      void showAlert(e instanceof Error ? e.message : 'Não foi possível atualizar a lista das TVs.', { type: 'error' });
+    }
+  }
 
   if (!clinicaId) {
     return <p className="text-sm text-neutral-500">Escolha uma clínica no menu para configurar a chamada na TV dela.</p>;
   }
 
   async function salvar() {
-    if (!clinicaId) return;
+    if (!clinicaId || !pronta) return;
     setSalvando(true);
     try {
       await salvarConfigChamada(clinicaId, { ...config, locais: config.locais.map((l) => l.trim()).filter(Boolean).slice(0, 30) });
@@ -79,7 +98,7 @@ export default function PainelChamadaTv() {
       setNovoLink(link);
       setCopiado(false);
       setNomeTv('');
-      void carregar();
+      void atualizarLinks();
     } catch (e) {
       void showAlert(e instanceof Error ? e.message : 'Não foi possível criar o link.', { type: 'error' });
     } finally {
@@ -92,7 +111,7 @@ export default function PainelChamadaTv() {
     try {
       await revogarLinkTv(l.id);
       void showAlert('Link revogado.', { type: 'success' });
-      void carregar();
+      void atualizarLinks();
     } catch (e) {
       void showAlert(e instanceof Error ? e.message : 'Não foi possível revogar.', { type: 'error' });
     }
@@ -112,19 +131,31 @@ export default function PainelChamadaTv() {
     <div className="flex flex-col gap-5 lg:min-h-0 lg:overflow-y-auto">
       <div>
         <h3 className="text-base font-semibold text-neutral-900">Chamada na TV</h3>
-        <p className="mt-0.5 text-sm text-neutral-500">Abra o link da TV no navegador da televisão da sala de espera. A recepção chama pela agenda (botão Chamar) ou gera uma senha.</p>
+        <p className="mt-0.5 text-sm text-neutral-500">Abra o link da TV no navegador da televisão da sala de espera. Na Agenda, Chamar é para quem tem consulta, e Senha para quem chegou sem marcar.</p>
       </div>
 
+      {falha ? (
+        <p role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          {falha}
+          <button type="button" onClick={() => void carregar()} className="alvo-toque font-medium underline underline-offset-2">Tentar de novo</button>
+        </p>
+      ) : !pronta ? (
+        <div role="status" aria-label="Carregando a chamada na TV" className="h-40 animate-pulse rounded-xl bg-neutral-100" />
+      ) : (<>
       <section className="flex flex-col gap-4 rounded-xl border border-neutral-200 p-3 sm:p-4">
         <div>
           <span className="mb-1.5 block text-xs font-medium text-neutral-500">O que a TV mostra</span>
           <SegmentedControl
             value={config.mostrar}
             onChange={(mostrar) => setConfig((c) => ({ ...c, mostrar }))}
-            options={[{ value: 'nome', label: 'Nome curto (Maria S.)' }, { value: 'senha', label: 'Só a senha' }]}
+            options={[{ value: 'nome', label: 'Nome curto' }, { value: 'senha', label: 'Só a senha' }]}
             size="md"
           />
-          <p className="mt-1 text-xs text-neutral-400">O nome completo do paciente nunca aparece na TV.</p>
+          <p className="mt-1 text-xs text-neutral-400">
+            {config.mostrar === 'senha'
+              ? 'Aparece só o número. Quem chama uma consulta vê a senha e diz ao paciente.'
+              : 'Aparece o primeiro nome e a inicial, como Maria S. O nome completo nunca aparece na TV.'}
+          </p>
         </div>
         <Switch checked={config.voz} onChange={(voz) => setConfig((c) => ({ ...c, voz }))}>
           <span className="text-sm text-neutral-700">Falar a chamada em voz alta (nas TVs que têm voz)</span>
@@ -190,6 +221,7 @@ export default function PainelChamadaTv() {
           )}
         </section>
       )}
+      </>)}
     </div>
   );
 }

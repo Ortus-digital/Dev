@@ -4,8 +4,12 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { useClinica, getClinicLabel } from '@/app/context/ClinicaContext';
-import { carregarConfig, salvarConfig } from '@/lib/configClinica';
-import { fraseDeErro } from '@/lib/fraseDeErro';
+import { carregarConfigComErro, salvarConfig } from '@/lib/configClinica';
+import { bancoDesatualizado, fraseDeErro } from '@/lib/fraseDeErro';
+import { carregarPaciente, type PacienteBusca } from '@/lib/buscaPaciente';
+import { criarFila } from '@/lib/mudancas';
+import { lerTudo } from '@/lib/paginar';
+import { semAcento } from '@/lib/textoBusca';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleDot, ClipboardList, Eye, Filter, FlaskConical, Gem, Heart, Package, Paintbrush, Pipette, Plus, Scissors, Search, Shield, Smile, Sparkles, Star, Truck, Wrench, X, Zap } from 'lucide-react';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
 import CustomSelect from '@/components/ui/CustomSelect';
@@ -13,7 +17,9 @@ import Modal from '@/components/ui/Modal';
 import Aviso from '@/components/ui/Aviso';
 import Switch from '@/components/ui/Switch';
 import MenuPontos from '@/components/ui/MenuPontos';
+import { useAoVoltar } from '@/components/ui/useAoVoltar';
 import ModalPedidoProtese from '@/components/proteses/ModalPedidoProtese';
+import { lugarDaEtapaNova } from '@/components/proteses/etapas';
 
 function SetaEtapa({
   texto,
@@ -56,12 +62,13 @@ function SetaEtapa({
 
 type ColumnTitle = 'Solicitado' | 'No Laboratório' | 'Em Prova Clínica' | 'Aguardando Ajuste' | 'Finalizado / Entregue';
 type ChecklistItem = { tarefa: string; feito: boolean };
-type Column = { id: number; titulo: string; ordem: number; clinica_id?: string | null; icone?: string | null; checklist_ativo?: boolean };
-type PatientOption = { id: string | number; nome: string; telefone?: string | null; clinica_id?: string | null };
+type Column = { id: number; titulo: string; ordem: number; clinica_id?: string | null; icone?: string | null; checklist_ativo?: boolean; exige_provas?: boolean };
 type StatusKey = 'espera' | 'lab' | 'clinica' | 'feito';
 type Card = {
   id: number;
   coluna_id: number;
+  /** A etapa gravada no banco, quando a tela mostra o pedido em outra (etapa repetida ou pedido sem etapa). */
+  etapa_no_banco?: number | null;
   clinica_id?: string | null;
   paciente_id?: string | null;
   paciente_nome: string;
@@ -93,7 +100,6 @@ type BoardCache = {
   clinicId: string | null;
   columns: Column[];
   cards: Card[];
-  patients: PatientOption[];
   cores?: Record<string, string>;
 };
 
@@ -168,15 +174,31 @@ const ETAPAS_VISIVEIS_CELULAR = 6;
 /** Escolha por toque aberta a partir de um cartão: para qual etapa mover ou qual status marcar. */
 type FolhaCartao = { tipo: 'etapa' | 'status'; cardId: number };
 
-function dedupeColumnsByTitle(items: Column[]) {
-  const seen = new Set<string>();
-  return items.filter((column) => {
-    const key = column.titulo.trim().toLowerCase();
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+/**
+ * Etapas de mesmo nome (duas pessoas abrindo o Laboratório pela primeira vez ao mesmo tempo) viram uma na tela. Os
+ * pedidos da que ficou escondida aparecem na que ficou, e o pedido sem etapa conhecida, na primeira: antes sumiam.
+ */
+function juntarEtapas(etapas: Column[], pedidos: Card[]): { colunas: Column[]; cartoes: Card[] } {
+  const porNome = new Map<string, Column>();
+  const visivel = new Map<number, number>();
+  for (const etapa of etapas) {
+    const nome = (etapa.titulo || '').trim().toLowerCase();
+    if (!nome) continue;
+    if (!porNome.has(nome)) porNome.set(nome, etapa);
+    visivel.set(etapa.id, porNome.get(nome)!.id);
+  }
+  const colunas = [...porNome.values()];
+  return {
+    colunas,
+    cartoes: colunas.length === 0 ? pedidos : pedidos.map((pedido) => {
+      const etapa = visivel.get(pedido.coluna_id) ?? colunas[0].id;
+      return etapa === pedido.coluna_id ? pedido : { ...pedido, coluna_id: etapa, etapa_no_banco: pedido.coluna_id ?? null };
+    }),
+  };
 }
+
+/** A etapa em que o pedido está no banco, que nem sempre é a da tela. */
+const etapaGravada = (pedido: Card) => (pedido.etapa_no_banco === undefined ? pedido.coluna_id : pedido.etapa_no_banco);
 
 export default function KanbanProtesesInteligente() {
   const searchParams = useSearchParams();
@@ -192,7 +214,6 @@ export default function KanbanProtesesInteligente() {
   const boardCacheRef = useRef(clinicKeyBoot ? readBoardCache(clinicKeyBoot) : null);
   const [columns, setColumns] = useState<Column[]>(() => boardCacheRef.current?.columns ?? []);
   const [cards, setCards] = useState<Card[]>(() => boardCacheRef.current?.cards ?? []);
-  const [patients, setPatients] = useState<PatientOption[]>(() => boardCacheRef.current?.patients ?? []);
   const [coresQuadro, setCoresQuadro] = useState<Record<string, string>>(() => boardCacheRef.current?.cores ?? {});
   const coresQuadroRef = useRef(coresQuadro);
   coresQuadroRef.current = coresQuadro;
@@ -202,13 +223,15 @@ export default function KanbanProtesesInteligente() {
   // Cada carga do quadro ganha um número e só a mais recente chega à tela: trocar de clínica no meio de uma carga não mistura as duas.
   const cargaRef = useRef(0);
   const [saving, setSaving] = useState(false);
+  /** A primeira leitura falhou: o quadro vazio passaria por clínica sem pedido. */
+  const [naoCarregou, setNaoCarregou] = useState(false);
   const [clinicId, setClinicId] = useState<string | null>(null);
   const [draggedCard, setDraggedCard] = useState<Card | null>(null);
   const [dragOverColumn, setDragOverColumn] = useState<number | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCard, setEditingCard] = useState<Card | null>(null);
   const [targetColumnId, setTargetColumnId] = useState<number | null>(null);
-  const [pacienteModal, setPacienteModal] = useState<PatientOption | null>(null);
+  const [pacienteModal, setPacienteModal] = useState<PacienteBusca | null>(null);
   const [columnModalOpen, setColumnModalOpen] = useState(false);
   const [editingColumn, setEditingColumn] = useState<Column | null>(null);
   const [columnTitle, setColumnTitle] = useState('');
@@ -285,12 +308,12 @@ export default function KanbanProtesesInteligente() {
     if (mesmaClinica && columns.length > 0) return;
     prevClinicRef.current = nextClinicId;
     setClinicId(nextClinicId);
+    setNaoCarregou(false);
     const cached = nextClinicId ? readBoardCache(nextClinicId) : null;
     if (cached?.columns?.length) {
       boardCacheRef.current = cached;
       setColumns(cached.columns);
       setCards(cached.cards);
-      setPatients(cached.patients);
       setCoresQuadro(cached.cores || {});
       jaCarregou.current = true;
       setLoading(false);
@@ -300,7 +323,6 @@ export default function KanbanProtesesInteligente() {
       boardCacheRef.current = null;
       setColumns([]);
       setCards([]);
-      setPatients([]);
       setCoresQuadro({});
       jaCarregou.current = false;
     }
@@ -313,16 +335,22 @@ export default function KanbanProtesesInteligente() {
     loadBoard(nextClinicId, { silent: jaCarregou.current });
   }, [clinicLoading, activeClinicId]);
 
+  // Link com ?paciente=: abre o pedido uma vez, com o paciente escolhido.
+  const abriuPeloLink = useRef(false);
   useEffect(() => {
-    if (!pacientePreSelecionado || patients.length === 0 || columns.length === 0) return;
-    const paciente = patients.find((p) => String(p.id) === String(pacientePreSelecionado));
-    if (!paciente) return;
+    if (abriuPeloLink.current || !pacientePreSelecionado || columns.length === 0) return;
+    abriuPeloLink.current = true;
     const solicitado = columns.find((column) => column.titulo === 'Solicitado') || columns[0];
-    setPacienteModal(paciente);
-    setEditingCard(null);
-    setTargetColumnId(solicitado?.id || null);
-    setModalOpen(true);
-  }, [pacientePreSelecionado, patients, columns]);
+    carregarPaciente(pacientePreSelecionado)
+      .then((paciente) => {
+        if (!paciente) return showToast('warning', 'Este paciente não foi encontrado.');
+        setPacienteModal(paciente);
+        setEditingCard(null);
+        setTargetColumnId(solicitado?.id || null);
+        setModalOpen(true);
+      })
+      .catch(() => showToast('warning', 'Não foi possível abrir o pedido deste paciente. Tente de novo.'));
+  }, [pacientePreSelecionado, columns]);
 
   // Revalida quando o Action Hub criar uma prótese in-place
   useEffect(() => {
@@ -331,11 +359,23 @@ export default function KanbanProtesesInteligente() {
     return () => window.removeEventListener('ortus:protese-changed', handle);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clinicId]);
+  // O quadro fica aberto na bancada: ao voltar para a aba, mostra o que os outros moveram.
+  useAoVoltar(() => void loadBoard(clinicId, { silent: true, semAviso: true }));
+  useEffect(() => {
+    if (!naoCarregou) return;
+    const tentar = () => void loadBoard(clinicId, { semAviso: true });
+    window.addEventListener('online', tentar);
+    return () => window.removeEventListener('online', tentar);
+  });
+
+  // Etapa que só recebe pedido com as provas marcadas. Banco sem a coluna: vale o nome, como antes.
+  const temExigeProvas = columns.some((column) => typeof column.exige_provas === 'boolean');
+  function exigeProvas(column: Column) { return column.exige_provas ?? column.titulo === 'Finalizado / Entregue'; }
 
   const provaClinicaColumn = columns.find((column) => column.titulo === 'Em Prova Clínica');
   function isChecklistColumn(column: Column) { return column.checklist_ativo || column.id === provaClinicaColumn?.id; }
 
-  async function loadBoard(nextClinicId: string | null, opts?: { silent?: boolean }) {
+  async function loadBoard(nextClinicId: string | null, opts?: { silent?: boolean; semAviso?: boolean }) {
     // Sem clínica não há etapas para ler nem para criar (etapa sem clínica a RLS recusa). E só a clínica da tela:
     // uma recarga pedida antes da troca (ao fim de uma gravação) não pode trazer de volta o quadro da anterior.
     if (!nextClinicId || nextClinicId !== prevClinicRef.current) return;
@@ -343,41 +383,46 @@ export default function KanbanProtesesInteligente() {
     if (!opts?.silent) setLoading(true);
     const syncedColumns = await ensureStandardColumns(nextClinicId);
 
-    const cardsQuery = tabelas.from('kanban_cartoes').select('*').order('created_at', { ascending: false }).eq('clinica_id', nextClinicId);
-    const patientsQuery = tabelas.from('pacientes').select('id, nome, telefone, clinica_id').order('nome', { ascending: true }).eq('clinica_id', nextClinicId);
-    const coresPromise = carregarConfig<Record<string, string>>(nextClinicId, 'kanban_cores_quadros', undefined, {});
-    const [{ data: cardsData, error: cardsError }, { data: patientsData }, coresRaw] = await Promise.all([cardsQuery, patientsQuery, coresPromise]);
+    // Falhou: ficam as cores que já estavam na tela.
+    const coresPromise = carregarConfigComErro<Record<string, string>>(nextClinicId, 'kanban_cores_quadros', {}).catch(() => null);
+    // Em páginas: o quadro aceita 2000 pedidos e uma leitura só devolve 1000, sem avisar.
+    const [pedidos, coresRaw] = await Promise.all([
+      lerTudo<Card>((de, ate) => tabelas.from('kanban_cartoes').select('*').eq('clinica_id', nextClinicId)
+        .order('created_at', { ascending: false }).order('id').range(de, ate))
+        .then((lista) => ({ lista, erro: null as unknown }), (erro: unknown) => ({ lista: [] as Card[], erro })),
+      coresPromise,
+    ]);
 
     // Outra carga começou depois desta (troca de clínica, gravação): esta chegou tarde e não mexe na tela.
     if (carga !== cargaRef.current) return;
-    if (!syncedColumns || cardsError) {
+    if (!syncedColumns || pedidos.erro) {
       // Leitura falhou: o quadro na tela (do cache ou da última carga) fica como está, em vez de virar um quadro vazio.
-      showToast('warning', fraseDeErro(cardsError, 'Não foi possível carregar o quadro. Confira a internet e tente de novo.'));
+      if (!opts?.semAviso) showToast('warning', fraseDeErro(pedidos.erro, 'Não foi possível carregar o quadro. Confira a internet e tente de novo.'));
+      setNaoCarregou(!jaCarregou.current);
       setLoading(false);
       return;
     }
 
-    const nextColumns = dedupeColumnsByTitle(syncedColumns);
-    const nextCards = (cardsData || []) as Card[];
-    const nextPatients = (patientsData || []) as PatientOption[];
+    const { colunas: nextColumns, cartoes: nextCards } = juntarEtapas(syncedColumns, pedidos.lista);
 
-    const fetchedCores = coresRaw && typeof coresRaw === 'object' && !Array.isArray(coresRaw) ? coresRaw : {};
+    const fetchedCores = coresRaw === null ? coresQuadroRef.current : typeof coresRaw === 'object' && !Array.isArray(coresRaw) ? coresRaw : {};
     const nextCores = preservarCoresRef.current ? { ...fetchedCores, ...coresQuadroRef.current } : fetchedCores;
     preservarCoresRef.current = false;
     setColumns(nextColumns);
     setCards(nextCards);
-    setPatients(nextPatients);
     setCoresQuadro(nextCores);
-    writeBoardCache({ clinicId: nextClinicId, columns: nextColumns, cards: nextCards, patients: nextPatients, cores: nextCores });
+    writeBoardCache({ clinicId: nextClinicId, columns: nextColumns, cards: nextCards, cores: nextCores });
     jaCarregou.current = true;
+    setNaoCarregou(false);
     setLoading(false);
   }
 
   /** Etapas da clínica, criando as padrão na primeira vez. `null` quando a leitura falhou. */
   async function ensureStandardColumns(nextClinicId: string): Promise<Column[] | null> {
-    const query = tabelas.from('kanban_colunas').select('*').order('ordem', { ascending: true }).eq('clinica_id', nextClinicId);
+    // Desempate pelo id: com duas de mesma ordem, cada leitura podia mostrar uma, e os pedidos pareciam trocar de lugar.
+    const ler = () => tabelas.from('kanban_colunas').select('*').eq('clinica_id', nextClinicId).order('ordem', { ascending: true }).order('id');
 
-    const { data: existingData, error: readError } = await query;
+    const { data: existingData, error: readError } = await ler();
     // Sem conseguir ler não dá para saber se faltam etapas: criar agora duplicaria as que já existem.
     if (readError) return null;
     const existing = (existingData || []) as Column[];
@@ -390,16 +435,16 @@ export default function KanbanProtesesInteligente() {
         clinica_id: nextClinicId,
       }));
 
-      const { error } = await tabelas.from('kanban_colunas').insert(payload);
+      // A trava das provas nasce com a etapa, e não com o nome dela. Num banco sem a coluna, a tela segue pelo nome.
+      const criar = (etapas: Record<string, unknown>[]) => tabelas.from('kanban_colunas').insert(etapas);
+      let { error } = await criar(payload.map((etapa) => ({ ...etapa, exige_provas: etapa.titulo === 'Finalizado / Entregue' })));
+      if (bancoDesatualizado(error)) ({ error } = await criar(payload));
       if (error) showToast('warning', fraseDeErro(error, 'Não foi possível criar as etapas padrão.'));
     }
 
-    const refreshedQuery = tabelas.from('kanban_colunas').select('*').order('ordem', { ascending: true }).eq('clinica_id', nextClinicId);
-    const { data: refreshedData, error: refreshError } = await refreshedQuery;
-    if (refreshError) return null;
-    const refreshed = (refreshedData || []) as Column[];
-
-    return dedupeColumnsByTitle(refreshed);
+    if (!missing.length) return existing;
+    const { data: refreshedData, error: refreshError } = await ler();
+    return refreshError ? null : (refreshedData || []) as Column[];
   }
 
   function fecharPedido() {
@@ -426,22 +471,29 @@ export default function KanbanProtesesInteligente() {
 
   const [columnIcon, setColumnIcon] = useState<string>('package');
   const [columnChecklist, setColumnChecklist] = useState(false);
+  const [columnExige, setColumnExige] = useState(false);
   const [columnCor, setColumnCor] = useState('');
+  /** Qual abertura do popup está na tela: gravação que termina depois não fecha o quadro aberto em seguida. */
+  const quadroAbertoRef = useRef(0);
 
   function openNewColumn() {
+    quadroAbertoRef.current += 1;
     setEditingColumn(null);
     setColumnTitle('');
     setColumnIcon('package');
     setColumnChecklist(false);
+    setColumnExige(false);
     setColumnCor('');
     setColumnModalOpen(true);
   }
 
   function openEditColumn(column: Column) {
+    quadroAbertoRef.current += 1;
     setEditingColumn(column);
     setColumnTitle(column.titulo);
     setColumnIcon(column.icone || DEFAULT_ICONS[column.titulo] || 'package');
     setColumnChecklist(column.checklist_ativo ?? false);
+    setColumnExige(exigeProvas(column));
     setColumnCor(coresQuadro[String(column.id)] || '');
     setColumnModalOpen(true);
   }
@@ -460,7 +512,12 @@ export default function KanbanProtesesInteligente() {
     setCoresQuadro(next);
     if (!clinicId) return null;
     try {
-      await salvarConfig(clinicId, 'kanban_cores_quadros', next);
+      // A chave guarda as cores de todos os quadros: lê de novo e troca só esta, senão apagaria a que outra pessoa pôs.
+      const gravadas = await carregarConfigComErro<Record<string, string>>(clinicId, 'kanban_cores_quadros', {});
+      const juntas = { ...(gravadas && typeof gravadas === 'object' && !Array.isArray(gravadas) ? gravadas : {}) };
+      if (hex) juntas[chave] = hex;
+      else delete juntas[chave];
+      await salvarConfig(clinicId, 'kanban_cores_quadros', juntas);
       return null;
     } catch (erro) {
       // Desfaz só a cor deste quadro: a tela não mostra cor que o banco não guardou.
@@ -481,18 +538,27 @@ export default function KanbanProtesesInteligente() {
     if (!title) return showToast('warning', 'Informe o nome do quadro.');
     // Etapa sem clínica a RLS recusa: em "Todas as clínicas" o botão já fica desligado, isto é a segunda trava.
     if (!clinicId) return showToast('warning', 'Selecione uma clínica para criar o quadro.');
-    // Quadros de mesmo nome são fundidos na leitura (dedupeColumnsByTitle): o segundo sumiria depois de salvo.
+    // Quadros de mesmo nome são fundidos na leitura (juntarEtapas): o segundo sumiria depois de salvo.
     const repetido = columns.some((column) => column.id !== editingColumn?.id && column.titulo.trim().toLowerCase() === title.toLowerCase());
     if (repetido) return showToast('warning', 'Já existe um quadro com esse nome.');
     if (!editingColumn && columns.length >= 40) return showToast('warning', 'Limite de 40 quadros atingido.');
 
     // O botão fica desligado até a cor também terminar: antes ele voltava no meio e um segundo toque gravava outro quadro.
+    const abertura = quadroAbertoRef.current;
     setSaving(true);
     try {
-      const payload = { titulo: title, icone: columnIcon, checklist_ativo: columnChecklist };
+      const payload = { titulo: title, icone: columnIcon, checklist_ativo: columnChecklist, ...(temExigeProvas ? { exige_provas: columnExige } : {}) };
+      const lugar = lugarDaEtapaNova(columns, exigeProvas, columnExige);
+      const andam = editingColumn ? [] : lugar.andam;
+      // Primeiro andam as que vêm depois, da última para a primeira: se parar no meio, a ordem continua a mesma. Pelo nome,
+      // para levar junto a repetida que a tela esconde (juntarEtapas).
+      for (const { etapa, ordem } of [...andam].reverse()) {
+        const { error } = await tabelas.from('kanban_colunas').update({ ordem }).eq('clinica_id', clinicId).eq('titulo', etapa.titulo).select('id');
+        if (error) return showToast('warning', fraseDeErro(error, 'Não foi possível criar o quadro. Tente de novo.'));
+      }
       const { data, error } = editingColumn
         ? await tabelas.from('kanban_colunas').update(payload).eq('id', editingColumn.id).eq('clinica_id', clinicId).select('id').single()
-        : await tabelas.from('kanban_colunas').insert([{ ...payload, ordem: columns.length + 1, clinica_id: clinicId }]).select('id').single();
+        : await tabelas.from('kanban_colunas').insert([{ ...payload, ordem: lugar.ordem, clinica_id: clinicId }]).select('id').single();
 
       // Recusa do banco, ou edição que não achou o quadro nesta clínica (zero linhas): o popup fica aberto com o aviso.
       const savedId = data?.id;
@@ -507,15 +573,18 @@ export default function KanbanProtesesInteligente() {
       setColumns((atual) => {
         const nextColumns = editingColumn
           ? atual.map((column) => column.id === savedId ? { ...column, ...payload } : column)
-          : [...atual, { id: savedId, titulo: title, ordem: atual.length + 1, clinica_id: clinicId, icone: columnIcon, checklist_ativo: columnChecklist }];
-        writeBoardCache({ clinicId, columns: nextColumns, cards, patients, cores: coresQuadroRef.current });
+          : [...atual.map((column) => ({ ...column, ordem: andam.find((a) => a.etapa.id === column.id)?.ordem ?? column.ordem })), { id: savedId, ordem: lugar.ordem, clinica_id: clinicId, ...payload }]
+            .sort((a, b) => a.ordem - b.ordem);
+        writeBoardCache({ clinicId, columns: nextColumns, cards, cores: coresQuadroRef.current });
         return nextColumns;
       });
 
       // O quadro foi salvo, então o popup fecha. Se só a cor ficou de fora, o aviso diz por quê.
-      setColumnModalOpen(false);
-      setEditingColumn(null);
-      setColumnTitle('');
+      if (quadroAbertoRef.current === abertura) {
+        setColumnModalOpen(false);
+        setEditingColumn(null);
+        setColumnTitle('');
+      }
       const feito = editingColumn ? 'Quadro atualizado' : 'Novo quadro criado';
       showToast(motivoCor ? 'warning' : 'success', motivoCor ? `${feito}, mas a cor não foi salva. ${motivoCor}` : `${feito}.`);
     } catch (erro) {
@@ -526,7 +595,9 @@ export default function KanbanProtesesInteligente() {
   }
 
   async function deleteColumn(column: Column) {
-    const count = cards.filter((card) => card.coluna_id === column.id).length;
+    // Conta no banco: apagar a etapa apaga os pedidos dela, e alguém pode ter posto mais desde que a tela abriu.
+    const { count, error: erroDaConta } = await tabelas.from('kanban_cartoes').select('id', { count: 'exact', head: true }).eq('coluna_id', column.id);
+    if (erroDaConta || typeof count !== 'number') return showToast('warning', fraseDeErro(erroDaConta, 'Não foi possível conferir os pedidos deste quadro. Tente de novo.'));
     const message = count > 0
       ? `Remover o quadro "${column.titulo}" também removerá ${count} pedido(s). Continuar?`
       : `Remover o quadro "${column.titulo}"?`;
@@ -545,7 +616,7 @@ export default function KanbanProtesesInteligente() {
 
     // O banco apagou a etapa e os pedidos dela (ON DELETE CASCADE): a tela acompanha já, e a recarga confirma.
     setColumns((atual) => atual.filter((item) => item.id !== column.id));
-    setCards((atual) => atual.filter((card) => card.coluna_id !== column.id));
+    setCards((atual) => atual.filter((card) => etapaGravada(card) !== column.id));
     showToast('success', 'Quadro removido.');
     // Limpa a cor que ele tinha. Se o banco recusar (membro comum), sobra só a cor de um quadro que não existe mais: nada a avisar.
     if (coresQuadroRef.current[String(column.id)]) await gravarCorQuadro(column.id, '');
@@ -560,7 +631,7 @@ export default function KanbanProtesesInteligente() {
   }
 
   const filteredCards = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+    const query = semAcento(searchQuery).trim();
 
     let cutoff: number | null = null;
     if (periodFilter !== 'all') {
@@ -577,9 +648,8 @@ export default function KanbanProtesesInteligente() {
       if (!query) return true;
       const haystack = [card.paciente_nome, card.tipo_protese, card.categoria, card.descricao, card.cor_dente, card.posicao]
         .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      return haystack.includes(query);
+        .join(' ');
+      return semAcento(haystack).includes(query);
     });
   }, [cards, searchQuery, periodFilter, statusFilter]);
 
@@ -588,26 +658,32 @@ export default function KanbanProtesesInteligente() {
   }
 
   function canMoveToColumn(card: Card, column: Column) {
-    if (column.titulo !== 'Finalizado / Entregue') return true;
+    if (!exigeProvas(column)) return true;
     if (isChecklistDone(card.checklist)) return true;
     showToast('warning', 'Marque todas as provas do pedido (em Editar) antes de finalizar a prótese.');
     return false;
   }
 
+  // Dois "Avançar" seguidos no mesmo pedido: o segundo espera o primeiro chegar ao banco, que confere a etapa.
+  const [naFila] = useState(criarFila);
+
   async function moveCard(card: Card, column: Column, opts?: { avisar?: boolean }) {
     if (card.coluna_id === column.id) return;
     if (!canMoveToColumn(card, column)) return;
 
-    setCards((current) => current.map((item) => item.id === card.id ? { ...item, coluna_id: column.id } : item));
+    setCards((current) => current.map((item) => item.id === card.id ? { ...item, coluna_id: column.id, etapa_no_banco: undefined } : item));
 
+    // Só move quem ainda está na etapa que a tela mostra: com o quadro atrasado, "Avançar" levava o pedido para trás.
+    const etapa = etapaGravada(card);
     let query = tabelas.from('kanban_cartoes').update({ coluna_id: column.id }).eq('id', card.id);
+    query = etapa === null ? query.is('coluna_id', null) : query.eq('coluna_id', etapa);
     if (clinicId) query = query.eq('clinica_id', clinicId);
     // Pede a linha de volta: com o filtro da clínica, um pedido de fora dela volta vazio, sem erro, e não pode virar "movido".
-    const { data, error } = await query.select('id');
+    const { data, error } = await naFila(() => query.select('id'));
     if (error || !Array.isArray(data) || data.length === 0) {
       // Desfaz só este pedido: a lista pode ter sido recarregada (outra clínica) enquanto a gravação ia.
-      setCards((current) => current.map((item) => item.id === card.id ? { ...item, coluna_id: card.coluna_id } : item));
-      showToast('warning', error ? fraseDeErro(error, 'Não foi possível mover o pedido.') : 'O pedido não foi movido: ele não está mais nesta clínica.');
+      setCards((current) => current.map((item) => item.id === card.id ? { ...item, coluna_id: card.coluna_id, etapa_no_banco: card.etapa_no_banco } : item));
+      showToast('warning', error ? fraseDeErro(error, 'Não foi possível mover o pedido.') : 'O pedido não foi movido: ele mudou de etapa em outra tela ou saiu desta clínica. O quadro foi atualizado.');
       if (!error) void loadBoard(clinicId, { silent: true });
       return;
     }
@@ -665,14 +741,15 @@ export default function KanbanProtesesInteligente() {
 
   async function deleteCard(cardId: number) {
     if (!(await showConfirm('Excluir este pedido de prótese?', { title: 'Excluir', type: 'error', confirmLabel: 'Excluir' }))) return;
-    const previousCards = cards;
+    const pedido = cards.find((card) => card.id === cardId);
     setCards((current) => current.filter((card) => card.id !== cardId));
 
     let query = tabelas.from('kanban_cartoes').delete().eq('id', cardId);
     if (clinicId) query = query.eq('clinica_id', clinicId);
     const { data, error } = await query.select('id');
     if (error) {
-      setCards(previousCards);
+      // Volta só este pedido, e só no quadro dele: a tela pode já estar em outra clínica.
+      if (pedido && prevClinicRef.current === clinicId) setCards((current) => (current.some((card) => card.id === cardId) ? current : [...current, pedido]));
       showToast('warning', fraseDeErro(error, 'Não foi possível excluir o pedido.'));
       return;
     }
@@ -715,7 +792,7 @@ export default function KanbanProtesesInteligente() {
             <span className="hidden text-neutral-400 md:inline"> · {activeClinic ? getClinicLabel(activeClinic) : 'Todas as clínicas'}</span>
           </h1>
           <p className="mt-1 text-sm text-neutral-500 sm:text-base">
-            {semClinica ? 'Fluxo de próteses' : `${filteredCards.length} pedido(s) · fluxo de próteses`}
+            {semClinica || columns.length === 0 ? 'Fluxo de próteses' : `${filteredCards.length} pedido(s) · fluxo de próteses`}
           </p>
         </div>
         {/* Sem clínica escolhida não há onde gravar etapa nem pedido (a RLS recusa sem clínica). */}
@@ -825,7 +902,7 @@ export default function KanbanProtesesInteligente() {
 
         {/* No celular o subtítulo da página já traz a contagem filtrada. */}
         <div className="ml-auto hidden w-36 shrink-0 text-right text-xs font-medium tabular-nums text-neutral-400 sm:block sm:text-sm">
-          {filteredCards.length} de {cards.length} pedido(s)
+          {columns.length > 0 && `${filteredCards.length} de ${cards.length} pedido(s)`}
         </div>
        </div>
 
@@ -975,6 +1052,11 @@ export default function KanbanProtesesInteligente() {
           // Antes tentava criar etapas sem clínica (a RLS recusa, e o texto cru do banco ia para a tela) e o quadro ficava vazio.
           <div className="flex min-h-[10rem] flex-1 items-center justify-center rounded-xl bg-white px-4 py-10">
             <p className="text-center text-sm text-neutral-500">Selecione uma clínica no menu para ver as etapas e os pedidos de prótese.</p>
+          </div>
+        ) : naoCarregou && !loading ? (
+          <div role="alert" className="flex min-h-[10rem] flex-1 flex-col items-center justify-center gap-2 rounded-xl bg-white px-4 py-10 text-center text-sm text-neutral-500">
+            Não foi possível carregar o quadro. Confira a internet.
+            <button type="button" onClick={() => void loadBoard(clinicId)} className="alvo-toque font-medium text-neutral-900 underline underline-offset-2">Tentar de novo</button>
           </div>
         ) : loading && !jaCarregou.current ? (
           <div className="kanban-scrollbar flex flex-col gap-3 md:min-h-0 md:flex-1 md:flex-row md:overflow-x-auto md:px-4 md:pb-2 md:pt-4">
@@ -1145,9 +1227,10 @@ export default function KanbanProtesesInteligente() {
                       {columnCards.length === 0 && (
                         <div className="hidden h-32 items-center justify-center rounded-xl border border-dashed border-neutral-100 bg-white text-xs font-medium text-neutral-300 md:flex">Arraste pedidos para cá</div>
                       )}
-                      <button type="button" onClick={() => openNewOrder(column.id)} className="flex h-10 w-full items-center justify-center gap-1 rounded-md border border-dashed border-neutral-200 bg-white text-xs font-medium text-neutral-400 transition-colors hover:bg-neutral-50 md:h-auto md:py-2.5">
+                      {/* Pedido novo nasce sem prova marcada: na etapa que exige as provas ele não pode começar. */}
+                      {!exigeProvas(column) && <button type="button" onClick={() => openNewOrder(column.id)} className="flex h-10 w-full items-center justify-center gap-1 rounded-md border border-dashed border-neutral-200 bg-white text-xs font-medium text-neutral-400 transition-colors hover:bg-neutral-50 md:h-auto md:py-2.5">
                         <Plus size={13} /> Adicionar pedido
-                      </button>
+                      </button>}
                     </div>
                   </section>
                 );
@@ -1163,12 +1246,10 @@ export default function KanbanProtesesInteligente() {
         clinicId={clinicId}
         colunaId={targetColumnId}
         columns={columns}
-        patients={patients}
         pedido={editingCard}
         pacienteInicial={pacienteModal}
         totalPedidos={cards.length}
         onSaved={() => loadBoard(clinicId, { silent: true })}
-        onPatientCreated={(paciente) => setPatients((current) => [...current, paciente].sort((a, b) => a.nome.localeCompare(b.nome)))}
         onAviso={showToast}
       />
 
@@ -1199,13 +1280,13 @@ export default function KanbanProtesesInteligente() {
           </div>
       </Modal>
 
-      <Modal open={columnModalOpen} onClose={() => setColumnModalOpen(false)} maxWidth="md" zIndex={86} closeOnBackdrop={false} hideCloseButton panelClassName="flex !max-h-[calc(100dvh-1rem)] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white sm:!max-h-[90dvh]">
+      <Modal open={columnModalOpen} onClose={() => setColumnModalOpen(false)} maxWidth="md" zIndex={86} closeOnBackdrop={false} closeOnEscape={!saving} hideCloseButton panelClassName="flex !max-h-[calc(100dvh-1rem)] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white sm:!max-h-[90dvh]">
           <div className="flex shrink-0 items-start justify-between gap-4 border-b border-neutral-200 p-4 sm:p-5">
               <div>
                 <p className="text-xs font-medium text-neutral-500">{editingColumn ? 'Editar quadro' : 'Novo quadro'}</p>
                 <h2 className="text-base font-semibold text-neutral-900">{editingColumn ? 'Configurar etapa' : 'Criar nova etapa'}</h2>
               </div>
-              <button type="button" onClick={() => setColumnModalOpen(false)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-100 sm:h-8 sm:w-8" aria-label="Fechar"><X size={16} /></button>
+              <button type="button" onClick={() => setColumnModalOpen(false)} disabled={saving} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-100 disabled:opacity-40 sm:h-8 sm:w-8" aria-label="Fechar"><X size={16} /></button>
             </div>
 
             <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-5">
@@ -1261,10 +1342,18 @@ export default function KanbanProtesesInteligente() {
                   <span className="mt-0.5 block text-xs font-medium text-neutral-500">Exibir checklist nos cards desta coluna</span>
                 </span>
               </Switch>
+              {temExigeProvas && (
+                <Switch checked={columnExige} onChange={setColumnExige} className="!flex w-full justify-between gap-3 rounded-xl border border-neutral-200 bg-white p-4">
+                  <span className="min-w-0">
+                    <span className="block text-sm font-semibold text-neutral-900">Etapa de entrega</span>
+                    <span className="mt-0.5 block text-xs font-medium text-neutral-500">Só recebe pedido com todas as provas marcadas</span>
+                  </span>
+                </Switch>
+              )}
             </div>
 
             <div className="flex shrink-0 gap-2 border-t border-neutral-200 p-4 sm:p-5">
-              <button type="button" onClick={() => setColumnModalOpen(false)} className="h-11 rounded-md px-3 text-sm font-medium text-neutral-500 hover:bg-neutral-50 sm:h-9">Cancelar</button>
+              <button type="button" onClick={() => setColumnModalOpen(false)} disabled={saving} className="h-11 rounded-md px-3 text-sm font-medium text-neutral-500 hover:bg-neutral-50 disabled:opacity-40 sm:h-9">Cancelar</button>
               <button type="button" onClick={saveColumn} disabled={saving || !columnTitle.trim()} className="h-11 flex-1 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 disabled:bg-neutral-100 disabled:text-neutral-400 sm:h-9">
                 {editingColumn ? 'Salvar Quadro' : 'Criar Quadro'}
               </button>

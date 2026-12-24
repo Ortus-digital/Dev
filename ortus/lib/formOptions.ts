@@ -24,7 +24,7 @@ export const PARENTESCO_OPTIONS = [
 
 export const FUSO_HORARIO_OPTIONS = [
   { value: 'America/Sao_Paulo', label: 'São Paulo (GMT-3)' },
-  { value: 'America/Manaus', label: 'Manaus (GMT-4)' },
+  { value: 'America/Manaus', label: 'Manaus, Cuiabá, Campo Grande (GMT-4)' },
   { value: 'America/Rio_Branco', label: 'Rio Branco (GMT-5)' },
   { value: 'America/Fortaleza', label: 'Fortaleza (GMT-3)' },
   { value: 'America/Recife', label: 'Recife (GMT-3)' },

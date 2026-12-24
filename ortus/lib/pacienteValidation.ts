@@ -37,7 +37,7 @@ export function validarPaciente(dados: PacienteFormData): string | null {
   const cep = dados.cep?.replace(/\D/g, '') || '';
   if (cep.length !== 8) return 'Informe um CEP válido (8 dígitos).';
   if (!dados.rua?.trim()) return 'Informe a rua/avenida.';
-  if (!dados.numero?.trim()) return 'Informe o número do endereço.';
+  if (!dados.numero?.trim()) return 'Informe o número do endereço. Se não tem número, escreva S/N.';
   if (!dados.bairro?.trim()) return 'Informe o bairro.';
   if (!dados.cidade?.trim()) return 'Informe a cidade.';
   if (!dados.uf?.trim()) return 'Selecione a UF.';

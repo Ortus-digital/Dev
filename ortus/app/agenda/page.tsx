@@ -1,56 +1,44 @@
 'use client';
-import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useSearchParams } from 'next/navigation';
-import { supabase } from '@/lib/supabase';
-import { dados as tabelas, usuarioDaSessao } from '@/lib/local/consulta';
-import { usePatientActionModal } from '@/components/PatientActionModal';
+import { dados as tabelas } from '@/lib/local/consulta';
 import { getClinicLabel, useClinica } from '@/app/context/ClinicaContext';
-import { fetchUserClinicas, fetchUserEquipe } from '@/lib/clinicScoped';
+import { fetchUserEquipe } from '@/lib/clinicScoped';
+import { escopoDaAgenda, profissionaisDaAgenda, type PessoaDaAgenda } from '@/lib/agendaAcesso';
+import { lerPessoaDaAgenda } from '@/components/agenda/pessoaDaAgenda';
+import AvisoDeFuso from '@/components/agenda/AvisoDeFuso';
+import LinhaDeLembrete from '@/components/agenda/LinhaDeLembrete';
+import { anotarToque, canalTocado, lerTocados, type CanalDoLembrete, type LembretesTocados } from '@/components/agenda/lembretesTocados';
 import {
-  atualizar,
-  inserir,
   lerSessaoCacheUI,
   listar,
   modoDados,
-  remover,
   type FiltroLocal,
 } from '@/lib/local/cliente';
 
-import { Plus, X, Loader2, UserPlus, Trash2, Bell, ChevronDown, ChevronLeft, ChevronRight, Search, Calendar, CalendarDays, LayoutGrid, Clock, List, Users, SlidersHorizontal } from 'lucide-react';
-import { BotaoChamar, BotaoSenha } from '@/components/chamadas/BotaoChamar';
-import { hojeNoFuso } from '@/lib/fuso';
-import { AvisoGoogleAgenda, StatusGoogleConsulta } from '@/components/google/AvisoGoogleAgenda';
+import { Plus, X, Bell, ChevronDown, ChevronLeft, ChevronRight, Search, Calendar, CalendarDays, LayoutGrid, Clock, List, Users, SlidersHorizontal } from 'lucide-react';
+import { BotaoSenha } from '@/components/chamadas/BotaoChamar';
+import { AvisoGoogleAgenda } from '@/components/google/AvisoGoogleAgenda';
 import { bloqueiosNoPeriodo } from '@/lib/googleBloqueios';
 import Aviso from '@/components/ui/Aviso';
-import CustomSelect from '@/components/ui/CustomSelect';
-import CampoData from '@/components/ui/CampoData';
-import CampoHora from '@/components/ui/CampoHora';
-import { useCustomAlert } from '@/components/ui/CustomAlert';
-import { validarAgendamentoCompleto } from '@/lib/horarioProfissional';
-import PatientContactButtons from '@/components/PatientContactButtons';
-import Modal from '@/components/ui/Modal';
+import { useFecharComEsc } from '@/components/ui/popup';
+import { useAoVoltar } from '@/components/ui/useAoVoltar';
 import SegmentedControl from '@/components/ui/SegmentedControl';
-import ProcedureCombobox from '@/components/forms/ProcedureCombobox';
+import ModalNovoAgendamento, { type AberturaAgendamento, type ConsultaExistente } from '@/components/agenda/ModalNovoAgendamento';
 import {
   buscarAgendamentosLembrete24h,
   filtrarPendentesLembrete,
-  ctxLembreteAgendamento,
   marcarLembreteEnviado,
   type LembreteAgendamento,
 } from '@/lib/lembretesAgenda';
-import { tratamentosVisiveis, valorNaAgenda, type LinhaPreco, type PlanoTipo } from '@/lib/precoTratamento';
+import { duracaoValida, horaDe, ocupaHorario } from '@/lib/regrasHorario';
+import { semAcento } from '@/lib/textoBusca';
 import { fraseDeErro } from '@/lib/fraseDeErro';
 
 type Visao = 'mes' | 'semana' | 'dia' | 'lista' | 'profissionais';
 
-type PacienteAgenda = {
-  id: string;
-  nome: string;
-  clinica_id: number | string | null;
-  telefone?: string | null;
-  plano_id?: string | null;
-};
+type PacienteAgenda = { id: string; nome: string };
 
 type AgendamentoLocal = {
   id: number;
@@ -67,28 +55,21 @@ type AgendamentoLocal = {
   observacoes: string | null;
   duracao_minutos: number | null;
   tipo_registro?: string | null;
+  encaixe?: boolean | null;
 };
 
 /** Horário ocupado no Google Agenda de um profissional (sem título). */
 type OcupadoGoogle = { chave: string; profissional_id: number; inicio: string; fim: string };
 
-type PerfilSessaoLocal = {
-  id?: string | number | null;
-  nivel_acesso?: string | null;
-  is_super_admin?: boolean | null;
-};
+type ProfissionalDaAgenda = { id: number | string; nome: string; foto_url?: string | null; clinicas: string[] };
 
-/** Linha de `agendamentos` como chega da nuvem (com o paciente embutido). */
-type RegistroAgenda = {
-  id: number | string;
-  data_hora: string;
-  procedimento?: string | null;
-  status?: string | null;
-  observacoes?: string | null;
+/** Um pedaço da agenda que a pessoa vê: clínicas inteiras (`profissional` nulo) ou só as consultas dela. */
+type Recorte = { clinicas: string[]; profissional: string | null };
+
+/** Linha de `agendamentos` como chega da nuvem, com o paciente e o profissional embutidos. */
+type RegistroAgenda = ConsultaExistente & {
   tipo_registro?: string | null;
-  profissional_id?: number | string | null;
-  pacientes?: { nome?: string | null } | { nome?: string | null }[] | null;
-  [coluna: string]: unknown;
+  updated_at?: string | null;
 };
 
 type EventoAgenda = {
@@ -115,6 +96,7 @@ const BLOCO_AGENDA = 1000;
 const MAX_BLOCOS_AGENDA = 20;
 // O SQLite do desktop recusa lista com mais de 900 itens no filtro "in".
 const BLOCO_IDS_LOCAL = 500;
+const UMA_HORA = 3_600_000;
 const STATUS_OPCOES = [
   { value: 'todos', label: 'Todas' },
   { value: 'agendado', label: 'Agendado' },
@@ -175,6 +157,13 @@ function janelaDoMes(cursor: Date): JanelaAgenda {
   return { inicio: somarDias(primeiroDia, -7).toISOString(), fim: fim.toISOString() };
 }
 
+const horaDoIso = (iso: string) => horaDe(new Date(iso).getTime());
+
+/** Quando a consulta termina, pela duração gravada nela. */
+function fimDaConsulta(registro: { data_hora: string; duracao_minutos?: number | null }) {
+  return new Date(new Date(registro.data_hora).getTime() + duracaoValida(registro.duracao_minutos) * 60_000).toISOString();
+}
+
 function capitalizar(texto: string) {
   return texto ? texto.charAt(0).toUpperCase() + texto.slice(1) : texto;
 }
@@ -183,20 +172,21 @@ function nomePaciente(props: any) {
   return Array.isArray(props?.pacientes) ? props.pacientes[0]?.nome : props?.pacientes?.nome;
 }
 
+/** Sem o nome, o cadastro é de uma unidade da rede em que a pessoa não entra: a consulta é daqui, a ficha é de lá. */
+function rotuloPaciente(registro: RegistroAgenda): string {
+  return nomePaciente(registro) || (registro.paciente_id ? 'Paciente de outra unidade' : 'Paciente');
+}
+
+function nomeProfissional(props: any): string | undefined {
+  return Array.isArray(props?.profissionais) ? props.profissionais[0]?.nome : props?.profissionais?.nome;
+}
+
 function corStatus(status?: string) {
   if (status === 'concluido') return 'bg-emerald-500';
   if (status === 'fiado') return 'bg-amber-500';
   if (status === 'cancelado') return 'bg-rose-500';
   if (status === 'faltou') return 'bg-orange-400';
   return 'bg-neutral-900';
-}
-
-/**
- * Nível efetivo na clínica ativa. Quem entrou por convite de outra rede nunca é administrador na clínica que
- * convidou, mesmo sendo admin na de origem. A RLS da agenda não olha o convite: quem segura é esta tela.
- */
-function adminNaClinica(nivel: unknown, superAdmin: unknown, convidado: boolean) {
-  return superAdmin === true || (nivel === 'admin' && !convidado);
 }
 
 function MenuFiltro({
@@ -219,6 +209,7 @@ function MenuFiltro({
   const menu = useRef<HTMLDivElement>(null);
   const [aberto, setAberto] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0, width: 180, maxHeight: 240 });
+  useFecharComEsc(aberto, () => setAberto(false));
   const ativo = valor !== 'todos';
   const titulo = ativo ? (opcoes.find((opcao) => opcao.value === valor)?.label || rotulo) : rotulo;
 
@@ -306,28 +297,21 @@ function MenuFiltro({
 export default function Agenda() {
   const searchParams = useSearchParams();
   const pacientePreSelecionado = searchParams?.get('paciente');
-  const { openQuickCapture } = usePatientActionModal();
-  const { activeClinicId, loading: clinicLoading, clinicaNome, clinics: clinicasContexto, convidadoAqui } = useClinica();
+  const { activeClinicId, loading: clinicLoading, clinicaNome, clinics: clinicasContexto, falhaAoCarregar, listaConfirmada, refreshClinics } = useClinica();
   const clinicaFiltro =
     !activeClinicId || activeClinicId === 'all' ? 'todas' : String(activeClinicId);
-  const { showAlert, showConfirm } = useCustomAlert();
   const [events, setEvents] = useState<any[]>([]);
-  const [usuarioAtual, setUsuarioAtual] = useState<any>(null);
-  
-  const [clinicas, setClinicas] = useState<any[]>([]);
-  const [profissionais, setProfissionais] = useState<any[]>([]);
-  const [profissionaisFiltrados, setProfissionaisFiltrados] = useState<any[]>([]);
-  const [pacientes, setPacientes] = useState<any[]>([]);
-  const [tratamentosBase, setTratamentosBase] = useState<any[]>([]);
-  const [planosPreco, setPlanosPreco] = useState<PlanoTipo[]>([]);
-  const [linhasPreco, setLinhasPreco] = useState<LinhaPreco[]>([]);
-  const [especialidades, setEspecialidades] = useState<{ id: string; nome: string }[]>([]);
-  const [openModal, setOpenModal] = useState(false);
+  const [eu, setEu] = useState<PessoaDaAgenda | null>(null);
+  const [equipe, setEquipe] = useState<ProfissionalDaAgenda[]>([]);
+  // Marcar e editar usam o mesmo popup (components/agenda/ModalNovoAgendamento). null = fechado.
+  const [formulario, setFormulario] = useState<AberturaAgendamento | null>(null);
   const [lembretesAbertos, setLembretesAbertos] = useState(true);
-  const [loading, setLoading] = useState(false);
   const [modoLocal, setModoLocal] = useState(false);
   const [lembretesPendentes, setLembretesPendentes] = useState<LembreteAgendamento[]>([]);
   const [lembretesLoading, setLembretesLoading] = useState(false);
+  const [lembretesFalharam, setLembretesFalharam] = useState(false);
+  /** Lembretes em que a pessoa tocou e ainda não disse se mandou. */
+  const [tocados, setTocados] = useState<LembretesTocados>({});
   const [visao, setVisao] = useState<Visao>('semana');
   const [cursor, setCursor] = useState(() => new Date());
   const [busca, setBusca] = useState('');
@@ -335,10 +319,19 @@ export default function Agenda() {
   const [filtroProfissional, setFiltroProfissional] = useState('todos');
   const [agora, setAgora] = useState(() => new Date());
   const gradeHorasRef = useRef<HTMLDivElement>(null);
+  const gradeMesRef = useRef<HTMLDivElement>(null);
+  /** Quantas linhas cabem em cada dia do mês. */
+  const [linhasNoMes, setLinhasNoMes] = useState(3);
   // Celular: busca e filtros ficam recolhidos para a grade do dia caber na tela.
   const [filtrosAbertos, setFiltrosAbertos] = useState(false);
   // Os agendamentos na tela ainda são de outra janela (primeira carga, troca de mês ou de clínica).
   const [carregandoJanela, setCarregandoJanela] = useState(false);
+  /** O que não deu para ler, com a frase da tela. Fica até dar certo: uma agenda vazia sem isto parece agenda livre. */
+  const [falha, setFalha] = useState<string | null>(null);
+  const [equipeFalhou, setEquipeFalhou] = useState(false);
+  /** Hora da última leitura que deu certo, quando as conferências de minuto em minuto estão falhando. */
+  const [desatualizadaDesde, setDesatualizadaDesde] = useState<string | null>(null);
+  const ultimaLeituraRef = useRef(0);
   const [aviso, setAviso] = useState<string | null>(null);
   const avisoTimer = useRef<number | null>(null);
   const montadoRef = useRef(true);
@@ -348,20 +341,22 @@ export default function Agenda() {
   // Clínica (ou "todas") da lista de lembretes na tela.
   const lembretesEscopoRef = useRef<string | null>(null);
   const visaoEscolhida = useRef(false);
-  const salvandoRef = useRef(false);
-
-  const [formData, setFormData] = useState({
-      id: null, title: '', date: '', time: '08:00', theme: 'blue',
-      paciente_id: '', valor: '0', desconto: '0', observacoes: '',
-      status: 'agendado', clinica_id: '', profissional_id: ''
-  });
+  // Quantas consultas a janela tem no banco e a última mudança nela: diz se alguém marcou ou mudou algo.
+  const marcaRef = useRef('');
 
   // A carga só depende do mês do cursor e das clínicas no escopo: trocar de dia dentro do mês não busca de novo.
   const chaveMes = `${cursor.getFullYear()}-${cursor.getMonth()}`;
   const escopoClinicas = clinicaFiltro !== 'todas'
       ? clinicaFiltro
       : clinicasContexto.map((c) => String(c.id)).join(',');
-  const ehAdmin = !!usuarioAtual && adminNaClinica(usuarioAtual.nivel, usuarioAtual.superAdmin, convidadoAqui);
+  // De quem é a agenda que aparece, clínica por clínica (lib/agendaAcesso.ts).
+  const escopo = useMemo(() => {
+      if (!eu) return null;
+      if (clinicaFiltro === 'todas') return escopoDaAgenda(eu, clinicasContexto);
+      return escopoDaAgenda(eu, [clinicasContexto.find((c) => String(c.id) === clinicaFiltro) ?? { id: clinicaFiltro }]);
+  }, [eu, clinicaFiltro, clinicasContexto]);
+  const chaveEscopo = escopo ? `${escopo.inteiras.join(',')}|${escopo.soMinhas.join(',')}` : '';
+  const profissionais = useMemo(() => (eu && escopo ? profissionaisDaAgenda(equipe, eu, escopo) : []), [equipe, eu, escopo]);
 
   useEffect(() => {
       montadoRef.current = true;
@@ -377,12 +372,28 @@ export default function Agenda() {
       setLembretesAbertos(false);
   }, []);
 
+  // Numa janela baixa cabia uma consulta por dia e o "+N" ficava cortado: o dia cheio parecia ter uma só.
+  useLayoutEffect(() => {
+      const grade = gradeMesRef.current;
+      if (visao !== 'mes' || !grade) return;
+      // 36px do número do dia com as folgas; 22px por consulta.
+      const medir = () => setLinhasNoMes(Math.min(6, Math.max(1, Math.floor((grade.clientHeight / 6 - 36) / 22))));
+      medir();
+      const observador = new ResizeObserver(medir);
+      observador.observe(grade);
+      return () => observador.disconnect();
+  }, [visao]);
+
   useEffect(() => {
       if (!clinicLoading) inicializar();
   }, [clinicLoading]);
 
-  // ehAdmin entra porque decide o filtro por profissional (muda com a troca para uma clínica que convidou).
-  useEffect(() => { if(usuarioAtual) carregarEventos(); }, [escopoClinicas, usuarioAtual, chaveMes, ehAdmin]);
+  useEffect(() => { if (chaveEscopo) carregarEventos(); }, [chaveEscopo, chaveMes]);
+
+  // Filtro de profissional que não atende na clínica escolhida agora esconderia a agenda inteira dela.
+  useEffect(() => {
+      if (filtroProfissional !== 'todos' && equipe.length > 0 && !profissionais.some((p) => String(p.id) === filtroProfissional)) setFiltroProfissional('todos');
+  }, [equipe, profissionais, filtroProfissional]);
 
   useEffect(() => {
       let ativo = true;
@@ -390,280 +401,145 @@ export default function Agenda() {
       return () => { ativo = false; };
   }, []);
 
-  useEffect(() => {
-      if (!clinicLoading && clinicas.length) carregarLembretes();
-  }, [clinicLoading, clinicas, clinicaFiltro]);
+  useEffect(() => { if (chaveEscopo) carregarLembretes(); }, [chaveEscopo]);
 
   async function carregarLembretes() {
+      if (!eu || !escopo) return;
       // Só a carga mais recente grava. Na troca de clínica, a da anterior (2 consultas por agendamento, em série)
       // terminava depois da nova e deixava os lembretes da outra clínica na tela.
       const carga = ++cargaLembretesRef.current;
       const atual = () => montadoRef.current && carga === cargaLembretesRef.current;
       // Lista de outra clínica sai já, sem esperar a carga nova.
-      if (lembretesEscopoRef.current !== clinicaFiltro) {
-          lembretesEscopoRef.current = clinicaFiltro;
+      if (lembretesEscopoRef.current !== chaveEscopo) {
+          lembretesEscopoRef.current = chaveEscopo;
           setLembretesPendentes([]);
       }
-      const modo = await modoDados();
-      if (!atual()) return;
       setLembretesLoading(true);
       try {
-          const ids = clinicaFiltro !== 'todas'
-              ? [clinicaFiltro]
-              : clinicas.map((c: any) => c.id);
-          const todos = await buscarAgendamentosLembrete24h(ids);
+          const ids = [...escopo.inteiras, ...escopo.soMinhas];
+          const [deAmanha, minhas] = await Promise.all([buscarAgendamentosLembrete24h(ids), minhasDeAmanha()]);
           if (!atual()) return;
-          if (clinicaFiltro !== 'todas') {
-              const pendentes = await filtrarPendentesLembrete(clinicaFiltro, todos);
-              if (atual()) setLembretesPendentes(pendentes);
-          } else {
-              const agregado: LembreteAgendamento[] = [];
-              for (const cid of ids) {
-                  const p = await filtrarPendentesLembrete(cid, todos);
-                  if (!atual()) return;
-                  agregado.push(...p);
-              }
-              setLembretesPendentes(agregado);
+          const visiveis = deAmanha.filter((ag) => escopo.inteiras.includes(String(ag.clinica_id)) || minhas.has(String(ag.id)));
+          const pendentes: LembreteAgendamento[] = [];
+          for (const cid of ids) {
+              pendentes.push(...await filtrarPendentesLembrete(cid, visiveis));
+              if (!atual()) return;
           }
+          setLembretesPendentes(pendentes);
+          setLembretesFalharam(false);
       } catch (erro) {
           if (!atual()) return;
-          setLembretesPendentes([]);
-          if (modo === 'local') {
-              await showAlert(fraseDeErro(erro, 'Não foi possível carregar os lembretes.'), { type: 'error' });
-          }
+          console.error('[agenda] lembretes não carregados:', erro);
+          setLembretesFalharam(true);
       } finally {
           // A carga que perdeu a vez não mexe no indicador: quem cuida dele é a mais recente.
           if (atual()) setLembretesLoading(false);
       }
   }
 
+  const quemSou = eu?.profissionalId;
+  useEffect(() => { if (quemSou !== undefined) setTocados(lerTocados(quemSou)); }, [quemSou]);
+  // Na volta da conversa a pergunta fica à vista, também no celular, onde o quadro começa fechado.
+  const temPergunta = lembretesPendentes.some((ag) => canalTocado(tocados, ag) !== null);
+  useEffect(() => { if (temPergunta) setLembretesAbertos(true); }, [temPergunta]);
+
+  /** Abriu a conversa, o e-mail ou o SMS. Só a pessoa sabe se mandou: a consulta fica na lista até ela dizer. */
+  function tocouNoLembrete(ag: LembreteAgendamento, canal: CanalDoLembrete) {
+      setTocados(anotarToque(quemSou ?? '', ag.id, { canal, consulta: ag.data_hora }));
+  }
+
+  async function mandouLembrete(ag: LembreteAgendamento, canal: CanalDoLembrete) {
+      const marcou = await marcarLembreteEnviado(ag.clinica_id, ag.id, canal).catch(() => false);
+      if (!marcou) {
+          avisar('Não foi possível marcar o lembrete como enviado. Confira a internet e tente de novo.');
+          return;
+      }
+      setTocados(anotarToque(quemSou ?? '', ag.id, null));
+      setLembretesPendentes((prev) => prev.filter((x) => x.id !== ag.id));
+  }
+
+  /** Onde a pessoa vê só a própria agenda, os lembretes também são só os dela: a lista traz nome e telefone de paciente. */
+  async function minhasDeAmanha(): Promise<Set<string>> {
+      if (!eu || !escopo?.soMinhas.length) return new Set();
+      const amanha = somarDias(inicioDoDia(new Date()), 1);
+      const { data, error } = await tabelas.from('agendamentos').select('id')
+          .in('clinica_id', escopo.soMinhas).eq('profissional_id', eu.profissionalId)
+          .gte('data_hora', amanha.toISOString()).lt('data_hora', somarDias(amanha, 1).toISOString());
+      if (error) throw error;
+      return new Set(((data || []) as { id: number | string }[]).map((linha) => String(linha.id)));
+  }
+
   const prefillAplicado = useRef(false);
 
+  // Link com ?paciente=: abre o popup uma vez, com o paciente escolhido.
   useEffect(() => {
-      if (prefillAplicado.current || !pacientePreSelecionado || pacientes.length === 0) return;
-      const paciente = pacientes.find((p: any) => String(p.id) === String(pacientePreSelecionado));
-      if (!paciente) return;
-      // Data local: pelo relógio UTC, depois das 21h o agendamento já nascia no dia seguinte.
-      const hoje = chaveLocal(new Date());
-      // Ids em texto, como as opções dos selects: número vindo da nuvem deixava o campo em "Selecione...".
-      const preClinica = clinicaFiltro !== 'todas' ? clinicaFiltro : paciente.clinica_id ? String(paciente.clinica_id) : '';
-      const preProfissional = (!ehAdmin && usuarioAtual?.profissional_id) ? String(usuarioAtual.profissional_id) : '';
-      setFormData({
-          id: null,
-          title: '',
-          date: hoje,
-          time: '08:00',
-          theme: 'blue',
-          paciente_id: paciente.id,
-          valor: '0',
-          desconto: '0',
-          observacoes: '',
-          status: 'agendado',
-          clinica_id: preClinica,
-          profissional_id: preProfissional,
-      });
+      if (prefillAplicado.current || !pacientePreSelecionado || clinicLoading) return;
       prefillAplicado.current = true;
-      setOpenModal(true);
-  }, [pacientePreSelecionado, pacientes, clinicaFiltro, usuarioAtual, ehAdmin]);
+      setFormulario({ pacienteId: pacientePreSelecionado });
+  }, [pacientePreSelecionado, clinicLoading]);
 
   // Revalida quando o Action Hub criar/quitar agendamentos in-place.
   // O mês entra nas dependências para o ouvinte recarregar a janela do cursor atual, e não a de quando foi registrado.
   useEffect(() => {
-      function handle() { if (usuarioAtual) carregarEventos(); }
+      // Consulta cancelada, remarcada ou marcada para amanhã também muda a lista de lembretes.
+      function handle() { if (chaveEscopo) { carregarEventos(); carregarLembretes(); } }
       window.addEventListener('ortus:agenda-changed', handle);
       return () => window.removeEventListener('ortus:agenda-changed', handle);
-  }, [usuarioAtual, escopoClinicas, chaveMes, ehAdmin]);
-  
-  useEffect(() => { 
-      if (!formData.clinica_id) { 
-          setProfissionaisFiltrados([]); 
-          setTratamentosBase([]);
-          setEspecialidades([]);
-      } else { 
-          const filtrados = profissionais.filter((p:any) => p.profissionais_clinicas?.some((vinculo:any) => vinculo.clinica_id == formData.clinica_id)); 
-          setProfissionaisFiltrados(filtrados);
-          carregarTratamentosBase(formData.clinica_id);
-          carregarEspecialidades(formData.clinica_id);
-      } 
-  }, [formData.clinica_id, profissionais]);
+  }, [chaveEscopo, chaveMes]);
 
-  const recarregarPacientes = useCallback(async () => {
-      const modo = await modoDados();
-      if (modo === 'local') {
-          try {
-              const idsLocais = clinicas.length
-                  ? clinicas.map((c) => c.id)
-                  : (clinicaFiltro !== 'todas' ? [clinicaFiltro] : []);
-              if (idsLocais.length > 0) {
-                  const pac = await listar<PacienteAgenda>('pacientes', {
-                      filtros: [{ col: 'clinica_id', op: 'in', valor: idsLocais }],
-                      ordem: [{ col: 'nome', asc: true }],
-                  });
-                  setPacientes(pac);
-              } else {
-                  setPacientes([]);
-              }
-          } catch (erro) {
-              await showAlert(fraseDeErro(erro, 'Não foi possível recarregar os pacientes.'), { type: 'error' });
-          }
-          return;
-      }
-
+  async function inicializar() {
+      void carregarEquipe();
       try {
-          const cl = await fetchUserClinicas();
-          const idsPermitidos = cl.map((c) => c.id);
-          if (idsPermitidos.length > 0) {
-              const { data: pac } = await tabelas.from('pacientes')
-                  .select('id, nome, clinica_id, telefone, plano_id')
-                  .in('clinica_id', idsPermitidos as any)
-                  .order('nome');
-              if (pac) setPacientes(pac);
-          } else {
-              setPacientes([]);
-          }
+          const pessoa = await lerPessoaDaAgenda();
+          if (!montadoRef.current) return;
+          setEu(pessoa);
+          setFalha(null);
       } catch (erro) {
-          await showAlert(fraseDeErro(erro, 'Não foi possível recarregar os pacientes.'), { type: 'error' });
+          // Sem saber quem está usando, não dá para decidir de quem é a agenda: nada aparece, e a tela diz por quê.
+          if (montadoRef.current) setFalha(fraseDeErro(erro, 'Não foi possível abrir a agenda.'));
       }
-  }, [clinicas, clinicaFiltro, showAlert]);
-
-  async function carregarTratamentosBase(clinicaId: string) {
-      const [tr, planos, linhas] = await Promise.all([
-          tabelas.from('tratamentos_base').select('id, nome, valor_sugerido, especialidade_id').eq('clinica_id', clinicaId).eq('ativo', true).order('nome'),
-          tabelas.from('planos').select('id, tipo').eq('clinica_id', Number(clinicaId)),
-          tabelas.from('planos_tratamentos').select('plano_id, tratamento_id, valor, ativo').eq('clinica_id', Number(clinicaId)),
-      ]);
-      setTratamentosBase(tr.data || []);
-      setPlanosPreco((planos.data || []) as PlanoTipo[]);
-      setLinhasPreco((linhas.data || []) as LinhaPreco[]);
   }
 
-  async function carregarEspecialidades(clinicaId: string) {
-      const { data } = await tabelas.from('especialidades')
-          .select('id, nome')
-          .eq('clinica_id', Number(clinicaId))
-          .eq('ativo', true)
-          .order('nome');
-      setEspecialidades(data || []);
+  /** Equipe das clínicas da pessoa. Se a leitura falhar, fica a que já estava. */
+  async function carregarEquipe() {
+      try {
+          const lista = await fetchUserEquipe({ exigir: true });
+          if (!montadoRef.current) return;
+          setEquipeFalhou(false);
+          setEquipe(lista.filter((p) => p.is_super_admin !== true).map((p) => ({
+              id: p.id, nome: p.nome, foto_url: p.foto_url, clinicas: (p.clinicas || []).map((c) => String(c.id)),
+          })));
+      } catch (erro) {
+          console.error('[agenda] equipe não carregada:', erro);
+          if (montadoRef.current) setEquipeFalhou(true);
+      }
   }
 
-  useEffect(() => {
-      function handlePacienteChanged() { recarregarPacientes(); }
-      window.addEventListener('ortus:paciente-changed', handlePacienteChanged);
-      return () => window.removeEventListener('ortus:paciente-changed', handlePacienteChanged);
-  }, [recarregarPacientes]);
-
-  async function inicializar() { 
-      const modo = await modoDados();
-      if (modo === 'local') {
-          try {
-              const cache = await lerSessaoCacheUI();
-              const perfil = cache?.perfil as PerfilSessaoLocal | null | undefined;
-              const nivel = typeof perfil?.nivel_acesso === 'string' ? perfil.nivel_acesso : 'admin';
-              const profissionalId = perfil?.id ?? null;
-              const superAdmin = perfil?.is_super_admin === true;
-              if (cache?.user?.id) {
-                  setUsuarioAtual({ id: cache.user.id, nivel, profissional_id: profissionalId, superAdmin });
-                  if (!adminNaClinica(nivel, superAdmin, convidadoAqui) && profissionalId != null) {
-                      setFormData(prev => ({ ...prev, profissional_id: String(profissionalId) }));
-                  }
-              } else {
-                  const { data: { session } } = await supabase.auth.getSession();
-                  if (session?.user) setUsuarioAtual({ id: session.user.id, nivel, profissional_id: profissionalId, superAdmin });
-              }
-          } catch (erro) {
-              await showAlert(fraseDeErro(erro, 'Não foi possível carregar a sessão local.'), { type: 'error' });
-          }
-          await fetchDados();
-          return;
-      }
-
-      const user = await usuarioDaSessao(); 
-      if (user) { 
-          const { data: prof } = await tabelas.from('profissionais').select('*').eq('user_id', user.id).single(); 
-          if (prof) {
-              const superAdmin = prof.is_super_admin === true;
-              setUsuarioAtual({ id: user.id, nivel: prof.nivel_acesso, profissional_id: prof.id, superAdmin });
-              // Em texto, como as opções do select: o número da nuvem deixava o campo em "Qualquer um...".
-              if (!adminNaClinica(prof.nivel_acesso, superAdmin, convidadoAqui)) setFormData(prev => ({ ...prev, profissional_id: String(prof.id) }));
-          } else {
-              setUsuarioAtual({ id: user.id, nivel: 'admin', profissional_id: null }); 
-          } 
-      } 
-      fetchDados(); 
-  }
-
-  async function fetchDados() {
-      const modo = await modoDados();
-      if (modo === 'local') {
-          try {
-              const clinicasAtivas = await resolverClinicasLocal();
-              setClinicas(clinicasAtivas);
-              const idsPermitidos = clinicasAtivas.map((c) => c.id);
-              if (idsPermitidos.length > 0) {
-                  const pac = await listar<PacienteAgenda>('pacientes', {
-                      filtros: [{ col: 'clinica_id', op: 'in', valor: idsPermitidos }],
-                      ordem: [{ col: 'nome', asc: true }],
-                  });
-                  setPacientes(pac);
-              } else {
-                  setPacientes([]);
-              }
-
-              const equipe = await fetchUserEquipe();
-              const equipeNormalizada = equipe.filter((p) => p.is_super_admin !== true).map((p) => ({
-                  ...p,
-                  profissionais_clinicas: (p.clinicas || []).map((c) => ({ clinica_id: c.id })),
-              }));
-              setProfissionais(equipeNormalizada);
-          } catch (erro) {
-              await showAlert(fraseDeErro(erro, 'Não foi possível carregar os dados da agenda.'), { type: 'error' });
-          }
-          return;
-      }
-
-      // Clínicas restritas ao usuário (multi-tenant)
-      const cl = await fetchUserClinicas();
-      setClinicas(cl.map((c) => ({ ...c, nome: getClinicLabel({ id: String(c.id), nome: c.nome, rede_nome: c.rede_nome }) })));
-      const idsPermitidos = cl.map((c) => c.id);
-
-      // Equipe visível ao usuário (filtrada por rede; super admin vê tudo).
-      // Mantém a forma `{ profissionais_clinicas: [{ clinica_id }] }` esperada
-      // pela UI a partir das `clinicas` retornadas pelo helper.
-      const equipe = await fetchUserEquipe();
-      const equipeNormalizada = equipe.filter((p) => p.is_super_admin !== true).map((p) => ({
-          ...p,
-          profissionais_clinicas: (p.clinicas || []).map((c) => ({ clinica_id: c.id })),
-      }));
-      setProfissionais(equipeNormalizada as any);
-
-      // Pacientes apenas das clínicas permitidas
-      if (idsPermitidos.length > 0) {
-          const { data: pac } = await tabelas.from('pacientes')
-              .select('id, nome, clinica_id, telefone, plano_id')
-              .in('clinica_id', idsPermitidos as any)
-              .order('nome');
-          if (pac) setPacientes(pac);
-      } else {
-          setPacientes([]);
-      }
+  /** Tentar de novo: o botão do aviso, a volta da internet e a conferência de minuto em minuto. */
+  function tentarDeNovo(silencioso = false) {
+      if (!silencioso && (falhaAoCarregar || clinicasContexto.length === 0)) void refreshClinics();
+      if (!eu) { void inicializar(); return; }
+      if (equipeFalhou) void carregarEquipe();
+      void carregarEventos({ silencioso });
+      if (lembretesFalharam) void carregarLembretes();
   }
 
   /**
    * Carrega só a janela do mês do cursor. Antes vinha a tabela inteira numa
    * consulta só, e o PostgREST cortava em 1000 linhas sem avisar.
    */
-  async function carregarEventos() {
-      if (!usuarioAtual) return;
+  async function carregarEventos({ silencioso = false }: { silencioso?: boolean } = {}) {
+      if (!eu || !escopo) return;
       // Cargas que se sobrepõem (troca rápida de mês, salvar seguido do aviso de mudança): só a mais recente grava o estado.
       const carga = ++cargaEventosRef.current;
       const atual = () => montadoRef.current && carga === cargaEventosRef.current;
       const janela = janelaDoMes(cursor);
-      const chaveCarga = `${escopoClinicas}|${janela.inicio}`;
+      const chaveCarga = `${chaveEscopo}|${janela.inicio}`;
       if (janelaCarregadaRef.current !== chaveCarga) {
           setCarregandoJanela(true);
           // Troca de clínica: as consultas da anterior saem já, para não ficarem tocáveis sob o nome da nova.
           // Na troca de mês, no mesmo escopo, as antigas ficam na tela até a carga nova chegar.
-          if (!janelaCarregadaRef.current?.startsWith(`${escopoClinicas}|`)) {
+          if (!janelaCarregadaRef.current?.startsWith(`${chaveEscopo}|`)) {
               janelaCarregadaRef.current = null;
               setEvents([]);
           }
@@ -678,8 +554,11 @@ export default function Agenda() {
               : await buscarEventosNuvem(janela, atual);
           if (!lista || !atual()) return;
           janelaCarregadaRef.current = chaveCarga;
+          ultimaLeituraRef.current = Date.now();
           setEvents(lista);
           setCarregandoJanela(false);
+          setFalha(null);
+          setDesatualizadaDesde(null);
       } catch (erro) {
           if (!atual()) return;
           // O que está na tela só fica se for desta mesma janela; de outra, sai para não passar por agenda do período.
@@ -688,33 +567,59 @@ export default function Agenda() {
               setEvents([]);
           }
           setCarregandoJanela(false);
+          // Releitura que a pessoa não pediu: a agenda que já está na tela continua, sem aviso.
+          if (silencioso && janelaCarregadaRef.current === chaveCarga) return;
           // Falha de rede, sessão vencida e recusa do banco viram frase: o texto técnico do erro não chega à tela.
-          await showAlert(
-              fraseDeErro(erro, modo === 'local' ? 'Não foi possível carregar a agenda local.' : 'Não foi possível carregar a agenda.'),
-              { type: 'error' },
-          );
+          setFalha(fraseDeErro(erro, modo === 'local' ? 'Não foi possível carregar a agenda deste computador.' : 'Não foi possível carregar a agenda.'));
       }
+  }
+
+  const recortes: Recorte[] = [
+      { clinicas: escopo?.inteiras ?? [], profissional: null },
+      { clinicas: escopo?.soMinhas ?? [], profissional: eu?.profissionalId ?? '' },
+  ].filter((recorte) => recorte.clinicas.length > 0);
+
+  /** Os filtros da janela, iguais na carga e na conferência de minuto em minuto. */
+  function filtrarJanela(query: any, janela: JanelaAgenda, recorte: Recorte) {
+      const q = query.gte('data_hora', janela.inicio).lt('data_hora', janela.fim).in('clinica_id', recorte.clinicas);
+      return recorte.profissional === null ? q : q.eq('profissional_id', recorte.profissional);
   }
 
   /** Nuvem: lê a janela em blocos, até acabar. Devolve null quando outra carga passou na frente. */
   async function buscarEventosNuvem(janela: JanelaAgenda, atual: () => boolean): Promise<EventoAgenda[] | null> {
-      const ids = clinicaFiltro !== 'todas'
-          ? [clinicaFiltro]
-          : clinicasContexto.map((c) => String(c.id));
-      if (ids.length === 0) return [];
+      const partes = await Promise.all(recortes.map((recorte) => lerRecorteNuvem(janela, recorte, atual)));
+      const registros: RegistroAgenda[] = [];
+      for (const parte of partes) {
+          if (!parte) return null;
+          registros.push(...parte.registros);
+      }
+      marcaRef.current = partes.map((parte) => parte?.marca).join(';');
+      return registros
+          .filter((e) => e.tipo_registro !== 'debito_manual' && e.observacoes !== 'Débito manual')
+          .map((e) => ({
+              id: e.id,
+              title: `${nomePaciente(e)} - ${e.procedimento}`,
+              start: e.data_hora,
+              end: fimDaConsulta(e),
+              extendedProps: e,
+              backgroundColor: 'transparent',
+              borderColor: 'transparent'
+          }));
+  }
 
-      const colunas = '*, pacientes(nome), clinicas(nome, cor_tema)';
+  async function lerRecorteNuvem(janela: JanelaAgenda, recorte: Recorte, atual: () => boolean): Promise<{ registros: RegistroAgenda[]; marca: string } | null> {
+      // O nome do profissional vem junto: quem saiu da clínica não está na equipe, e a consulta dele continua valendo.
+      const colunas = '*, pacientes(nome), clinicas(nome, cor_tema), profissionais(nome)';
       const porId = new Map<string, RegistroAgenda>();
       let recebidas = 0;
       let total: number | null = null;
-      for (let bloco = 0; bloco < MAX_BLOCOS_AGENDA; bloco += 1) {
+      let acabou = false;
+      for (let bloco = 0; !acabou && bloco < MAX_BLOCOS_AGENDA; bloco += 1) {
           // O total vem junto do primeiro bloco: com ele a parada não depende do teto de linhas do servidor.
           let query = bloco === 0
               ? tabelas.from('agendamentos').select(colunas, { count: 'exact' })
               : tabelas.from('agendamentos').select(colunas);
-          query = query.gte('data_hora', janela.inicio).lt('data_hora', janela.fim);
-          query = ids.length === 1 ? query.eq('clinica_id', ids[0]) : query.in('clinica_id', ids);
-          if (!ehAdmin && usuarioAtual.profissional_id) query = query.eq('profissional_id', usuarioAtual.profissional_id);
+          query = filtrarJanela(query, janela, recorte);
           // Ordem estável (data e depois id): sem ela a paginação pode repetir ou pular linha.
           const { data, error, count } = await query
               .order('data_hora', { ascending: true })
@@ -729,22 +634,50 @@ export default function Agenda() {
           const linhas = data as RegistroAgenda[];
           linhas.forEach((linha) => porId.set(String(linha.id), linha));
           recebidas += linhas.length;
-          if (linhas.length === 0) break;
-          if (total !== null ? recebidas >= total : linhas.length < BLOCO_AGENDA) break;
+          acabou = linhas.length === 0 || (total !== null ? recebidas >= total : linhas.length < BLOCO_AGENDA);
       }
+      if (!acabou) throw Object.assign(new Error('Há consultas demais para mostrar de uma vez. Escolha uma clínica só.'), { code: 'P0001' });
 
-      return Array.from(porId.values())
-          .filter((e) => e.tipo_registro !== 'debito_manual' && e.observacoes !== 'Débito manual')
-          .map((e) => ({
-              id: e.id,
-              title: `${nomePaciente(e)} - ${e.procedimento}`,
-              start: e.data_hora,
-              end: new Date(new Date(e.data_hora).getTime() + 60*60*1000).toISOString(),
-              extendedProps: e,
-              backgroundColor: 'transparent',
-              borderColor: 'transparent'
-          }));
+      const registros = Array.from(porId.values());
+      const ultima = registros.reduce((maior, r) => (String(r.updated_at || '') > maior ? String(r.updated_at) : maior), '');
+      return { registros, marca: `${total ?? registros.length}|${ultima}` };
   }
+
+  /**
+   * A recepção deixa a agenda aberta o dia todo. De minuto em minuto, e ao voltar para a aba, uma consulta de uma
+   * linha diz se alguém marcou ou mudou algo; a janela só é lida de novo quando mudou. No aplicativo o banco é do
+   * próprio computador, e reler é barato.
+   */
+  async function conferirMudancas() {
+      if (document.visibilityState !== 'visible') return;
+      const janela = janelaDoMes(cursor);
+      // A última leitura falhou: tenta de novo sozinha.
+      if (!eu || falha || equipeFalhou) tentarDeNovo(true);
+      if (!eu || falha || janelaCarregadaRef.current !== `${chaveEscopo}|${janela.inicio}`) return;
+      if (modoLocal) { await carregarEventos({ silencioso: true }); return; }
+      const lidas = await Promise.all(recortes.map((recorte) => filtrarJanela(
+          tabelas.from('agendamentos').select('id, updated_at', { count: 'exact' }), janela, recorte,
+      ).order('updated_at', { ascending: false }).limit(1))) as { data: { updated_at?: string }[] | null; count: number | null; error: unknown }[];
+      if (!montadoRef.current) return;
+      if (lidas.some((l) => l.error || typeof l.count !== 'number')) {
+          // Uma falha solta não diz nada; parada por minutos, a agenda na tela pode estar velha.
+          if (Date.now() - ultimaLeituraRef.current > 3 * 60_000) setDesatualizadaDesde(horaDe(ultimaLeituraRef.current));
+          return;
+      }
+      ultimaLeituraRef.current = Date.now();
+      setDesatualizadaDesde(null);
+      if (lidas.map((l) => `${l.count}|${l.data?.[0]?.updated_at ?? ''}`).join(';') !== marcaRef.current) await carregarEventos({ silencioso: true });
+  }
+  const conferirRef = useRef(conferirMudancas);
+  useEffect(() => { conferirRef.current = conferirMudancas; });
+  useEffect(() => {
+      const conferir = () => void conferirRef.current();
+      const id = window.setInterval(conferir, 60_000);
+      window.addEventListener('online', conferir);
+      return () => { window.clearInterval(id); window.removeEventListener('online', conferir); };
+  }, []);
+  useAoVoltar(() => void conferirMudancas());
+  useAoVoltar(() => { void carregarLembretes(); void carregarEquipe(); }, 10 * 60_000);
 
   async function resolverClinicasLocal(): Promise<{ id: string | number; nome: string }[]> {
       if (clinicasContexto.length > 0) {
@@ -757,25 +690,15 @@ export default function Agenda() {
   /** Desktop: a mesma janela, lida do SQLite. Quem chama trata o erro e a corrida. */
   async function buscarEventosLocal(janela: JanelaAgenda): Promise<EventoAgenda[]> {
       const clinicasAtivas = await resolverClinicasLocal();
-      const ids = clinicaFiltro !== 'todas'
-          ? [clinicaFiltro]
-          : clinicasAtivas.map((c) => c.id);
-      if (ids.length === 0) return [];
-      const filtros: FiltroLocal[] = [
-          ids.length === 1
-              ? { col: 'clinica_id', op: 'eq', valor: ids[0] }
-              : { col: 'clinica_id', op: 'in', valor: ids },
-          { col: 'data_hora', op: 'gte', valor: janela.inicio },
-          { col: 'data_hora', op: 'lt', valor: janela.fim },
-      ];
-      if (!ehAdmin && usuarioAtual?.profissional_id) {
-          filtros.push({ col: 'profissional_id', op: 'eq', valor: usuarioAtual.profissional_id });
-      }
-
-      const agendamentos = await listar<AgendamentoLocal>('agendamentos', {
-          filtros,
-          ordem: [{ col: 'data_hora', asc: true }],
-      });
+      const agendamentos = (await Promise.all(recortes.map((recorte) => {
+          const filtros: FiltroLocal[] = [
+              { col: 'clinica_id', op: 'in', valor: recorte.clinicas },
+              { col: 'data_hora', op: 'gte', valor: janela.inicio },
+              { col: 'data_hora', op: 'lt', valor: janela.fim },
+          ];
+          if (recorte.profissional !== null) filtros.push({ col: 'profissional_id', op: 'eq', valor: recorte.profissional });
+          return listar<AgendamentoLocal>('agendamentos', { filtros, ordem: [{ col: 'data_hora', asc: true }] });
+      }))).flat();
 
       const idsPacientes = Array.from(new Set(
           agendamentos
@@ -791,6 +714,8 @@ export default function Agenda() {
       }
       const mapaPacientes = new Map(pacientesRelacionados.map((p) => [String(p.id), p]));
       const mapaClinicas = new Map(clinicasAtivas.map((c) => [String(c.id), c.nome]));
+      const equipeLocal = await listar<{ id: number; nome: string }>('profissionais', {}).catch(() => []);
+      const mapaProfissionais = new Map(equipeLocal.map((p) => [String(p.id), p.nome]));
 
       return agendamentos
         .filter((e) => e.tipo_registro !== 'debito_manual' && e.observacoes !== 'Débito manual')
@@ -801,13 +726,14 @@ export default function Agenda() {
             id: e.id,
             title: `${paciente?.nome ?? ''} - ${e.procedimento}`,
             start: e.data_hora,
-            end: new Date(new Date(e.data_hora).getTime() + (e.duracao_minutos ?? 60) * 60 * 1000).toISOString(),
+            end: fimDaConsulta(e),
             extendedProps: {
               ...e,
               clinica_id: e.clinica_id != null ? String(e.clinica_id) : null,
               profissional_id: e.profissional_id != null ? String(e.profissional_id) : null,
               pacientes: paciente ? { nome: paciente.nome } : null,
               clinicas: { nome: nomeClinica, cor_tema: null },
+              profissionais: { nome: mapaProfissionais.get(String(e.profissional_id)) },
             },
             backgroundColor: 'transparent',
             borderColor: 'transparent',
@@ -816,179 +742,30 @@ export default function Agenda() {
   }
 
   function abrirNoDia(dia: Date, hora = '08:00', profissionalId?: string) {
-      const preClinica = clinicaFiltro !== 'todas' ? clinicaFiltro : '';
-      const preProfissional = profissionalId || ((!ehAdmin && usuarioAtual?.profissional_id) ? String(usuarioAtual.profissional_id) : '');
-      setFormData({
-          id: null,
-          title: '',
-          date: chaveLocal(dia),
-          time: hora,
-          theme: 'blue',
-          paciente_id: '',
-          valor: '0',
-          desconto: '0',
-          observacoes: '',
-          status: 'agendado',
-          clinica_id: preClinica,
-          profissional_id: preProfissional,
+      // Em "Todas as clínicas", a coluna de quem atende numa unidade só já diz a clínica.
+      const atendeEm = profissionalId ? profissionais.find((p) => String(p.id) === profissionalId)?.clinicas || [] : [];
+      setFormulario({
+          data: chaveLocal(dia),
+          hora,
+          profissionalId,
+          clinicaId: atendeEm.length === 1 ? atendeEm[0] : undefined,
+          aceitaPassado: true,
       });
-      setOpenModal(true);
   }
 
-  function abrirEvento(registro: any) { 
-      const r = registro; 
-      const localDate = new Date(r.data_hora); 
-      setFormData({
-          id: r.id, 
-          title: r.procedimento, 
-          date: chaveLocal(localDate), 
-          time: localDate.toTimeString().slice(0,5), 
-          theme: r.cor || 'blue', 
-          paciente_id: r.paciente_id, 
-          valor: r.valor || '0', 
-          desconto: r.desconto || '0', 
-          observacoes: r.observacoes || '', 
-          status: r.status || 'agendado',
-          // Na nuvem os ids chegam como número e as opções dos selects são texto: sem converter,
-          // o popup mostrava Clínica "Selecione..." e Profissional "Qualquer um...".
-          clinica_id: r.clinica_id != null ? String(r.clinica_id) : '',
-          profissional_id: r.profissional_id != null ? String(r.profissional_id) : ''
-      });
-      setOpenModal(true); 
-  };
+  function abrirEvento(registro: RegistroAgenda) {
+      setFormulario({ agendamento: registro });
+  }
 
   function avisar(mensagem: string) {
       setAviso(mensagem);
       if (avisoTimer.current) window.clearTimeout(avisoTimer.current);
-      avisoTimer.current = window.setTimeout(() => setAviso(null), 2600);
-  }
-
-  // Um segundo toque em Salvar enquanto a checagem de horário ou a gravação
-  // estão em curso gravaria o agendamento duas vezes.
-  async function saveOrUpdate(overrideStatus?: string) {
-      if (salvandoRef.current) return;
-      salvandoRef.current = true;
-      try {
-          await gravarAgendamento(overrideStatus);
-      } finally {
-          salvandoRef.current = false;
-          setLoading(false);
-      }
-  }
-
-  async function gravarAgendamento(overrideStatus?: string) {
-      // Sem data ou hora a conversão para ISO estourava e o botão ficava girando para sempre.
-      if (!formData.title || !formData.paciente_id || !formData.clinica_id || !formData.date || !formData.time) { await showAlert('Preencha clínica, paciente, data, hora e procedimento.', { type: 'warning' }); return; }
-
-      if (formData.profissional_id) {
-          const erroHorario = await validarAgendamentoCompleto({
-              clinicaId: formData.clinica_id,
-              profissionalId: formData.profissional_id,
-              date: formData.date,
-              time: formData.time,
-              excludeAgendamentoId: formData.id,
-          });
-          if (erroHorario) { await showAlert(erroHorario, { type: 'warning' }); return; }
-      }
-
-      setLoading(true); 
-      
-      const finalStatus = overrideStatus || formData.status;
-      const dataLocal = new Date(`${formData.date}T${formData.time}:00`); 
-      const dataHoraISO = dataLocal.toISOString(); 
-      
-      const payload = { 
-          paciente_id: formData.paciente_id, 
-          clinica_id: formData.clinica_id, 
-          profissional_id: formData.profissional_id || null, 
-          data_hora: dataHoraISO, 
-          procedimento: formData.title, 
-          cor: formData.theme, 
-          valor: parseFloat(formData.valor) || 0, 
-          desconto: parseFloat(formData.desconto) || 0, 
-          valor_final: (parseFloat(formData.valor) || 0) - (parseFloat(formData.desconto) || 0), 
-          observacoes: formData.observacoes, 
-          status: finalStatus 
-      }; 
-      
-      const modo = await modoDados();
-      try {
-          if (modo === 'local') {
-              const payloadLocal = { ...payload, duracao_minutos: 60 };
-              if (formData.id) await atualizar<AgendamentoLocal>('agendamentos', Number(formData.id), payloadLocal);
-              else await inserir<AgendamentoLocal>('agendamentos', payloadLocal);
-          } else {
-              // O supabase-js devolve o erro em vez de lançar: sem olhar, a gravação recusada fechava o popup como se tivesse salvo.
-              if (formData.id) {
-                  // Edição barrada pela RLS não dá erro: passa sem alterar linha nenhuma. Sem a linha de volta, não salvou.
-                  const { data, error } = await tabelas.from('agendamentos').update(payload).eq('id', formData.id).select('id');
-                  if (error) throw error;
-                  if (!Array.isArray(data) || data.length === 0) throw new Error('Nenhum agendamento alterado.');
-              } else {
-                  const { error } = await tabelas.from('agendamentos').insert([payload]);
-                  if (error) throw error;
-              }
-          }
-      } catch (erro) {
-          // Aviso do modo de consulta e regra do banco passam; rede, sessão e permissão viram frase fixa.
-          await showAlert(fraseDeErro(erro, 'Não foi possível salvar o agendamento.'), { type: 'error' });
-          setLoading(false);
-          return;
-      }
-
-      setOpenModal(false);
-      avisar('Agendamento salvo.');
-      carregarEventos();
-      window.dispatchEvent(new CustomEvent('ortus:agenda-changed'));
-      setLoading(false); 
-  }
-
-  async function excluirAgendamento() {
-      if(!formData.id) return;
-      if(!(await showConfirm('Tem certeza que deseja excluir este agendamento?', { title: 'Excluir', type: 'error', confirmLabel: 'Excluir' }))) return;
-      const modo = await modoDados();
-      try {
-          if (modo === 'local') await remover('agendamentos', Number(formData.id));
-          else {
-              // Exclusão barrada pela RLS também não dá erro: sem linha apagada, o popup fica aberto com o aviso.
-              const { data, error } = await tabelas.from('agendamentos').delete().eq('id', formData.id).select('id');
-              if (error) throw error;
-              if (!Array.isArray(data) || data.length === 0) throw new Error('Nenhum agendamento excluído.');
-          }
-      } catch (erro) {
-          await showAlert(fraseDeErro(erro, 'Não foi possível excluir o agendamento.'), { type: 'error' });
-          return;
-      }
-      setOpenModal(false);
-      avisar('Agendamento excluído.');
-      carregarEventos();
-  }
-
-  function abrirCadastroPaciente() {
-      const clinicaId = formData.clinica_id || (clinicaFiltro !== 'todas' ? clinicaFiltro : null);
-      openQuickCapture(clinicaId);
+      // Frase comprida (recebimento com comissão, por exemplo) fica mais tempo.
+      avisoTimer.current = window.setTimeout(() => setAviso(null), Math.max(2600, mensagem.length * 60));
   }
 
   function abrirNovoAgendamento() {
-      const hoje = chaveLocal(new Date());
-      const preClinica = clinicaFiltro !== 'todas' ? clinicaFiltro : '';
-      const preProfissional =
-          !ehAdmin && usuarioAtual?.profissional_id ? String(usuarioAtual.profissional_id) : '';
-      setFormData({
-          id: null,
-          title: '',
-          date: hoje,
-          time: '08:00',
-          theme: 'blue',
-          paciente_id: '',
-          valor: '0',
-          desconto: '0',
-          observacoes: '',
-          status: 'agendado',
-          clinica_id: preClinica,
-          profissional_id: preProfissional,
-      });
-      setOpenModal(true);
+      setFormulario({});
   }
 
   // Celular: quem está olhando um dia à frente marca nesse dia; hoje ou dia que já passou seguem abrindo em hoje.
@@ -1006,12 +783,10 @@ export default function Agenda() {
   const cardShell = 'rounded-xl bg-white';
 
   const eventosVisiveis = useMemo(() => {
-    const termo = busca.trim().toLowerCase();
+    const termo = semAcento(busca).trim();
     return events.filter((evento) => {
       const props = evento.extendedProps || {};
-      const nome = String(nomePaciente(props) || '');
-      const procedimento = String(props.procedimento || '');
-      if (termo && !nome.toLowerCase().includes(termo) && !procedimento.toLowerCase().includes(termo)) return false;
+      if (termo && !semAcento(`${nomePaciente(props) || ''} ${props.procedimento || ''}`).includes(termo)) return false;
       if (filtroStatus !== 'todos' && (props.status || 'agendado') !== filtroStatus) return false;
       if (filtroProfissional !== 'todos' && String(props.profissional_id || '') !== filtroProfissional) return false;
       return true;
@@ -1035,7 +810,7 @@ export default function Agenda() {
   // grade; sem internet, não aparecem. Lidos para o mês do cursor.
   const [ocupadosGoogle, setOcupadosGoogle] = useState<OcupadoGoogle[]>([]);
   const idsDaEquipe = useMemo(
-    () => profissionais.map((p: any) => Number(p.id)).filter((n: number) => Number.isFinite(n) && n > 0).sort((a: number, b: number) => a - b).join(','),
+    () => profissionais.map((p) => Number(p.id)).filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b).join(','),
     [profissionais],
   );
   useEffect(() => {
@@ -1044,8 +819,9 @@ export default function Agenda() {
       const ids = idsDaEquipe ? idsDaEquipe.split(',').map(Number) : [];
       const [ano, mes] = chaveMes.split('-').map(Number);
       const janela = janelaDoMes(new Date(ano, mes, 1));
-      const lista = await bloqueiosNoPeriodo(ids, new Date(janela.inicio), new Date(janela.fim)).catch(() => []);
-      if (vivo) setOcupadosGoogle(lista.map((b, indice) => ({ ...b, chave: `${b.profissional_id}-${b.inicio}-${indice}` })));
+      // Falhou: fica o que já estava na grade. Apagar faria o horário parecer livre.
+      const lista = await bloqueiosNoPeriodo(ids, new Date(janela.inicio), new Date(janela.fim)).catch(() => null);
+      if (vivo && lista) setOcupadosGoogle(lista.map((b, indice) => ({ ...b, chave: `${b.profissional_id}-${b.inicio}-${indice}` })));
     };
     void carregar();
     const recarregar = () => void carregar();
@@ -1053,18 +829,31 @@ export default function Agenda() {
     return () => { vivo = false; window.removeEventListener('ortus:google-atualizado', recarregar); };
   }, [chaveMes, idsDaEquipe]);
 
+  // Um compromisso que atravessa a meia-noite (viagem, férias) ocupa todos os dias em que cai.
   const ocupadosPorDia = useMemo(() => {
     const mapa = new Map<string, OcupadoGoogle[]>();
     ocupadosGoogle.forEach((ocupado) => {
       if (filtroProfissional !== 'todos' && String(ocupado.profissional_id) !== filtroProfissional) return;
-      const chave = chaveLocal(new Date(ocupado.inicio));
-      mapa.set(chave, [...(mapa.get(chave) || []), ocupado]);
+      const fim = new Date(ocupado.fim);
+      for (let dia = inicioDoDia(new Date(ocupado.inicio)); dia < fim; dia = somarDias(dia, 1)) {
+        const chave = chaveLocal(dia);
+        mapa.set(chave, [...(mapa.get(chave) || []), ocupado]);
+      }
     });
     return mapa;
   }, [ocupadosGoogle, filtroProfissional]);
-  const ocupadosNaHora = (dia: Date, hora: number, profissionalId?: string) =>
-    (ocupadosPorDia.get(chaveLocal(dia)) || []).filter((ocupado) =>
-      new Date(ocupado.inicio).getHours() === hora && (profissionalId === undefined || String(ocupado.profissional_id) === profissionalId));
+  /** Todas as horas em que o compromisso cai, e não só a do começo: na seguinte o horário parecia livre. */
+  const ocupadosNaHora = (dia: Date, hora: number, profissionalId?: string) => {
+    const de = inicioDoDia(dia).setHours(hora);
+    return (ocupadosPorDia.get(chaveLocal(dia)) || []).filter((ocupado) =>
+      new Date(ocupado.inicio).getTime() < de + UMA_HORA && new Date(ocupado.fim).getTime() > de
+      && (profissionalId === undefined || String(ocupado.profissional_id) === profissionalId));
+  };
+  /** Consultas que começaram antes desta hora e ainda ocupam parte dela. */
+  const continuamNaHora = (lista: EventoAgenda[], dia: Date, hora: number) => {
+    const de = inicioDoDia(dia).setHours(hora);
+    return lista.filter((evento) => new Date(evento.start).getTime() < de && new Date(evento.end).getTime() > de && ocupaHorario(evento.extendedProps));
+  };
 
   const gradeMostraAgora = visao === 'semana'
     ? agora >= inicioSemana(cursor) && agora < somarDias(inicioSemana(cursor), 7)
@@ -1073,11 +862,20 @@ export default function Agenda() {
   const horasGrade = useMemo(() => {
     let min = 7;
     let max = 20;
-    [...eventosVisiveis.map((evento) => evento.start), ...ocupadosGoogle.map((ocupado) => ocupado.inicio)].forEach((inicio) => {
-      const hora = new Date(inicio).getHours();
+    const periodos = [
+      ...eventosVisiveis.map((evento) => ({ inicio: new Date(evento.start), fim: new Date(evento.end) })),
+      // Compromisso de dia inteiro não abre a grade da meia-noite às 23h: pinta só as horas que ela já mostra.
+      ...ocupadosGoogle.map((ocupado) => ({ inicio: new Date(ocupado.inicio), fim: new Date(ocupado.fim) }))
+        .filter(({ inicio, fim }) => fim.getTime() - inicio.getTime() < 12 * UMA_HORA),
+    ];
+    periodos.forEach(({ inicio, fim }) => {
+      const hora = inicio.getHours();
       if (Number.isNaN(hora)) return;
+      // A última hora em que ainda há consulta também entra.
+      const ultimo = new Date(fim.getTime() - 1);
+      const ate = mesmoDia(inicio, ultimo) ? ultimo.getHours() : 23;
       if (hora < min) min = hora;
-      if (hora > max) max = hora;
+      if (ate > max) max = ate;
     });
     // A hora atual entra na grade mesmo de madrugada ou depois das 20h, senão o traço some.
     if (gradeMostraAgora) {
@@ -1087,17 +885,6 @@ export default function Agenda() {
     }
     return Array.from({ length: Math.max(max - min + 1, 1) }, (_, indice) => min + indice);
   }, [eventosVisiveis, ocupadosGoogle, gradeMostraAgora, agora]);
-
-  const planoDoPaciente = useMemo(() => {
-    const pac = pacientes.find((p: any) => String(p.id) === String(formData.paciente_id));
-    if (!pac?.plano_id) return null;
-    return planosPreco.find((p) => p.id === pac.plano_id) ?? null;
-  }, [pacientes, formData.paciente_id, planosPreco]);
-
-  const tratamentosAgenda = useMemo(
-    () => tratamentosVisiveis(tratamentosBase, planoDoPaciente, linhasPreco),
-    [tratamentosBase, planoDoPaciente, linhasPreco],
-  );
 
   useEffect(() => {
     const id = window.setInterval(() => setAgora(new Date()), 30000);
@@ -1138,38 +925,57 @@ export default function Agenda() {
     setCursor(proxima);
   }
 
-  function ChipEvento({ evento }: { evento: any }) {
+  // Funções, e não componentes: criado dentro da tela, um componente é outro a cada desenho, e o botão era trocado no meio
+  // do clique (ou perdia o foco do teclado) sempre que a agenda se atualizava.
+  function chipEvento(evento: any) {
     const props = evento.extendedProps || {};
-    const hora = new Date(evento.start).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const periodo = `${horaDoIso(evento.start)}–${horaDoIso(evento.end)}`;
     return (
       <button
+        key={evento.id}
         type="button"
         onClick={(event) => { event.stopPropagation(); abrirEvento(props); }}
+        title={[periodo, rotuloPaciente(props), props.procedimento, props.encaixe ? 'encaixe' : ''].filter(Boolean).join(' · ')}
         className="flex w-full min-w-0 items-center gap-1 rounded px-1 py-0.5 text-left text-[11px] text-neutral-700 hover:bg-neutral-100 max-md:min-h-10 max-md:gap-2 max-md:px-2 max-md:py-1.5 max-md:text-sm"
       >
         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${corStatus(props.status)}`} />
         {/* No celular o chip só aparece na visão Dia, com a largura toda: o nome quebra a linha em vez de ser cortado. */}
         <span className={`truncate max-md:whitespace-normal max-md:break-words ${props.status === 'cancelado' ? 'line-through text-neutral-400' : ''}`}>
-          <span className="text-neutral-400">{hora}</span> {nomePaciente(props) || 'Paciente'}
+          {/* Na coluna estreita vai só o começo, para caber o nome; o fim está no dia, na lista e ao passar o mouse. */}
+          <span className="text-neutral-400">{visao === 'dia' ? periodo : horaDoIso(evento.start)}</span> {rotuloPaciente(props)}
           {props.procedimento ? <span className="text-neutral-500 md:hidden"> · {props.procedimento}</span> : null}
         </span>
       </button>
     );
   }
 
+  /** Hora seguinte ainda tomada por uma consulta que começou antes: sem isto ela parecia livre. */
+  function chipContinua(evento: EventoAgenda) {
+    return (
+      <button
+        key={`continua-${evento.id}`}
+        type="button"
+        onClick={(event) => { event.stopPropagation(); abrirEvento(evento.extendedProps); }}
+        className="flex w-full min-w-0 items-center rounded bg-neutral-50 px-1 py-0.5 text-left text-[11px] text-neutral-500 hover:bg-neutral-100 max-md:min-h-10 max-md:px-2 max-md:text-sm"
+      >
+        <span className="truncate max-md:whitespace-normal">até {horaDoIso(evento.end)} · {rotuloPaciente(evento.extendedProps)}</span>
+      </button>
+    );
+  }
+
   /** Horário ocupado no Google: só aparece, não abre nada (nem o "novo agendamento" da célula). */
-  function ChipOcupadoGoogle({ ocupado, comNome }: { ocupado: OcupadoGoogle; comNome: boolean }) {
-    const hora = (iso: string) => new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-    const nome = comNome ? String(profissionais.find((p: any) => Number(p.id) === ocupado.profissional_id)?.nome || '').trim().split(/\s+/)[0] : '';
+  function chipOcupadoGoogle(ocupado: OcupadoGoogle, comNome: boolean) {
+    const nome = comNome ? String(profissionais.find((p) => Number(p.id) === ocupado.profissional_id)?.nome || '').trim().split(/\s+/)[0] : '';
     return (
       <div
+        key={ocupado.chave}
         onClick={(event) => event.stopPropagation()}
         title="Compromisso marcado direto no Google Agenda do profissional"
         className="flex w-full min-w-0 cursor-default items-center gap-1 rounded border border-dashed border-neutral-300 bg-neutral-50 px-1 py-0.5 text-[11px] text-neutral-500 max-md:min-h-10 max-md:gap-2 max-md:px-2 max-md:py-1.5 max-md:text-sm"
       >
         <CalendarDays size={11} className="shrink-0" aria-hidden />
         <span className="truncate max-md:whitespace-normal">
-          {hora(ocupado.inicio)}–{hora(ocupado.fim)} {nome ? `${nome}: ` : ''}ocupado no Google
+          {horaDoIso(ocupado.inicio)}–{horaDoIso(ocupado.fim)} {nome ? `${nome}: ` : ''}ocupado no Google
         </span>
       </div>
     );
@@ -1178,7 +984,6 @@ export default function Agenda() {
   // Celular: uma linha tocável por agendamento, com o nome inteiro e o procedimento embaixo.
   function renderLinhaCelular(evento: EventoAgenda) {
     const props = evento.extendedProps;
-    const hora = new Date(evento.start).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     const status = props.status || 'agendado';
     const rotuloStatus = status === 'agendado' ? '' : STATUS_OPCOES.find((opcao) => opcao.value === status)?.label || '';
     return (
@@ -1188,10 +993,13 @@ export default function Agenda() {
         onClick={() => abrirEvento(props)}
         className="flex min-h-11 w-full items-start gap-3 border-t border-neutral-100 px-3 py-2.5 text-left active:bg-neutral-50"
       >
-        <span className="w-11 shrink-0 text-sm tabular-nums text-neutral-500">{hora}</span>
+        <span className="w-11 shrink-0 text-sm tabular-nums text-neutral-500">
+          {horaDoIso(evento.start)}
+          <span className="block text-xs text-neutral-400">{horaDoIso(evento.end)}</span>
+        </span>
         <span className="min-w-0 flex-1">
-          <span className={`block break-words text-sm font-medium ${status === 'cancelado' ? 'text-neutral-400 line-through' : 'text-neutral-900'}`}>{nomePaciente(props) || 'Paciente'}</span>
-          <span className="block break-words text-xs text-neutral-500">{[props.procedimento, rotuloStatus].filter(Boolean).join(' · ')}</span>
+          <span className={`block break-words text-sm font-medium ${status === 'cancelado' ? 'text-neutral-400 line-through' : 'text-neutral-900'}`}>{rotuloPaciente(props)}</span>
+          <span className="block break-words text-xs text-neutral-500">{[props.procedimento, rotuloStatus, props.encaixe ? 'Encaixe' : ''].filter(Boolean).join(' · ')}</span>
         </span>
         <span aria-hidden className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${corStatus(status)}`} />
       </button>
@@ -1222,14 +1030,11 @@ export default function Agenda() {
           </button>
         </div>
         {lista.length === 0
-          ? <p className="border-t border-neutral-100 px-3 py-3 text-sm text-neutral-400">Sem agendamentos.</p>
+          ? <p className="border-t border-neutral-100 px-3 py-3 text-sm text-neutral-400">{listaVazia('Sem agendamentos.')}</p>
           : lista.map((evento) => renderLinhaCelular(evento))}
       </section>
     );
   }
-
-  const inputClass =
-    'box-border h-10 w-full rounded-md border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none focus:border-neutral-900';
 
   const diasMes = Array.from({ length: 42 }, (_, indice) => somarDias(inicioSemana(new Date(cursor.getFullYear(), cursor.getMonth(), 1)), indice));
   const diasSemana = Array.from({ length: 7 }, (_, indice) => somarDias(inicioSemana(cursor), indice));
@@ -1250,15 +1055,22 @@ export default function Agenda() {
     return data.getMonth() === cursor.getMonth() && data.getFullYear() === cursor.getFullYear();
   }
 
-  const colunasProfissional = profissionais.filter((profissional: any) => {
-    if (filtroProfissional !== 'todos' && String(profissional.id) !== filtroProfissional) return false;
-    if (clinicaFiltro === 'todas') return true;
-    return (profissional.profissionais_clinicas || []).some((vinculo: any) => String(vinculo.clinica_id) === String(clinicaFiltro));
-  });
+  const colunasProfissional = profissionais.filter((profissional) => filtroProfissional === 'todos' || String(profissional.id) === filtroProfissional);
 
   const eventosLista = eventosVisiveis
     .filter((evento) => dentroDoPeriodo(new Date(evento.start)))
     .sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
+
+  const semUnidades = !clinicLoading && clinicasContexto.length === 0 && !listaConfirmada;
+  const recadoDaCarga = falha
+    ?? (semUnidades && falhaAoCarregar ? 'Não foi possível carregar as unidades. Confira a internet: o Ortus tenta de novo sozinho.' : null)
+    ?? (semUnidades && modoLocal ? 'Os dados da clínica ainda estão chegando a este computador.' : null)
+    ?? (desatualizadaDesde ? `Sem conexão: a agenda na tela é das ${desatualizadaDesde} e pode ter mudado.` : null)
+    ?? (equipeFalhou && equipe.length === 0 ? 'Não foi possível carregar a equipe. A visão Profissionais e o filtro ficam incompletos.' : null)
+    ?? (lembretesFalharam ? 'Não foi possível carregar os lembretes de amanhã.' : null);
+
+  /** Sem a leitura não há "sem agendamentos" para dizer. */
+  const listaVazia = (texto: string) => (falha ? 'Agenda não carregada.' : !eu || carregandoJanela ? 'Carregando…' : texto);
 
   const temFiltroAtivo = busca.trim() !== '' || filtroStatus !== 'todos' || filtroProfissional !== 'todos';
 
@@ -1396,7 +1208,7 @@ export default function Agenda() {
                 rotulo="Profissional"
                 valor={filtroProfissional}
                 onChange={setFiltroProfissional}
-                opcoes={[{ value: 'todos', label: 'Todos' }, ...profissionais.map((profissional: any) => ({ value: String(profissional.id), label: profissional.nome }))]}
+                opcoes={[{ value: 'todos', label: 'Todos' }, ...profissionais.map((profissional) => ({ value: String(profissional.id), label: profissional.nome }))]}
               />
               <button
                 type="button"
@@ -1407,6 +1219,9 @@ export default function Agenda() {
                 <span className="truncate">Novo</span>
               </button>
             </div>
+            {clinicaFiltro !== 'todas' && (
+              <BotaoSenha clinicaId={Number(clinicaFiltro)} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3 text-sm font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-40 max-md:hidden" />
+            )}
           </div>
         </div>
 
@@ -1440,7 +1255,7 @@ export default function Agenda() {
               rotulo="Profissional"
               valor={filtroProfissional}
               onChange={setFiltroProfissional}
-              opcoes={[{ value: 'todos', label: 'Todos' }, ...profissionais.map((profissional: any) => ({ value: String(profissional.id), label: profissional.nome }))]}
+              opcoes={[{ value: 'todos', label: 'Todos' }, ...profissionais.map((profissional) => ({ value: String(profissional.id), label: profissional.nome }))]}
             />
             <SegmentedControl
               fit
@@ -1458,6 +1273,9 @@ export default function Agenda() {
                 ),
               }))}
             />
+            {clinicaFiltro !== 'todas' && (
+              <BotaoSenha clinicaId={Number(clinicaFiltro)} className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3 text-sm font-medium text-neutral-800 hover:bg-neutral-50 disabled:opacity-40" />
+            )}
             <button
               type="button"
               onClick={abrirNovoAgendamento}
@@ -1492,43 +1310,33 @@ export default function Agenda() {
             </button>
             {lembretesAbertos && !lembretesLoading && lembretesPendentes.length > 0 && (
               <div className="mt-3 max-h-36 space-y-2 overflow-y-auto">
-                {lembretesPendentes.map((ag) => (
-                  <div
-                    key={ag.id}
-                    className="flex flex-col gap-2 rounded-xl border border-amber-100 bg-white p-3 sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div className="min-w-0 text-sm">
-                      <span className="font-semibold text-neutral-900">{ag.paciente_nome}</span>
-                      <span className="ml-2 text-neutral-500">
-                        {new Date(ag.data_hora).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })} · {ag.procedimento}
-                      </span>
-                    </div>
-                    <PatientContactButtons
-                      variant="row"
-                      className="max-md:[&_button]:h-10"
-                      telefone={ag.paciente_telefone}
-                      email={ag.paciente_email}
-                      clinicaId={ag.clinica_id}
-                      evento="lembrete"
-                      contexto={ctxLembreteAgendamento(ag)}
-                      onEnviado={(canal) => {
-                        // O registro que vale é o de lembretes_agenda; a cópia em configuração pode falhar para quem não é admin.
-                        void marcarLembreteEnviado(
-                          ag.clinica_id,
-                          ag.id,
-                          canal === 'whatsapp' ? 'whatsapp' : canal === 'email' ? 'email' : canal === 'sms' ? 'sms' : 'manual',
-                        ).catch(() => undefined);
-                        setLembretesPendentes((prev) => prev.filter((x) => x.id !== ag.id));
-                      }}
+                {lembretesPendentes.map((ag) => {
+                  const canal = canalTocado(tocados, ag);
+                  return (
+                    <LinhaDeLembrete
+                      key={ag.id}
+                      lembrete={ag}
+                      pergunta={canal !== null}
+                      onTocar={(aberto) => tocouNoLembrete(ag, aberto)}
+                      onMandou={async () => { if (canal) await mandouLembrete(ag, canal); }}
+                      onAindaNao={() => setTocados(anotarToque(quemSou ?? '', ag.id, null))}
                     />
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
         )}
 
+        {recadoDaCarga && (
+          <p role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            {recadoDaCarga}
+            <button type="button" onClick={() => tentarDeNovo()} className="alvo-toque font-medium underline underline-offset-2">Tentar de novo</button>
+          </p>
+        )}
+
         <AvisoGoogleAgenda clinicaIds={escopoClinicas} />
+        {eu && !eu.donoPlataforma && <AvisoDeFuso clinicaIds={escopoClinicas} agora={agora} />}
 
         {/* Sem bloquear a tela: só avisa que os agendamentos do período ainda estão chegando. */}
         {carregandoJanela && (
@@ -1543,10 +1351,12 @@ export default function Agenda() {
               <div key={dia} className="py-2 text-center text-xs font-medium text-neutral-500">{dia}</div>
             ))}
           </div>
-          <div className="grid min-h-[280px] w-full min-w-0 flex-1 grid-cols-7 grid-rows-6">
+          <div ref={gradeMesRef} className="grid min-h-[280px] w-full min-w-0 flex-1 grid-cols-7 grid-rows-6">
             {diasMes.map((dia, indice) => {
               const lista = eventosPorDia.get(chaveLocal(dia)) || [];
               const fora = dia.getMonth() !== cursor.getMonth();
+              // Se não cabem todas, a última linha é a que diz quantas faltam.
+              const cabem = lista.length <= linhasNoMes ? lista.length : linhasNoMes - 1;
               return (
                 <div
                   key={`${chaveLocal(dia)}-${indice}`}
@@ -1563,8 +1373,17 @@ export default function Agenda() {
                 >
                   <span className={`inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1 text-xs md:text-sm ${mesmoDia(dia, hoje) ? 'bg-amber-500 font-semibold text-white' : fora ? 'text-neutral-300' : 'text-neutral-700'}`}>{dia.getDate()}</span>
                   <div className="mt-0.5 min-h-0 space-y-0.5 overflow-hidden max-md:hidden">
-                    {lista.slice(0, 2).map((evento) => <ChipEvento key={evento.id} evento={evento} />)}
-                    {lista.length > 2 && <span className="px-1 text-[11px] text-neutral-400">+{lista.length - 2}</span>}
+                    {lista.slice(0, cabem).map((evento) => chipEvento(evento))}
+                    {lista.length > cabem && (
+                      <button
+                        type="button"
+                        aria-label={`Ver as ${lista.length} consultas do dia ${dia.getDate()}`}
+                        onClick={(event) => { event.stopPropagation(); setCursor(dia); escolherVisao('dia'); }}
+                        className={`rounded px-1 text-[11px] hover:bg-neutral-100 hover:text-neutral-900 ${cabem === 0 ? 'text-neutral-700' : 'text-neutral-400'}`}
+                      >
+                        {cabem === 0 ? `${lista.length} consultas` : `+${lista.length - cabem}`}
+                      </button>
+                    )}
                   </div>
                   {lista.length > 0 && (
                     <div className="mt-1 flex flex-wrap justify-center gap-0.5 md:hidden">
@@ -1617,8 +1436,9 @@ export default function Agenda() {
                         onClick={() => abrirNoDia(dia, rotulo)}
                         className="relative min-h-12 min-w-0 cursor-pointer overflow-hidden border-l border-neutral-100 p-0.5 hover:bg-neutral-50"
                       >
-                        {ocupadosNaHora(dia, hora).map((ocupado) => <ChipOcupadoGoogle key={ocupado.chave} ocupado={ocupado} comNome={filtroProfissional === 'todos'} />)}
-                        {lista.map((evento) => <ChipEvento key={evento.id} evento={evento} />)}
+                        {ocupadosNaHora(dia, hora).map((ocupado) => chipOcupadoGoogle(ocupado, filtroProfissional === 'todos'))}
+                        {continuamNaHora(eventosPorDia.get(chaveLocal(dia)) || [], dia, hora).map((evento) => chipContinua(evento))}
+                        {lista.map((evento) => chipEvento(evento))}
                       </div>
                     );
                   })}
@@ -1635,9 +1455,20 @@ export default function Agenda() {
         const dia = inicioDoDia(cursor);
         const doDia = eventosPorDia.get(chaveLocal(dia)) || [];
         const temSemProfissional = doDia.some((evento) => !evento.extendedProps?.profissional_id);
-        const colunas = temSemProfissional
-          ? [...colunasProfissional, { id: '', nome: 'Sem profissional', foto_url: null }]
-          : colunasProfissional;
+        // Quem saiu da clínica (ou não é da equipe) e ainda tem consulta no dia ganha uma coluna, senão ela sumia da visão.
+        // Antes de a equipe chegar não dá para dizer que alguém é de fora.
+        const equipePronta = equipe.length > 0;
+        const foraDaEquipe = new Map<string, { id: string; nome: string; foto_url: null; fora: boolean }>();
+        doDia.forEach((evento) => {
+          const id = String(evento.extendedProps?.profissional_id || '');
+          if (!id || foraDaEquipe.has(id) || colunasProfissional.some((p) => String(p.id) === id)) return;
+          foraDaEquipe.set(id, { id, nome: nomeProfissional(evento.extendedProps) || (equipePronta ? 'Fora da equipe' : 'Profissional'), foto_url: null, fora: equipePronta });
+        });
+        const colunas: any[] = [
+          ...colunasProfissional,
+          ...foraDaEquipe.values(),
+          ...(temSemProfissional ? [{ id: '', nome: 'Sem profissional', foto_url: null }] : []),
+        ];
         const grade = `3.25rem repeat(${Math.max(colunas.length, 1)}, minmax(8.5rem, 1fr))`;
         return (
           <>
@@ -1656,24 +1487,25 @@ export default function Agenda() {
                       <p className="flex min-h-11 min-w-0 flex-1 items-center gap-2 text-sm font-medium text-neutral-900">
                         <span className="min-w-0 break-words">{nome}</span>
                         <span className="shrink-0 text-xs font-normal tabular-nums text-neutral-400">{lista.length}</span>
+                        {profissional.fora && <span className="shrink-0 text-xs font-normal text-amber-700">fora da equipe</span>}
                       </p>
-                      <button
+                      {!profissional.fora && <button
                         type="button"
                         aria-label={profissional.id ? `Novo agendamento para ${nome}` : 'Novo agendamento sem profissional'}
                         onClick={() => abrirNoDia(dia, '08:00', profissional.id ? String(profissional.id) : undefined)}
                         className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-neutral-600 active:bg-neutral-200"
                       >
                         <Plus size={18} />
-                      </button>
+                      </button>}
                     </div>
                     {lista.length === 0
-                      ? <p className="border-t border-neutral-100 px-3 py-3 text-sm text-neutral-400">Sem agendamentos.</p>
+                      ? <p className="border-t border-neutral-100 px-3 py-3 text-sm text-neutral-400">{listaVazia('Sem agendamentos.')}</p>
                       : lista.map((evento) => renderLinhaCelular(evento))}
                     {profissional.id && (ocupadosPorDia.get(chaveLocal(dia)) || [])
                       .filter((ocupado) => String(ocupado.profissional_id) === String(profissional.id))
                       .map((ocupado) => (
                         <div key={ocupado.chave} className="border-t border-neutral-100 px-3 py-1.5">
-                          <ChipOcupadoGoogle ocupado={ocupado} comNome={false} />
+                          {chipOcupadoGoogle(ocupado, false)}
                         </div>
                       ))}
                   </section>
@@ -1698,6 +1530,7 @@ export default function Agenda() {
                           {profissional.foto_url ? <img src={profissional.foto_url} alt="" className="h-full w-full object-cover" /> : iniciais || '—'}
                         </span>
                         <span className="w-full truncate text-center text-xs font-medium text-neutral-800">{nome}</span>
+                        {profissional.fora && <span className="text-[11px] text-amber-700">fora da equipe</span>}
                       </div>
                     );
                   })}
@@ -1711,17 +1544,19 @@ export default function Agenda() {
                         <div className="grid min-h-12" style={{ gridTemplateColumns: grade }}>
                         <div className="sticky left-0 z-[5] bg-white px-1 pt-1 text-right text-[11px] text-neutral-400">{rotulo}</div>
                         {(colunas.length ? colunas : [null]).map((profissional: any, indice: number) => {
-                          const lista = profissional
-                            ? doDia.filter((evento) => String(evento.extendedProps?.profissional_id || '') === String(profissional.id || '') && new Date(evento.start).getHours() === hora)
+                          const daColuna = profissional
+                            ? doDia.filter((evento) => String(evento.extendedProps?.profissional_id || '') === String(profissional.id || ''))
                             : [];
+                          const lista = daColuna.filter((evento) => new Date(evento.start).getHours() === hora);
                           return (
                             <div
                               key={profissional?.id || indice}
-                              onClick={() => profissional && abrirNoDia(dia, rotulo, profissional.id ? String(profissional.id) : undefined)}
+                              onClick={() => profissional && !profissional.fora && abrirNoDia(dia, rotulo, profissional.id ? String(profissional.id) : undefined)}
                               className="relative min-h-12 min-w-[8.5rem] cursor-pointer border-l border-neutral-100 p-0.5 hover:bg-neutral-50"
                             >
-                              {profissional?.id ? ocupadosNaHora(dia, hora, String(profissional.id)).map((ocupado) => <ChipOcupadoGoogle key={ocupado.chave} ocupado={ocupado} comNome={false} />) : null}
-                              {lista.map((evento) => <ChipEvento key={evento.id} evento={evento} />)}
+                              {profissional?.id ? ocupadosNaHora(dia, hora, String(profissional.id)).map((ocupado) => chipOcupadoGoogle(ocupado, false)) : null}
+                              {continuamNaHora(daColuna, dia, hora).map((evento) => chipContinua(evento))}
+                              {lista.map((evento) => chipEvento(evento))}
                             </div>
                           );
                         })}
@@ -1741,7 +1576,7 @@ export default function Agenda() {
       {visao === 'lista' && (
         <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-neutral-200 bg-white max-md:min-h-[15rem]">
           {eventosLista.length === 0 ? (
-            <p className="px-4 py-10 text-center text-sm text-neutral-400">Nenhum agendamento neste período.</p>
+            <p className="px-4 py-10 text-center text-sm text-neutral-400">{listaVazia('Nenhum agendamento neste período.')}</p>
           ) : (
             <>
               {/* Celular: agrupado por dia, com o nome inteiro. A linha única cortava o nome e escondia o procedimento. */}
@@ -1767,9 +1602,9 @@ export default function Agenda() {
                     className="flex w-full items-center gap-3 border-b border-neutral-100 px-4 py-2.5 text-left last:border-b-0 hover:bg-neutral-50 max-md:hidden"
                   >
                     <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${corStatus(props.status)}`} />
-                    <span className="w-28 shrink-0 text-sm text-neutral-500">{data.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' })} · {data.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>
-                    <span className={`min-w-0 truncate text-sm text-neutral-900 ${props.status === 'cancelado' ? 'line-through text-neutral-400' : ''}`}>{nomePaciente(props) || 'Paciente'}</span>
-                    <span className="hidden min-w-0 truncate text-sm text-neutral-500 sm:block">{props.procedimento}</span>
+                    <span className="w-40 shrink-0 text-sm tabular-nums text-neutral-500">{data.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' })} · {horaDoIso(evento.start)}–{horaDoIso(evento.end)}</span>
+                    <span className={`min-w-0 truncate text-sm text-neutral-900 ${props.status === 'cancelado' ? 'line-through text-neutral-400' : ''}`}>{rotuloPaciente(props)}</span>
+                    <span className="hidden min-w-0 truncate text-sm text-neutral-500 sm:block">{[props.procedimento, props.encaixe ? 'Encaixe' : ''].filter(Boolean).join(' · ')}</span>
                   </button>
                 );
               })}
@@ -1778,141 +1613,12 @@ export default function Agenda() {
         </div>
       )}
 
-      <Modal
-        open={openModal}
-        onClose={() => setOpenModal(false)}
-        maxWidth="lg"
-        hideCloseButton
-        panelClassName="flex max-h-[85vh] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white max-sm:max-h-[92dvh]"
-      >
-                  <div className="flex shrink-0 items-start justify-between gap-3 border-b border-black/5 px-4 py-3 sm:px-6 sm:py-4">
-                      <div>
-                          <h2 className="text-lg font-semibold text-neutral-900">{formData.id ? 'Editar agendamento' : 'Novo agendamento'}</h2>
-                          <p className="mt-0.5 text-xs font-medium text-neutral-400">Paciente, horário e procedimento.</p>
-                      </div>
-                      <button type="button" onClick={() => setOpenModal(false)} className="rounded-full p-2 text-neutral-400 hover:bg-neutral-100 max-md:inline-flex max-md:h-10 max-md:w-10 max-md:shrink-0 max-md:items-center max-md:justify-center" aria-label="Fechar"><X size={18}/></button>
-                  </div>
-                  <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-4 py-3 sm:px-6 sm:py-4">
-                      {/* Celular: uma coluna, cada campo com a largura toda. */}
-                      <div className="grid grid-cols-1 gap-x-3 gap-y-2.5 sm:grid-cols-2">
-                          <label>
-                              <span className="mb-1.5 block text-xs font-medium text-neutral-500">Clínica <span className="text-red-500">*</span></span>
-                              <CustomSelect
-                                  value={formData.clinica_id}
-                                  onChange={v => setFormData({...formData, clinica_id: v})}
-                                  disabled={clinicaFiltro !== 'todas'}
-                                  options={clinicas.map((c:any) => ({ value: String(c.id), label: c.nome }))}
-                                  placeholder="Selecione..."
-                                  size="md"
-                              />
-                          </label>
-                          <label>
-                              <span className="mb-1.5 block text-xs font-medium text-neutral-500">Profissional</span>
-                              <CustomSelect value={formData.profissional_id} onChange={v => setFormData({...formData,profissional_id: v})} disabled={!ehAdmin} options={profissionaisFiltrados.map((p:any) => ({ value: String(p.id), label: p.nome }))} placeholder="Qualquer um..." size="md"/>
-                          </label>
-                          <label className="sm:col-span-2">
-                              <span className="mb-1.5 flex items-center justify-between text-xs font-medium text-neutral-500">
-                                  <span>Paciente <span className="text-red-500">*</span></span>
-                                  <button type="button" onClick={abrirCadastroPaciente} className="alvo-toque inline-flex items-center gap-1 font-medium text-neutral-700 hover:text-neutral-900"><UserPlus size={12}/> Novo</button>
-                              </span>
-                              <CustomSelect value={formData.paciente_id} onChange={v => {
-                                  const pac = pacientes.find((p: any) => String(p.id) === String(v));
-                                  const plano = pac?.plano_id ? planosPreco.find((p) => p.id === pac.plano_id) ?? null : null;
-                                  const tratamento = tratamentosBase.find((item: any) => item.nome === formData.title);
-                                  const preco = valorNaAgenda(tratamento, plano, linhasPreco);
-                                  setFormData({ ...formData, paciente_id: v, valor: preco ?? formData.valor });
-                              }} options={pacientes.filter((p:any) => !formData.clinica_id || p.clinica_id == formData.clinica_id).map((p:any) => ({ value: String(p.id), label: p.nome }))} placeholder="Selecione..." searchable size="md"/>
-                          </label>
-                          <label>
-                              <span className="mb-1.5 block text-xs font-medium text-neutral-500">Data <span className="text-red-500">*</span></span>
-                              <CampoData value={formData.date} onChange={(v) => setFormData({ ...formData, date: v })} />
-                          </label>
-                          <label>
-                              <span className="mb-1.5 block text-xs font-medium text-neutral-500">Hora <span className="text-red-500">*</span></span>
-                              <CampoHora value={formData.time} onChange={(v) => setFormData({ ...formData, time: v })} passo={1} />
-                          </label>
-                          <label className="sm:col-span-2">
-                              <span className="mb-1.5 block text-xs font-medium text-neutral-500">Procedimento <span className="text-red-500">*</span></span>
-                              {modoLocal && formData.clinica_id && tratamentosAgenda.length === 0 ? (
-                                  <input
-                                      type="text"
-                                      value={formData.title}
-                                      onChange={(e) => setFormData((p) => ({ ...p, title: e.target.value }))}
-                                      className={inputClass}
-                                      placeholder="Digite o procedimento"
-                                  />
-                              ) : (
-                                  <ProcedureCombobox
-                                      clinicaId={formData.clinica_id}
-                                      especialidades={especialidades}
-                                      tratamentos={tratamentosAgenda}
-                                      value={formData.title}
-                                      onChange={(nome, t) => {
-                                          const preco = valorNaAgenda(t, planoDoPaciente, linhasPreco);
-                                          setFormData((p) => ({
-                                              ...p,
-                                              title: nome,
-                                              valor: preco ?? p.valor,
-                                          }));
-                                      }}
-                                      disabled={!formData.clinica_id}
-                                  />
-                              )}
-                          </label>
-                          <label>
-                              <span className="mb-1.5 block text-xs font-medium text-neutral-500">Valor (R$)</span>
-                              <input type="number" step="1" value={formData.valor} onChange={e => setFormData({...formData, valor: e.target.value})} className={inputClass} placeholder="0,00" />
-                          </label>
-                          <label>
-                              <span className="mb-1.5 block text-xs font-medium text-neutral-500">Desconto (R$)</span>
-                              <input type="number" step="1" value={formData.desconto} onChange={e => setFormData({...formData, desconto: e.target.value})} className={inputClass} placeholder="0,00" />
-                          </label>
-                          <label className="sm:col-span-2">
-                              <span className="mb-1.5 block text-xs font-medium text-neutral-500">Total</span>
-                              <p className="flex h-10 items-center text-sm font-medium text-neutral-900">R$ {(parseFloat(formData.valor || '0') - parseFloat(formData.desconto || '0')).toFixed(2)}</p>
-                          </label>
-                      </div>
-                      {formData.id && formData.date === hojeNoFuso() && formData.clinica_id && (
-                        <div className="flex items-center gap-2">
-                          <BotaoChamar clinicaId={Number(formData.clinica_id)} agendamentoId={Number(formData.id)} compacto />
-                          <span className="text-xs text-neutral-500">Chama o paciente na TV da sala de espera.</span>
-                        </div>
-                      )}
-                      {formData.id && <StatusGoogleConsulta agendamentoId={Number(formData.id)} />}
-                      {formData.id && (
-                        <div className="flex flex-wrap gap-1.5">
-                          {(['agendado', 'concluido', 'faltou', 'cancelado'] as const).map((st) => (
-                            <button
-                              key={st}
-                              type="button"
-                              onClick={() => setFormData((p) => ({ ...p, status: st }))}
-                              className={`h-9 rounded-md border px-3 text-sm font-medium capitalize max-md:h-10 ${
-                                formData.status === st ? 'border-neutral-900 bg-neutral-900 text-white' : 'border-neutral-200 text-neutral-600 hover:bg-neutral-50'
-                              }`}
-                            >
-                              {STATUS_OPCOES.find((opcao) => opcao.value === st)?.label || st}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      
-                  </div>
-                  <div className="flex shrink-0 items-center justify-between gap-3 border-t border-black/5 px-4 py-3 sm:px-6 sm:py-4">
-                      {formData.id ? (
-                        <button type="button" onClick={excluirAgendamento} className="inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-sm font-medium text-rose-600 hover:bg-rose-50 max-md:h-10" title="Excluir">
-                          <Trash2 size={14} /> Excluir
-                        </button>
-                      ) : (
-                        <span />
-                      )}
-                      <div className="flex items-center gap-3">
-                        <button type="button" onClick={() => setOpenModal(false)} className="h-10 px-3 text-sm font-medium text-neutral-500 hover:text-neutral-900">Cancelar</button>
-                        <button type="button" onClick={() => saveOrUpdate()} disabled={loading} className="inline-flex h-10 items-center gap-2 rounded-md bg-neutral-900 px-5 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-60">
-                          {loading && <Loader2 className="animate-spin" size={16} />} Salvar
-                        </button>
-                      </div>
-                  </div>
-      </Modal>
+      <ModalNovoAgendamento
+        open={formulario !== null}
+        {...(formulario ?? {})}
+        onClose={() => setFormulario(null)}
+        onSaved={avisar}
+      />
     </div>
   );
 }
