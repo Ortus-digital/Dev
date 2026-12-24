@@ -1,14 +1,16 @@
 # Ortus — quando a rotina de assinaturas roda.
-# Todo dia às 09:00 UTC (6h de Brasília).
+# Todo dia às 09:00 e às 15:00 UTC (6h e 12h de Brasília). A segunda passada
+# termina o que ficou da primeira.
 #
 # Ligar:  sudo systemctl enable --now ortus-assinaturas.timer
 # Ver:    systemctl list-timers 'ortus-*' --no-pager
 
 [Unit]
-Description=Ortus - agenda das assinaturas (todo dia 09:00 UTC)
+Description=Ortus - agenda das assinaturas (todo dia 9 e 15 h UTC)
 
 [Timer]
 OnCalendar=*-*-* 09:00:00 UTC
+OnCalendar=*-*-* 15:00:00 UTC
 # Se a máquina estava desligada na hora, roda assim que ligar.
 Persistent=true
 AccuracySec=1min

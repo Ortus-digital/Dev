@@ -2,8 +2,8 @@
 #
 # Ortus — chama uma rotina agendada do próprio site.
 #
-# Quem roda: os serviços ortus-lembretes, ortus-assinaturas e ortus-vigia
-# (timers do systemd), como usuário `ortus`.
+# Quem roda: os serviços ortus-backup, ortus-lembretes, ortus-assinaturas,
+# ortus-vigia e ortus-rapida (timers do systemd), como usuário `ortus`.
 # Instalado em /usr/local/bin/ortus-chamar-rotina (veja docs/ORACLE.md).
 #
 # Uso:

@@ -2,14 +2,23 @@
  * Frase para mostrar à pessoa quando uma gravação ou leitura das telas da
  * clínica falha. Só passa o que foi escrito para pessoas: o aviso do modo de
  * consulta ("Assinatura suspensa…") e as regras do Ortus levantadas pelos
- * gatilhos do banco (códigos P0001/22023, em português). Falha de rede,
- * sessão vencida e recusa de permissão viram frase fixa; o resto vira o
- * `padrao` da tela. Texto técnico cru ("TypeError: Failed to fetch",
- * "violates row-level security…") nunca chega à tela.
+ * gatilhos e funções do banco (códigos P0001, 22023 e 42501, em português).
+ * Falha de rede, sessão vencida e recusa de permissão viram frase fixa; o
+ * resto vira o `padrao` da tela. Texto técnico cru ("TypeError: Failed to
+ * fetch", "violates row-level security…") nunca chega à tela.
  */
 
 export const FRASE_MODO_CONSULTA =
   'Assinatura suspensa: o sistema está em modo de consulta. Os dados continuam disponíveis para leitura; para voltar a gravar, regularize o pagamento em Assinatura.';
+
+/** Uma frase só para ler e para gravar: a tela usa algo que o banco ainda não tem. */
+export const FRASE_BANCO_DESATUALIZADO =
+  'O banco de dados ainda não recebeu a atualização que esta tela usa. Avise o suporte do Ortus.';
+
+const FRASE_SEM_PERMISSAO = 'Você não tem permissão para fazer isso nesta clínica.';
+
+/** Texto que o Postgres e o PostgREST escrevem sozinhos: não é para a pessoa. */
+const TECNICO = /row-level security|permission denied|must be owner|violates|constraint|syntax|null value|duplicate key|schema cache|[{}]/i;
 
 function partes(erro: unknown): { mensagem: string; codigo: string } {
   if (typeof erro === 'string') return { mensagem: erro.trim(), codigo: '' };
@@ -28,19 +37,24 @@ export function ehModoConsulta(erro: unknown): boolean {
   return codigo === 'PT402' || /^Assinatura suspensa/i.test(mensagem);
 }
 
+/** Função, tabela ou coluna que o banco ainda não tem (migration não aplicada). */
+export function bancoDesatualizado(erro: unknown): boolean {
+  return ['PGRST202', 'PGRST204', 'PGRST205', '42883', '42703', '42P01'].includes(partes(erro).codigo);
+}
+
 export function fraseDeErro(erro: unknown, padrao: string): string {
   const { mensagem, codigo } = partes(erro);
   if (ehModoConsulta(erro)) return mensagem || FRASE_MODO_CONSULTA;
+  if (bancoDesatualizado(erro)) return FRASE_BANCO_DESATUALIZADO;
   if (/failed to fetch|networkerror|network error|load failed|fetch failed/i.test(mensagem)) {
     return 'Sem conexão com o servidor. Confira a internet e tente de novo.';
   }
   if (/jwt expired|invalid jwt|token.*expired/i.test(mensagem)) return 'Sua sessão expirou. Entre de novo para continuar.';
-  if (codigo === '42501' || /row-level security|permission denied/i.test(mensagem)) {
-    return 'Você não tem permissão para fazer isso nesta clínica.';
-  }
-  // Regra do próprio Ortus, escrita para pessoas nos gatilhos do banco.
-  if ((codigo === 'P0001' || codigo === '22023') && mensagem && !/violates|constraint|syntax|null value|[{}]/i.test(mensagem)) {
-    return mensagem;
-  }
+  // Regra do próprio Ortus, escrita para pessoas nos gatilhos e funções do banco.
+  if (['P0001', '22023', '42501'].includes(codigo) && mensagem && !TECNICO.test(mensagem)) return mensagem;
+  if (codigo === '42501' || /row-level security|permission denied/i.test(mensagem)) return FRASE_SEM_PERMISSAO;
+  // Limites das colunas: o campo da tela aceitou mais do que cabe.
+  if (codigo === '22001') return 'Um dos textos é longo demais para o campo. Encurte e tente de novo.';
+  if (codigo === '22003') return 'Um dos números é grande demais. Confira e tente de novo.';
   return padrao;
 }

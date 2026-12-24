@@ -14,7 +14,7 @@ Type=oneshot
 User=ortus
 Group=ortus
 
-# A rota trabalha por cerca de 50 s e devolve "interrompido_por_tempo": true
+# A rota trabalha por cerca de 45 s e devolve "interrompido_por_tempo": true
 # quando sobra lembrete (lib/lembretesServidor.ts). O script chama de novo
 # enquanto vier esse aviso, até este teto. Não duplica envio: cada lembrete é
 # reservado no banco antes de sair (chave única agendamento + canal).

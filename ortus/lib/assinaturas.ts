@@ -195,6 +195,34 @@ export function diasEntre(a?: string | null, b?: string | null): number {
   return Math.round((Date.UTC(by, bm - 1, bd) - Date.UTC(ay, am - 1, ad)) / 86_400_000);
 }
 
+/** Fatura nestas situações ainda é dívida. */
+export const FATURA_EM_DIVIDA: readonly string[] = ['aberta', 'estornada', 'contestada'];
+
+export type TipoDeAviso = 'fatura_gerada' | 'fatura_atrasada' | 'acesso_bloqueado' | 'acesso_reaberto';
+
+/**
+ * Por que um e-mail de cobrança que ainda está na fila não faz mais sentido, ou null se faz. Vale a
+ * situação de agora, não a de quando ele nasceu: ele pode sair horas ou dias depois.
+ *
+ * `rede` é o estado da assinatura (undefined = a clínica foi apagada).
+ */
+export function avisoSemSentido(tipo: TipoDeAviso, fatura: string | null | undefined, rede: string | null | undefined): string | null {
+  if (rede === undefined) return 'a clínica não existe mais';
+  const encerrada = rede === 'cancelada' || rede === 'suspensa';
+  switch (tipo) {
+    case 'fatura_gerada':
+    case 'fatura_atrasada':
+      if (!fatura || !FATURA_EM_DIVIDA.includes(fatura)) return 'a fatura já foi paga ou cancelada';
+      if (encerrada) return 'a assinatura está encerrada ou suspensa';
+      if (rede === 'sem_cobranca') return 'a cobrança automática foi desligada';
+      return tipo === 'fatura_atrasada' && rede === 'bloqueada' ? 'a clínica já está em modo de consulta' : null;
+    case 'acesso_bloqueado':
+      return rede === 'bloqueada' ? null : 'a clínica já saiu do modo de consulta';
+    default:
+      return rede === 'bloqueada' || encerrada ? 'a clínica voltou para o modo de consulta' : null;
+  }
+}
+
 /** Faixa de aviso da casca: o que dizer, e para quem. null = nada a dizer. */
 export function avisoDaAssinatura(s: SituacaoAssinatura | null): { tom: 'aviso' | 'bloqueio'; texto: string; acao: boolean } | null {
   if (!s) return null;
@@ -203,7 +231,7 @@ export function avisoDaAssinatura(s: SituacaoAssinatura | null): { tom: 'aviso' 
       tom: 'bloqueio',
       texto: s.admin
         ? 'Assinatura com fatura vencida: o sistema está em modo de consulta. Tudo pode ser lido; para voltar a gravar, pague a fatura.'
-        : 'O sistema está em modo de consulta por pendência na assinatura. Tudo pode ser lido; avise o administrador da clínica para voltar a gravar.',
+        : 'O sistema está em modo de consulta por pendência na assinatura. Tudo pode ser lido; para voltar a gravar, avise quem administra a clínica principal.',
       acao: s.admin,
     };
   }

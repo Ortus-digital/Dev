@@ -11,14 +11,14 @@ import {
   tipoSeguroParaServir,
   urlProxyPublica,
 } from '@/lib/caminhosArquivo';
-import { apagarCopiaAntiga, apagarDoR2, inicioNoR2, lerDoR2, r2Configurado, tamanhoNoR2, urlDeEnvio, urlPublicaR2 } from '@/lib/r2';
+import { apagarCopiaAntiga, apagarDoR2, gravarNoR2, lerDoR2, r2Configurado, tamanhoNoR2, urlDeEnvio, urlPublicaR2 } from '@/lib/r2';
 import { BYTES_INSPECAO, conteudoConfere, extensaoConfere, tipoLimpo } from '@/lib/assinaturaArquivo';
+import { ehAdminDaClinica, ehSuperAdmin, identificarChamador, temAcessoAClinica, temAlgumModulo, type Chamador } from '@/lib/chamadorApi';
 import { ERRO_INTERNO, registrarFalha } from '@/lib/registro';
 import { escritaBarrada } from '@/lib/escritaLiberada';
 
 type Admin = ReturnType<typeof createSupabaseAdmin>;
-type Profissional = { id: number; is_super_admin: boolean | null };
-export type Sessao = { admin: Admin; prof: Profissional; userId: string };
+export type Sessao = Chamador;
 type Recusa = { erro: string; status: number };
 
 const MB = 1024 * 1024;
@@ -28,20 +28,14 @@ const TETO_PROJETO = 9_500_000_000;
 export const LIMITE_USUARIO_DIA = 500 * MB;
 export const LIMITE_USUARIO_MES = 2 * 1024 * MB;
 
+/** Sem login, sem perfil ou com a conta desligada: a mesma resposta das outras rotas. */
 export async function exigirProfissional(req: Request): Promise<{ negado: NextResponse } | Sessao> {
-  const authHeader = req.headers.get('authorization') || '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
-  if (!token) return { negado: NextResponse.json({ erro: 'Não autenticado.' }, { status: 401 }) };
-  const admin = createSupabaseAdmin();
-  const { data: caller, error } = await admin.auth.getUser(token);
-  if (error || !caller?.user) return { negado: NextResponse.json({ erro: 'Sessão inválida.' }, { status: 401 }) };
-  const { data: prof } = await admin
-    .from('profissionais')
-    .select('id, is_super_admin')
-    .eq('user_id', caller.user.id)
-    .maybeSingle();
-  if (!prof) return { negado: NextResponse.json({ erro: 'Perfil não encontrado.' }, { status: 403 }) };
-  return { admin, prof: prof as Profissional, userId: caller.user.id };
+  try {
+    const chamador = await identificarChamador(req);
+    return chamador ?? { negado: NextResponse.json({ erro: 'Sua sessão expirou. Entre de novo.' }, { status: 401 }) };
+  } catch (err) {
+    return { negado: await falha(err, 'Falha ao identificar quem chama.') };
+  }
 }
 
 function negar(recusa: Recusa) {
@@ -54,55 +48,66 @@ async function falha(err: unknown, etapa: string) {
   return NextResponse.json({ erro: ERRO_INTERNO }, { status: 500 });
 }
 
-async function temAcesso(admin: Admin, prof: Profissional, clinicaId: number) {
-  if (prof.is_super_admin) return true;
-  const { data } = await admin
-    .from('profissionais_clinicas')
-    .select('clinica_id')
-    .eq('profissional_id', prof.id)
-    .eq('clinica_id', clinicaId)
-    .maybeSingle();
-  return !!data;
-}
-
-async function clinicaDoCaminho(admin: Admin, caminho: string) {
+/** A clínica dona do arquivo. null = o paciente não existe; `clinicaId` nulo = paciente antigo, sem clínica. */
+async function donaDoCaminho(admin: Admin, caminho: string): Promise<{ clinicaId: number | null } | null> {
   const paciente = caminho.match(CAMINHO_PACIENTE);
-  const clinica = caminho.match(CAMINHO_CLINICA);
-  if (paciente) {
-    const { data } = await admin.from('pacientes').select('clinica_id').eq('id', paciente[1]).maybeSingle();
-    return data?.clinica_id != null ? Number(data.clinica_id) : null;
-  }
-  if (clinica) return Number(clinica[1]);
-  return null;
+  if (!paciente) return { clinicaId: Number(caminho.match(CAMINHO_CLINICA)?.[1]) };
+  const { data, error } = await admin.from('pacientes').select('clinica_id').eq('id', paciente[1]).maybeSingle();
+  if (error) throw new Error(error.message);
+  return data ? { clinicaId: data.clinica_id != null ? Number(data.clinica_id) : null } : null;
 }
 
-async function autorizarClinica(sessao: Sessao, caminho: string): Promise<Recusa | { clinicaId: number }> {
+/**
+ * Quem abre e quem mexe em cada arquivo. É a regra de `storage_caminho_permitido`
+ * (20261223_acesso), que vale para quem fala direto com o Storage; aqui a chave de
+ * serviço passa por cima dela, então a conta se repete.
+ *
+ *   documento e foto de HOF      abrir, enviar e apagar: módulo Ficha do paciente
+ *   foto de perfil do paciente   abrir: a equipe da clínica; trocar: Agenda ou Ficha do paciente
+ *   logo da clínica              trocar: o administrador dela
+ *   paciente sem clínica         só o dono da plataforma
+ */
+async function autorizarClinica(sessao: Sessao, caminho: string, acao: 'ler' | 'gravar'): Promise<Recusa | { clinicaId: number | null }> {
   if (!ehCaminhoClinica(caminho)) return { erro: 'Caminho inválido.', status: 400 };
-  const clinicaId = await clinicaDoCaminho(sessao.admin, caminho);
-  if (clinicaId == null) return { erro: 'Caminho inválido.', status: 400 };
-  if (!(await temAcesso(sessao.admin, sessao.prof, clinicaId))) return { erro: 'Sem permissão para esta clínica.', status: 403 };
-  return { clinicaId };
+  const dona = await donaDoCaminho(sessao.admin, caminho);
+  if (!dona) return { erro: 'Caminho inválido.', status: 400 };
+  const { clinicaId } = dona;
+  if (clinicaId == null) return ehSuperAdmin(sessao) ? dona : { erro: 'Sem permissão para esta clínica.', status: 403 };
+  if (!(await temAcessoAClinica(sessao, clinicaId))) return { erro: 'Sem permissão para esta clínica.', status: 403 };
+
+  if (CAMINHO_CLINICA.test(caminho)) {
+    if (acao === 'gravar' && !(await ehAdminDaClinica(sessao, clinicaId))) return { erro: 'Só o administrador da clínica troca a logo.', status: 403 };
+  } else if (CAMINHO_FOTO_PACIENTE.test(caminho)) {
+    if (acao === 'gravar' && !(await temAlgumModulo(sessao, clinicaId, ['agenda', 'ficha_paciente']))) {
+      return { erro: 'Você não pode trocar a foto do paciente nesta clínica.', status: 403 };
+    }
+  } else if (!(await temAlgumModulo(sessao, clinicaId, ['ficha_paciente']))) {
+    return { erro: 'Você não tem acesso à ficha dos pacientes nesta clínica.', status: 403 };
+  }
+  return dona;
 }
 
 /** Foto de perfil: só a própria, e só de quem trabalha em alguma clínica. */
 async function autorizarAvatar(sessao: Sessao, caminho: string): Promise<Recusa | null> {
   const dono = caminho.match(CAMINHO_AVATAR)?.[1];
   if (!dono || dono.toLowerCase() !== sessao.userId.toLowerCase()) return { erro: 'Sem permissão para esta foto.', status: 403 };
-  if (sessao.prof.is_super_admin) return null;
-  const { count } = await sessao.admin
+  if (ehSuperAdmin(sessao)) return null;
+  const { count, error } = await sessao.admin
     .from('profissionais_clinicas')
     .select('clinica_id', { count: 'exact', head: true })
     .eq('profissional_id', sessao.prof.id);
+  if (error) throw new Error(error.message);
   if (!count) return { erro: 'Sua conta ainda não está vinculada a uma clínica.', status: 403 };
   return null;
 }
 
-async function autorizar(sessao: Sessao, caminho: string): Promise<Recusa | { clinicaId: number | null }> {
+/** Enviar, trocar ou apagar. */
+async function autorizarGravacao(sessao: Sessao, caminho: string): Promise<Recusa | { clinicaId: number | null }> {
   if (CAMINHO_AVATAR.test(caminho)) {
     const recusa = await autorizarAvatar(sessao, caminho);
     return recusa ?? { clinicaId: null };
   }
-  return autorizarClinica(sessao, caminho);
+  return autorizarClinica(sessao, caminho, 'gravar');
 }
 
 /**
@@ -116,11 +121,11 @@ async function barradaPelaAssinatura(sessao: Sessao, clinicaId: number | null) {
 }
 
 async function usoDaClinica(admin: Admin, clinicaId: number) {
-  const [{ data: usado, error }, { data: clinica }] = await Promise.all([
+  const [{ data: usado, error }, { data: clinica, error: erroClinica }] = await Promise.all([
     admin.rpc('armazenamento_uso_clinica', { p_clinica: clinicaId }),
     admin.from('clinicas').select('id, nome, limite_armazenamento_mb').eq('id', clinicaId).maybeSingle(),
   ]);
-  if (error) throw new Error(error.message);
+  if (error || erroClinica) throw new Error((error || erroClinica)?.message);
   return {
     clinicaId: String(clinicaId),
     nome: clinica?.nome || 'Clínica',
@@ -158,19 +163,38 @@ function validarArquivo(caminho: string, tamanho: number, contentType: string): 
   return null;
 }
 
-/** Lê o começo do objeto no R2 e confere tipo gravado, extensão e assinatura dos bytes. */
-async function conteudoNoR2Confere(caminho: string) {
-  const regra = regraDoCaminho(caminho);
-  if (!regra) return false;
-  const lido = await inicioNoR2(caminho, BYTES_INSPECAO);
-  if (!lido) return false;
-  const tipo = tipoLimpo(lido.contentType);
-  return regra.tipos.has(tipo) && extensaoConfere(caminho, tipo) && conteudoConfere(lido.inicio, tipo);
+/**
+ * Área de espera. O arquivo sobe para cá com um nome que só vale para este
+ * envio e só vai para o lugar definitivo depois de conferido: se a troca de
+ * uma foto falhar no meio, a foto antiga continua lá. Fica no bucket privado e
+ * nenhuma rota de leitura aceita este caminho.
+ */
+const PASTA_DE_ESPERA = 'envios/';
+const caminhoDeEspera = (userId: string, caminho: string) => `${PASTA_DE_ESPERA}${userId}/${caminho}`;
+
+/** Só foto de perfil troca de conteúdo no mesmo endereço. Documento, foto de HOF e logo têm nome novo a cada envio. */
+function podeTrocar(caminho: string) {
+  return CAMINHO_AVATAR.test(caminho) || CAMINHO_FOTO_PACIENTE.test(caminho);
 }
 
-async function descartar(admin: Admin, caminho: string) {
-  await apagarDoR2(caminho).catch(() => undefined);
-  await admin.from('armazenamento_objetos').delete().eq('caminho', caminho);
+function conteudoServe(caminho: string, lido: { bytes: Uint8Array; contentType: string }) {
+  const regra = regraDoCaminho(caminho);
+  if (!regra) return false;
+  const tipo = tipoLimpo(lido.contentType);
+  return regra.tipos.has(tipo) && extensaoConfere(caminho, tipo) && conteudoConfere(lido.bytes.subarray(0, BYTES_INSPECAO), tipo);
+}
+
+/** Sem conseguir apagar no R2, a linha fica: `assentarPendentes` tenta de novo, e o arquivo não sobra lá sem registro. */
+async function descartar(admin: Admin, caminho: string): Promise<boolean> {
+  try {
+    await apagarDoR2(caminho);
+    const { error } = await admin.from('armazenamento_objetos').delete().eq('caminho', caminho);
+    if (error) throw error;
+    return true;
+  } catch (err) {
+    await registrarFalha({ origem: 'api/armazenamento', extra: { etapa: 'descartar' } }, err);
+    return false;
+  }
 }
 
 async function reservar(sessao: Sessao, caminho: string, clinicaId: number | null, tamanho: number): Promise<Recusa | null> {
@@ -209,28 +233,36 @@ async function reservar(sessao: Sessao, caminho: string, clinicaId: number | nul
 }
 
 /**
- * Envio que ganhou link e nunca foi confirmado continua contando pela reserva.
- * Depois de 10 min, confere no R2 o que chegou de fato e acerta a conta.
+ * Envio que ganhou link e nunca foi confirmado continua contando na cota.
+ * Depois de 10 min, sai da área de espera e a cota volta. Linha sem confirmar
+ * fora da área de espera é de um envio feito antes de ela existir: se o
+ * arquivo chegou inteiro, vale; senão, sai.
  */
 async function assentarPendentes(admin: Admin) {
   const limite = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-  const { data } = await admin
+  const { data, error } = await admin
     .from('armazenamento_objetos')
     .select('caminho, bytes')
     .eq('confirmado', false)
     .lt('atualizado_em', limite)
     .limit(20);
+  if (error) throw error;
   for (const item of data || []) {
+    if (item.caminho.startsWith(PASTA_DE_ESPERA)) {
+      // Se o R2 não responde, insistir nos outros gastaria o tempo do envio que a pessoa está esperando.
+      if (!(await descartar(admin, item.caminho))) return;
+      continue;
+    }
     const real = await tamanhoNoR2(item.caminho);
-    if (real <= 0) {
-      await admin.from('armazenamento_objetos').delete().eq('caminho', item.caminho).eq('confirmado', false);
-    } else if (real > Number(item.bytes) || !(await conteudoNoR2Confere(item.caminho))) {
-      await descartar(admin, item.caminho);
+    const lido = real > 0 && real <= Number(item.bytes) ? await lerDoR2(item.caminho) : null;
+    if (!lido || !conteudoServe(item.caminho, lido)) {
+      if (!(await descartar(admin, item.caminho))) return;
     } else {
-      await admin.from('armazenamento_objetos')
+      const { error: erroConta } = await admin.from('armazenamento_objetos')
         .update({ bytes: real, confirmado: true })
         .eq('caminho', item.caminho)
         .eq('confirmado', false);
+      if (erroConta) throw erroConta;
     }
   }
 }
@@ -239,17 +271,18 @@ export async function listarUso(req: Request) {
   const quem = await exigirProfissional(req);
   if ('negado' in quem) return quem.negado;
   const pedida = new URL(req.url).searchParams.get('clinicaId');
-  let ids: number[];
-  if (pedida && /^\d+$/.test(pedida)) {
-    if (!(await temAcesso(quem.admin, quem.prof, Number(pedida)))) {
-      return NextResponse.json({ erro: 'Sem permissão para esta clínica.' }, { status: 403 });
-    }
-    ids = [Number(pedida)];
-  } else {
-    const { data } = await quem.admin.from('profissionais_clinicas').select('clinica_id').eq('profissional_id', quem.prof.id).limit(20);
-    ids = (data || []).map((v) => Number(v.clinica_id));
-  }
   try {
+    let ids: number[];
+    if (pedida && /^\d+$/.test(pedida)) {
+      if (!(await temAcessoAClinica(quem, pedida))) {
+        return NextResponse.json({ erro: 'Sem permissão para esta clínica.' }, { status: 403 });
+      }
+      ids = [Number(pedida)];
+    } else {
+      const { data, error } = await quem.admin.from('profissionais_clinicas').select('clinica_id').eq('profissional_id', quem.prof.id).order('clinica_id').limit(20);
+      if (error) throw new Error(error.message);
+      ids = (data || []).map((v) => Number(v.clinica_id));
+    }
     const [clinicas, total, envios] = await Promise.all([
       Promise.all(ids.map((id) => usoDaClinica(quem.admin, id))),
       usoDoProjeto(quem.admin),
@@ -280,9 +313,13 @@ export async function tratarPost(req: Request) {
   if ('negado' in quem) return quem.negado;
   const body = await req.json().catch(() => ({})) as Corpo;
   const acao = body.acao || 'preparar';
-  if (acao === 'confirmar') return confirmar(quem, body);
-  if (acao === 'apagar') return apagar(quem, body);
-  return preparar(quem, body);
+  try {
+    if (acao === 'confirmar') return await confirmar(quem, body);
+    if (acao === 'apagar') return await apagar(quem, body);
+    return await preparar(quem, body);
+  } catch (err) {
+    return falha(err, `Falha inesperada (${acao === 'confirmar' || acao === 'apagar' ? acao : 'preparar'}).`);
+  }
 }
 
 async function preparar(sessao: Sessao, body: Corpo) {
@@ -293,14 +330,17 @@ async function preparar(sessao: Sessao, body: Corpo) {
   const invalido = validarArquivo(caminho, tamanho, contentType);
   if (invalido) return negar(invalido);
 
-  const acesso = await autorizar(sessao, caminho);
+  const acesso = await autorizarGravacao(sessao, caminho);
   if ('erro' in acesso) return negar(acesso);
   const barrada = await barradaPelaAssinatura(sessao, acesso.clinicaId);
   if (barrada) return barrada;
 
+  const espera = caminhoDeEspera(sessao.userId, caminho);
   try {
-    if (r2Configurado()) await assentarPendentes(sessao.admin).catch(() => undefined);
-    const recusa = await reservar(sessao, caminho, acesso.clinicaId, tamanho);
+    // Limpeza de carona: se falhar, o envio da pessoa segue.
+    if (r2Configurado()) await assentarPendentes(sessao.admin).catch((err) => registrarFalha({ origem: 'api/armazenamento', extra: { etapa: 'limpar espera' } }, err));
+    if (!podeTrocar(caminho) && await jaExiste(sessao.admin, caminho)) return negar(JA_EXISTE);
+    const recusa = await reservar(sessao, r2Configurado() ? espera : caminho, acesso.clinicaId, tamanho);
     if (recusa) return negar(recusa);
   } catch (err) {
     return falha(err, 'Falha ao medir o armazenamento.');
@@ -308,7 +348,7 @@ async function preparar(sessao: Sessao, body: Corpo) {
 
   if (!r2Configurado()) {
     if (CAMINHO_AVATAR.test(caminho)) return NextResponse.json({ modo: 'supabase-avatar', urlPublica: urlProxyPublica(caminho) });
-    const { data, error } = await sessao.admin.storage.from('arquivos_ortus').createSignedUploadUrl(caminho, { upsert: body.upsert === true });
+    const { data, error } = await sessao.admin.storage.from('arquivos_ortus').createSignedUploadUrl(caminho, { upsert: podeTrocar(caminho) });
     if (error || !data) return falha(error ?? new Error('link de envio vazio'), 'Falha ao liberar o envio.');
     return NextResponse.json({
       modo: 'supabase',
@@ -319,11 +359,19 @@ async function preparar(sessao: Sessao, body: Corpo) {
   }
 
   try {
-    const url = await urlDeEnvio(caminho, contentType, tamanho);
+    const url = await urlDeEnvio(espera, contentType, tamanho);
     return NextResponse.json({ modo: 'r2', url, caminho });
   } catch (err) {
     return falha(err, 'Falha ao liberar o envio.');
   }
+}
+
+const JA_EXISTE: Recusa = { erro: 'Já existe um arquivo com este nome. Envie de novo com outro nome.', status: 409 };
+
+async function jaExiste(admin: Admin, caminho: string) {
+  const { data, error } = await admin.from('armazenamento_objetos').select('confirmado').eq('caminho', caminho).maybeSingle();
+  if (error) throw new Error(error.message);
+  return data?.confirmado === true;
 }
 
 async function confirmar(sessao: Sessao, body: Corpo) {
@@ -332,47 +380,52 @@ async function confirmar(sessao: Sessao, body: Corpo) {
   const regra = regraDoCaminho(caminho);
   if (!regra) return NextResponse.json({ erro: 'Caminho inválido.' }, { status: 400 });
 
-  const acesso = await autorizar(sessao, caminho);
+  const acesso = await autorizarGravacao(sessao, caminho);
   if ('erro' in acesso) return negar(acesso);
   // O modo de consulta já foi conferido em preparar (o link vale 60 s); recusar aqui não tiraria o arquivo do R2.
 
+  const espera = caminhoDeEspera(sessao.userId, caminho);
   const { data: reserva, error: reservaErr } = await sessao.admin
     .from('armazenamento_objetos')
-    .select('bytes, confirmado')
-    .eq('caminho', caminho)
+    .select('bytes')
+    .eq('caminho', espera)
     .maybeSingle();
   if (reservaErr) return falha(reservaErr, 'Falha ao conferir o envio.');
   if (!reserva) return NextResponse.json({ erro: 'Envio não encontrado. Tente de novo.' }, { status: 400 });
 
-  let real = 0;
   try {
-    real = await tamanhoNoR2(caminho);
+    // Confere o tamanho antes de baixar: o limite de cada tipo é no máximo 10 MB.
+    const real = await tamanhoNoR2(espera);
+    if (real <= 0) return NextResponse.json({ erro: 'O envio não chegou ao armazenamento.' }, { status: 400 });
+    if (real > Number(reserva.bytes) || real > regra.maximo) {
+      await descartar(sessao.admin, espera);
+      return NextResponse.json({ erro: 'O arquivo enviado é maior que o permitido.' }, { status: 413 });
+    }
+    const lido = await lerDoR2(espera);
+    if (!lido) return NextResponse.json({ erro: 'O envio não chegou ao armazenamento.' }, { status: 400 });
+    if (!conteudoServe(caminho, lido)) {
+      await descartar(sessao.admin, espera);
+      return NextResponse.json({ erro: 'O conteúdo do arquivo não corresponde ao tipo informado.' }, { status: 415 });
+    }
+    if (!podeTrocar(caminho) && await jaExiste(sessao.admin, caminho)) {
+      await descartar(sessao.admin, espera);
+      return negar(JA_EXISTE);
+    }
+    // Grava os mesmos bytes que acabou de conferir. Até aqui o arquivo antigo não foi tocado.
+    await gravarNoR2(caminho, lido.bytes, tipoLimpo(lido.contentType));
+    const { error } = await sessao.admin.from('armazenamento_objetos').upsert({
+      caminho,
+      clinica_id: acesso.clinicaId,
+      bytes: lido.bytes.byteLength,
+      confirmado: true,
+      usuario_id: sessao.userId,
+      atualizado_em: new Date().toISOString(),
+    }, { onConflict: 'caminho' });
+    if (error) return falha(error, 'Falha ao registrar o arquivo.');
+    await descartar(sessao.admin, espera);
   } catch (err) {
     return falha(err, 'Falha ao conferir o arquivo.');
   }
-  if (real <= 0) return NextResponse.json({ erro: 'O envio não chegou ao armazenamento.' }, { status: 400 });
-
-  if (real > Number(reserva.bytes) || real > regra.maximo) {
-    await descartar(sessao.admin, caminho);
-    return NextResponse.json({ erro: 'O arquivo enviado é maior que o permitido.' }, { status: 413 });
-  }
-
-  let confere = false;
-  try {
-    confere = await conteudoNoR2Confere(caminho);
-  } catch (err) {
-    return falha(err, 'Falha ao conferir o arquivo.');
-  }
-  if (!confere) {
-    await descartar(sessao.admin, caminho);
-    return NextResponse.json({ erro: 'O conteúdo do arquivo não corresponde ao tipo informado.' }, { status: 415 });
-  }
-
-  const { error } = await sessao.admin
-    .from('armazenamento_objetos')
-    .update({ bytes: real, confirmado: true, atualizado_em: new Date().toISOString() })
-    .eq('caminho', caminho);
-  if (error) return falha(error, 'Falha ao registrar o arquivo.');
 
   // A foto nova já está no privado: a cópia de antes da mudança não fica aberta no bucket público.
   if (CAMINHO_FOTO_PACIENTE.test(caminho)) {
@@ -386,12 +439,19 @@ async function apagar(sessao: Sessao, body: Corpo) {
   const caminhos = Array.isArray(body.caminhos) ? body.caminhos.map(String).slice(0, 50) : [];
   if (!caminhos.length) return NextResponse.json({ erro: 'Nenhum arquivo informado.' }, { status: 400 });
 
+  // Confere todos antes de apagar o primeiro: recusa no meio deixaria parte dos arquivos sem volta.
+  const clinicas = new Set<number>();
   for (const caminho of caminhos) {
-    const acesso = await autorizar(sessao, caminho);
+    const acesso = await autorizarGravacao(sessao, caminho);
     if ('erro' in acesso) return negar(acesso);
-    const barrada = await barradaPelaAssinatura(sessao, acesso.clinicaId);
+    if (acesso.clinicaId != null) clinicas.add(acesso.clinicaId);
+  }
+  for (const clinicaId of clinicas) {
+    const barrada = await barradaPelaAssinatura(sessao, clinicaId);
     if (barrada) return barrada;
+  }
 
+  for (const caminho of caminhos) {
     if (r2Configurado()) {
       try {
         await apagarDoR2(caminho);
@@ -399,12 +459,13 @@ async function apagar(sessao: Sessao, body: Corpo) {
         return falha(err, 'Não foi possível apagar o arquivo.');
       }
     }
-    if (caminho.startsWith('avatares/')) {
-      await sessao.admin.storage.from('avatars').remove([caminho.slice('avatares/'.length)]);
-    } else {
-      await sessao.admin.storage.from('arquivos_ortus').remove([caminho]);
-    }
-    await sessao.admin.from('armazenamento_objetos').delete().eq('caminho', caminho);
+    // Cópia de antes do R2 (ou o próprio arquivo, sem R2). Se ela ficasse, a leitura cairia nela. Não haver cópia não é erro.
+    const { error: erroStorage } = caminho.startsWith('avatares/')
+      ? await sessao.admin.storage.from('avatars').remove([caminho.slice('avatares/'.length)])
+      : await sessao.admin.storage.from('arquivos_ortus').remove([caminho]);
+    if (erroStorage && !/not found/i.test(erroStorage.message)) return falha(erroStorage, 'Não foi possível apagar o arquivo.');
+    const { error } = await sessao.admin.from('armazenamento_objetos').delete().eq('caminho', caminho);
+    if (error) return falha(error, 'Falha ao tirar o arquivo da conta de espaço.');
   }
 
   return NextResponse.json({ ok: true });
@@ -413,8 +474,13 @@ async function apagar(sessao: Sessao, body: Corpo) {
 type Lido = { bytes: Uint8Array; contentType: string };
 
 export async function lerArquivoPrivado(sessao: Sessao, caminho: string): Promise<Recusa | Lido> {
-  const acesso = await autorizarClinica(sessao, caminho);
-  if ('erro' in acesso) return acesso;
+  try {
+    const acesso = await autorizarClinica(sessao, caminho, 'ler');
+    if ('erro' in acesso) return acesso;
+  } catch (err) {
+    await registrarFalha({ origem: 'api/armazenamento/ler', extra: { etapa: 'permissao' } }, err);
+    return { erro: ERRO_INTERNO, status: 500 };
+  }
   const lido = await lerBytes(sessao.admin, caminho);
   if ('erro' in lido) return lido;
   return { bytes: lido.bytes, contentType: tipoSeguroParaServir(caminho, lido.contentType) || 'application/octet-stream' };
@@ -435,11 +501,15 @@ export async function lerArquivoPublico(caminho: string): Promise<Recusa | Lido>
  */
 async function lerBytes(admin: Admin, caminho: string, publico = false): Promise<Recusa | Lido> {
   if (r2Configurado()) {
-    const { data: registro } = await admin
+    const { data: registro, error: erroRegistro } = await admin
       .from('armazenamento_objetos')
       .select('caminho, confirmado')
       .eq('caminho', caminho)
       .maybeSingle();
+    if (erroRegistro) {
+      await registrarFalha({ origem: 'api/armazenamento/ler', extra: { etapa: 'registro', publico } }, erroRegistro);
+      return { erro: ERRO_INTERNO, status: 500 };
+    }
     if (registro && !registro.confirmado) return { erro: 'Arquivo indisponível.', status: 404 };
     if (!registro && publico) return { erro: 'Não encontrado.', status: 404 };
     if (registro) {

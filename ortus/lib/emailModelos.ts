@@ -80,7 +80,7 @@ export function emailConviteClinica(d: { convidadoNome?: string | null; convidan
     paragrafos: [
       `${d.convidanteNome} convidou você para participar de ${onde}${d.cargo ? `, como ${d.cargo}` : ''}.`,
       ...(d.mensagem ? [`Mensagem de ${primeiroNome(d.convidanteNome) || 'quem convidou'}: "${d.mensagem.slice(0, 500)}"`] : []),
-      'Para aceitar, abra o convite pelo botão abaixo, já com a sua conta do Ortus: o link confirma que este e-mail é seu e só funciona com ele. Depois é só responder em Mensagens. O convite vale por 14 dias, e aceitar não remove você das clínicas em que já trabalha.',
+      'Para aceitar, abra o convite pelo botão abaixo, já com a sua conta do Ortus: o link confirma que este e-mail é seu e só funciona com ele. Depois é só responder em Meu perfil. O convite vale por 14 dias, e aceitar não remove você das clínicas em que já trabalha.',
     ],
     botao: d.linkConvite ? { rotulo: 'Abrir o convite', url: d.linkConvite } : null,
     nota: 'Se você não conhece quem enviou, basta recusar ou ignorar este e-mail.',
@@ -228,7 +228,27 @@ export function emailAlertaOperacao(d: { voltou: boolean; itens: string[]; orige
     titulo: d.voltou ? 'Operação normalizada' : 'Algo parou no servidor',
     paragrafos: d.voltou ? ['Os itens que estavam parados voltaram a responder.'] : d.itens,
     botao: d.origem ? { rotulo: 'Abrir a saúde do sistema', url: `${d.origem}/super-admin?aba=operacao` } : null,
-    nota: 'Você recebe este aviso uma vez quando algo para e outra quando volta.',
+    nota: d.voltou ? undefined : 'Este aviso volta uma vez por dia enquanto o problema durar. Quando acabar, chega outro dizendo que voltou.',
+  });
+}
+
+/** Aviso para os donos: o que falta configurar e não impede o Ortus de funcionar. Sai uma vez por item. */
+export function emailConfiguracaoIncompleta(d: { itens: string[]; origem: string }): EmailPronto {
+  return montar(`[Ortus] Configuração do servidor: ${d.itens.length} ${d.itens.length === 1 ? 'ponto a completar' : 'pontos a completar'}`, {
+    titulo: 'Falta completar a configuração',
+    paragrafos: d.itens,
+    botao: d.origem ? { rotulo: 'Abrir a saúde do sistema', url: `${d.origem}/super-admin?aba=operacao` } : null,
+    nota: 'O Ortus continua funcionando. Este aviso não se repete; a lista fica no painel até ser resolvida.',
+  });
+}
+
+/** Alerta para os donos: pagamento a conferir, compra sem conta ou acesso que não saiu. Sem nome nem e-mail do cliente. */
+export function emailAlertaCobranca(d: { itens: string[]; origem: string }): EmailPronto {
+  return montar(`[Ortus] Cobrança: ${d.itens.length === 1 ? 'um caso precisa' : `${d.itens.length} casos precisam`} de você`, {
+    titulo: 'Um pagamento precisa de conferência',
+    paragrafos: d.itens,
+    botao: d.origem ? { rotulo: 'Abrir as assinaturas', url: `${d.origem}/super-admin?aba=assinaturas` } : null,
+    nota: 'Este aviso volta uma vez por dia até o caso ser resolvido no painel.',
   });
 }
 

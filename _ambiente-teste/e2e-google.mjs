@@ -1,7 +1,8 @@
 // Google Agenda — ponta a ponta (precisa do app em :3000 e do ambiente de teste
 // com o Google falso em /google). Cobre a tela de Integrações, conectar pelo
-// consentimento, enviar/remarcar/cancelar, Google fora do ar, horários
-// ocupados lidos do Google e desligar.
+// consentimento (só o navegador que começou), enviar/remarcar/cancelar/excluir,
+// duas telas enviando juntas, Google fora do ar, horários ocupados lidos do
+// Google, permissão retirada, desligar e ligar de novo.
 import { APP, SEGREDO_CRON, api, entrar, env, fim, ok, secao, sql } from './util.mjs';
 
 const GOOGLE = `${env.NEXT_PUBLIC_SUPABASE_URL}/google`;
@@ -15,6 +16,23 @@ const rotinaRapida = async () => {
 const CONTA = 'ana.e2e@google.test';
 const eventosDaConta = async () => (await estadoGoogle()).eventos?.[CONTA] || [];
 const eventoDe = async (agendamentoId) => (await eventosDaConta()).find((e) => e.extendedProperties?.private?.ortus_agendamento === String(agendamentoId));
+const vivos = (lista) => lista.filter((e) => e.status !== 'cancelled');
+/** O cookie que prende a volta do Google ao navegador que começou. */
+const cookieDe = (resposta) => (resposta.cabecalhos.get('set-cookie') || '').split(';')[0];
+/** Vai ao consentimento do Google, aceita e volta para o Ortus como o navegador voltaria. */
+async function conectarComo(quem, conta, extra = '') {
+  const con = await api(quem, '/api/google/conectar', { metodo: 'POST', corpo: {} });
+  const ida = await fetch(`${con.dados.url}&auto=1&conta=${encodeURIComponent(conta)}${extra}`, { redirect: 'manual' });
+  return fetch(ida.headers.get('location') || `${APP}/`, { redirect: 'manual', headers: { cookie: cookieDe(con) } });
+}
+/** Espera algo que o servidor termina depois de responder. */
+async function ate(condicao, segundos = 15) {
+  for (let i = 0; i < segundos * 2; i += 1) {
+    if (await condicao()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return false;
+}
 const diaUtc = (dias, hora, minuto = 0) => {
   const d = new Date(Date.now() + dias * 86_400_000);
   d.setUTCHours(hora, minuto, 0, 0);
@@ -84,6 +102,10 @@ try {
   const voltaRecusa = await fetch(`${APP}/api/google/retorno?error=access_denied&state=${estadoRecusa}`, { redirect: 'manual' });
   ok('recusar no Google volta ao perfil avisando', voltaRecusa.status === 303 && /\/perfil\?google=recusado$/.test(voltaRecusa.headers.get('location') || ''), voltaRecusa.headers.get('location'));
 
+  const semMarcar = await conectarComo(ana, 'ana.sem.agenda@google.test', '&sem_agenda=1');
+  const [{ n: pelaMetade }] = await sql(`SELECT count(*)::int AS n FROM google_conexoes WHERE profissional_id = $1`, [profAnaId]);
+  ok('quem não marca a permissão da agenda no Google volta sabendo disso, e nada fica ligado', /\/perfil\?google=sem_agenda$/.test(semMarcar.headers.get('location') || '') && pelaMetade === 0, semMarcar.headers.get('location'));
+
   const con = await api(ana, '/api/google/conectar', { metodo: 'POST', corpo: {} });
   const urlAuth = new URL(con.dados?.url || 'http://x/');
   const estado = urlAuth.searchParams.get('state') || '';
@@ -93,14 +115,21 @@ try {
   const [estadoGuardado] = await sql(`SELECT count(*)::int AS n FROM google_oauth_estados WHERE estado_hash = encode(sha256(convert_to($1, 'UTF8')), 'hex')`, [estado]);
   const [estadoClaro] = await sql(`SELECT count(*)::int AS n FROM google_oauth_estados WHERE estado_hash = $1`, [estado]);
   ok('o state fica guardado só em hash', estadoGuardado.n === 1 && estadoClaro.n === 0);
-  ok('estado inventado não conecta', /google=erro/.test((await fetch(`${APP}/api/google/retorno?code=abc&state=${'x'.repeat(43)}`, { redirect: 'manual' })).headers.get('location') || ''));
+  const inventado = 'x'.repeat(43);
+  ok('estado inventado não conecta, nem com o cookie igual',
+    /google=erro/.test((await fetch(`${APP}/api/google/retorno?code=abc&state=${inventado}`, { redirect: 'manual', headers: { cookie: `ortus_google_estado=${inventado}` } })).headers.get('location') || ''));
+  const biscoito = con.cabecalhos.get('set-cookie') || '';
+  ok('o cookie da volta é só do servidor e dura 10 minutos', biscoito.startsWith(`ortus_google_estado=${estado}`) && /HttpOnly/i.test(biscoito) && /SameSite=lax/i.test(biscoito) && /Max-Age=600/i.test(biscoito), biscoito);
   const tokensAntes = (await estadoGoogle()).tokens;
   const consentimento = await fetch(`${con.dados.url}&auto=1&conta=${encodeURIComponent(CONTA)}`, { redirect: 'manual' });
   const voltaGoogle = consentimento.headers.get('location') || '';
   ok('o Google devolve o código para a URI cadastrada', consentimento.status === 302 && voltaGoogle.startsWith(`${APP}/api/google/retorno?`), voltaGoogle);
-  const retorno = await fetch(voltaGoogle, { redirect: 'manual' });
+  const outroNavegador = await fetch(voltaGoogle, { redirect: 'manual' });
+  const [{ n: semConexaoAinda }] = await sql(`SELECT count(*)::int AS n FROM google_conexoes WHERE profissional_id = $1`, [profAnaId]);
+  ok('o mesmo endereço de volta, aberto em outro navegador, não conecta', /google=erro/.test(outroNavegador.headers.get('location') || '') && semConexaoAinda === 0, outroNavegador.headers.get('location'));
+  const retorno = await fetch(voltaGoogle, { redirect: 'manual', headers: { cookie: cookieDe(con) } });
   ok('o retorno conecta e volta ao perfil', retorno.status === 303 && /\/perfil\?google=conectado$/.test(retorno.headers.get('location') || ''), `${retorno.status} ${retorno.headers.get('location')}`);
-  const repetido = await fetch(voltaGoogle, { redirect: 'manual' });
+  const repetido = await fetch(voltaGoogle, { redirect: 'manual', headers: { cookie: cookieDe(con) } });
   ok('o mesmo retorno não serve duas vezes', /google=erro/.test(repetido.headers.get('location') || ''), repetido.headers.get('location'));
   const st1 = await api(ana, '/api/google/status');
   ok('o perfil mostra a conta conectada', st1.dados?.conectado === true && st1.dados.ativo === true && st1.dados.email === CONTA, JSON.stringify(st1.dados));
@@ -111,11 +140,10 @@ try {
   ok('a conexão é de cada profissional: a recepção continua desconectada', statusBia.dados?.conectado === false, JSON.stringify(statusBia.dados));
 
   secao('Enviar, remarcar e cancelar');
-  const [{ n: enfileirados }] = await sql(`SELECT count(*)::int AS n FROM google_fila WHERE clinica_id = $1`, [cA]);
-  ok('ao conectar, as próximas consultas da Ana entram na fila', enfileirados > 0, String(enfileirados));
-  await esvaziarFila();
-  const [{ n: enviadosSeed }] = await sql(`SELECT count(*)::int AS n FROM google_eventos WHERE profissional_id = $1 AND estado = 'enviado'`, [profAnaId]);
-  ok('as consultas já marcadas foram para o Google', enviadosSeed > 0 && (await eventosDaConta()).length === enviadosSeed, `${enviadosSeed} / ${(await eventosDaConta()).length}`);
+  const enviadas = async () => Number((await sql(`SELECT count(*)::int AS n FROM google_eventos WHERE profissional_id = $1 AND estado = 'enviado'`, [profAnaId]))[0].n);
+  const [{ n: futuras }] = await sql(`SELECT count(*)::int AS n FROM agendamentos WHERE profissional_id = $1 AND data_hora >= now() - interval '1 day' AND status <> 'cancelado' AND coalesce(tipo_registro, '') <> 'debito_manual'`, [profAnaId]);
+  ok('as consultas já marcadas vão para o Google sozinhas, sem ninguém salvar nada', futuras > 0 && await ate(async () => (await enviadas()) === futuras), `${await enviadas()} de ${futuras}`);
+  ok('um evento para cada uma', (await eventosDaConta()).length === futuras, `${(await eventosDaConta()).length} de ${futuras}`);
 
   const inicio = diaUtc(1, 12, 50);
   const novo = await marcar({ data_hora: inicio, duracao_minutos: 45, procedimento: 'Limpeza', observacoes: 'e2e: alergia a dipirona', valor: 987.65, valor_final: 987.65 });
@@ -148,6 +176,15 @@ try {
   const cancelado = await eventoDe(novo.data.id);
   const [estadoCancelado] = await sql(`SELECT estado FROM google_eventos WHERE agendamento_id = $1`, [novo.data.id]);
   ok('cancelar tira o evento do Google', cancelado?.status === 'cancelled' && estadoCancelado?.estado === 'removido', JSON.stringify({ g: cancelado?.status, e: estadoCancelado }));
+
+  const duas = await marcar({ data_hora: diaUtc(2, 15, 50), procedimento: 'Limpeza' });
+  await Promise.all([api(ana, '/api/google/empurrar', { metodo: 'POST', corpo: {} }), api(bia, '/api/google/empurrar', { metodo: 'POST', corpo: {} }), rotinaRapida()]);
+  await esvaziarFila(bia);
+  const iguais = (await eventosDaConta()).filter((e) => e.extendedProperties?.private?.ortus_agendamento === String(duas.data?.id));
+  ok('duas telas e a rotina enviando juntas criam um evento só', iguais.length === 1, String(iguais.length));
+  await sql(`DELETE FROM agendamentos WHERE id = $1`, [duas.data.id]);
+  await esvaziarFila(bia);
+  ok('excluir a consulta tira o evento do Google', (await eventoDe(duas.data.id))?.status === 'cancelled', JSON.stringify(await eventoDe(duas.data.id)));
 
   secao('Google fora do ar');
   await falhaGoogle(true);
@@ -188,13 +225,22 @@ try {
   ok('os eventos que a própria Ortus criou não viram bloqueio', bloq.data?.length === 1);
   const blDani = await dani.c.from('google_bloqueios').select('id').eq('profissional_id', profAnaId);
   ok('outra clínica não vê os horários da Ana', !blDani.error && blDani.data.length === 0);
-  const [{ sync }] = await sql(`SELECT sync_token IS NOT NULL AS sync FROM google_conexoes WHERE profissional_id = $1`, [profAnaId]);
-  const inicioExt2 = diaUtc(5, 17, 0);
-  await google('/_teste/externo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: CONTA, inicio: inicioExt2, fim: diaUtc(5, 18, 0) }) });
-  await sql(`UPDATE google_conexoes SET ultima_leitura_em = NULL WHERE profissional_id = $1`, [profAnaId]);
-  await rotinaRapida();
-  const [{ n: doisBloq }] = await sql(`SELECT count(*)::int AS n FROM google_bloqueios WHERE profissional_id = $1`, [profAnaId]);
-  ok('as leituras seguintes são só do que mudou (syncToken) e somam', sync === true && doisBloq === 2, JSON.stringify({ sync, doisBloq }));
+  const externo = (dados) => google('/_teste/externo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: CONTA, ...dados }) });
+  const relerGoogle = async () => {
+    await sql(`UPDATE google_conexoes SET ultima_leitura_em = NULL WHERE profissional_id = $1`, [profAnaId]);
+    await rotinaRapida();
+    return sql(`SELECT inicio, fim FROM google_bloqueios WHERE profissional_id = $1 ORDER BY inicio`, [profAnaId]);
+  };
+  const repetido3 = await externo({ inicio: diaUtc(5, 17, 0), fim: diaUtc(5, 18, 0), repetir: 3 });
+  await externo({ dia: diaUtc(20, 12).slice(0, 10) });
+  await externo({ inicio: diaUtc(6, 20, 0), fim: diaUtc(6, 21, 0), livre: true });
+  await google('/_teste/pagina?tamanho=2');
+  const ocupados = await relerGoogle();
+  await google('/_teste/pagina?tamanho=250');
+  ok('a leitura seguinte traz tudo: o repetido em cada dia, o dia inteiro, e o que está livre não ocupa', ocupados.length === 5, JSON.stringify(ocupados));
+  ok('o dia inteiro vale de meia-noite a meia-noite de Brasília', Date.parse(ocupados[4]?.fim) - Date.parse(ocupados[4]?.inicio) === 86_400_000 && new Date(ocupados[4].inicio).getUTCHours() === 3, JSON.stringify(ocupados[4]));
+  await google(`/_teste/externo?conta=${encodeURIComponent(CONTA)}&id=${repetido3.id}`, { method: 'DELETE' });
+  ok('o que foi apagado no Google libera o horário aqui', (await relerGoogle()).length === 2);
   const pref = await api(ana, '/api/google/preferencias', { metodo: 'POST', corpo: { bloquear_horarios: false } });
   const [{ n: semBloq }] = await sql(`SELECT count(*)::int AS n FROM google_bloqueios WHERE profissional_id = $1`, [profAnaId]);
   ok('desligar "ocupar meu horário" libera a agenda na hora', pref.status === 200 && semBloq === 0, String(semBloq));
@@ -203,21 +249,55 @@ try {
   const [{ n: aindaSem }] = await sql(`SELECT count(*)::int AS n FROM google_bloqueios WHERE profissional_id = $1`, [profAnaId]);
   ok('e a rotina não volta a bloquear', aindaSem === 0, String(aindaSem));
 
+  secao('Permissão retirada no Google');
+  await google(`/_teste/retirar?conta=${encodeURIComponent(CONTA)}`);
+  const semAcesso = await marcar({ data_hora: diaUtc(8, 12, 50), procedimento: 'Limpeza' });
+  const naRotina = await rotinaRapida();
+  const stRetirado = await api(ana, '/api/google/status');
+  const [evRetirado] = await sql(`SELECT estado, ultimo_erro FROM google_eventos WHERE agendamento_id = $1`, [semAcesso.data?.id]);
+  const [{ n: presas }] = await sql(`SELECT count(*)::int AS n FROM google_fila WHERE agendamento_id = $1`, [semAcesso.data?.id]);
+  ok('o perfil diz que o acesso foi retirado', stRetirado.dados?.conectado === true && stRetirado.dados.ativo === false && /retirado/.test(stRetirado.dados.ultimo_erro || ''), JSON.stringify(stRetirado.dados));
+  ok('a consulta fica avisada e a rotina não insiste nem conta como falha dela', naRotina.dados?.ok === true && evRetirado?.estado === 'falha' && /retirado/.test(evRetirado.ultimo_erro || '') && presas === 0, JSON.stringify({ r: naRotina.dados, evRetirado, presas }));
+  const depoisDaRetirada = await marcar({ data_hora: diaUtc(9, 12, 50), procedimento: 'Avaliação' });
+  await rotinaRapida();
+  const [evDepois] = await sql(`SELECT estado, ultimo_erro FROM google_eventos WHERE agendamento_id = $1`, [depoisDaRetirada.data?.id]);
+  ok('a que se marca depois da retirada também fica avisada, com o motivo', evDepois?.estado === 'falha' && /retirado/.test(evDepois.ultimo_erro || ''), JSON.stringify(evDepois ?? 'nada anotado'));
+  const deNovo = await conectarComo(ana, CONTA);
+  ok('conectar de novo manda as que faltavam', /google=conectado/.test(deNovo.headers.get('location') || '')
+    && await ate(async () => Boolean(await eventoDe(semAcesso.data?.id)) && Boolean(await eventoDe(depoisDaRetirada.data?.id))), deNovo.headers.get('location'));
+
   secao('Desligar');
+  const antesDeDesligar = vivos(await eventosDaConta()).length;
   const des = await api(ana, '/api/google/desconectar', { metodo: 'POST', corpo: {} });
   const st2 = await api(ana, '/api/google/status');
   const [{ n: semConexao }] = await sql(`SELECT count(*)::int AS n FROM google_conexoes WHERE profissional_id = $1`, [profAnaId]);
   ok('desligar apaga a conexão', des.status === 200 && st2.dados?.conectado === false && semConexao === 0, JSON.stringify(st2.dados));
   ok('e revoga o acesso no Google', (await estadoGoogle()).tokens === tokensAntes, String((await estadoGoogle()).tokens));
+  ok('os eventos que já estavam lá ficam, como a tela avisa', vivos(await eventosDaConta()).length === antesDeDesligar);
   const depoisDeDesligar = await marcar({ data_hora: diaUtc(6, 12, 50), procedimento: 'Limpeza' });
   const [{ n: filaDepois }] = await sql(`SELECT count(*)::int AS n FROM google_fila WHERE agendamento_id = $1`, [depoisDeDesligar.data?.id]);
   ok('as consultas seguintes não vão mais para o Google', !depoisDeDesligar.error && filaDepois === 0, String(filaDepois));
 
+  secao('Ligar de novo');
+  await bia.c.from('agendamentos').update({ status: 'cancelado' }).eq('id', semAcesso.data.id);
+  await conectarComo(ana, CONTA);
+  ok('a consulta marcada enquanto estava desligado vai', await ate(async () => Boolean(await eventoDe(depoisDeDesligar.data?.id))));
+  ok('a cancelada nesse meio-tempo sai do Google', await ate(async () => (await eventoDe(semAcesso.data.id))?.status === 'cancelled'), JSON.stringify(await eventoDe(semAcesso.data.id)));
+  const porConsulta = vivos(await eventosDaConta()).map((e) => e.extendedProperties?.private?.ortus_agendamento).filter(Boolean);
+  ok('nenhuma consulta ficou com dois eventos', new Set(porConsulta).size === porConsulta.length, porConsulta.join(' '));
+
+  secao('Pessoa desligada da clínica');
+  await sql(`UPDATE profissionais SET ativo = false WHERE id = $1`, [profAnaId]);
+  await rotinaRapida();
+  ok('desativar a pessoa tira as consultas futuras do Google dela', vivos(await eventosDaConta()).filter((e) => e.extendedProperties && Date.parse(e.start.dateTime) > Date.now()).length === 0);
+  await sql(`UPDATE profissionais SET ativo = true WHERE id = $1`, [profAnaId]);
+  await rotinaRapida();
+  ok('reativar traz de volta', Boolean(await eventoDe(depoisDeDesligar.data?.id)) && (await eventoDe(depoisDeDesligar.data.id)).status === 'confirmed');
+  await api(ana, '/api/google/desconectar', { metodo: 'POST', corpo: {} });
+
   secao('Conectar de novo com outra conta');
   const CONTA2 = 'ana.outra@google.test';
-  const con2 = await api(ana, '/api/google/conectar', { metodo: 'POST', corpo: {} });
-  const ida2 = await fetch(`${con2.dados.url}&auto=1&conta=${encodeURIComponent(CONTA2)}`, { redirect: 'manual' });
-  const volta2 = await fetch(ida2.headers.get('location') || `${APP}/`, { redirect: 'manual' });
+  const volta2 = await conectarComo(ana, CONTA2);
   ok('a Ana conecta outra conta do Google', /google=conectado/.test(volta2.headers.get('location') || '') && (await api(ana, '/api/google/status')).dados?.email === CONTA2);
   const terceira = await marcar({ data_hora: diaUtc(7, 12, 50), procedimento: 'Limpeza' });
   // A rotina rápida é outra rota (outra cópia do módulo) e leu a conta antiga há pouco.
@@ -230,11 +310,13 @@ try {
   ok('e desliga de novo', desliga2.status === 200 && (await estadoGoogle()).tokens === tokensAntes);
 } finally {
   await falhaGoogle(false).catch(() => undefined);
+  await sql(`UPDATE profissionais SET ativo = true WHERE id = $1 AND ativo = false`, [profAnaId]);
   if (criados.length) {
     await sql(`DELETE FROM google_fila WHERE agendamento_id = ANY($1::bigint[])`, [criados]);
     await sql(`DELETE FROM google_eventos WHERE agendamento_id = ANY($1::bigint[])`, [criados]);
     await sql(`DELETE FROM agendamentos WHERE id = ANY($1::bigint[])`, [criados]);
   }
+  await sql(`DELETE FROM google_eventos WHERE profissional_id = $1`, [profAnaId]);
   await sql(`DELETE FROM google_conexoes WHERE profissional_id = $1`, [profAnaId]);
   await sql(`DELETE FROM google_bloqueios WHERE profissional_id = $1`, [profAnaId]);
   await sql(`DELETE FROM google_fila WHERE clinica_id = $1`, [cA]);

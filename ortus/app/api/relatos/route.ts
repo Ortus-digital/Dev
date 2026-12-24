@@ -1,12 +1,14 @@
 import { NextResponse } from 'next/server';
 import { identificarChamador, temAcessoAClinica, type Chamador } from '@/lib/chamadorApi';
-import { emailValido, enviarEmail } from '@/lib/email';
+import { emailsDosDonos } from '@/lib/alertas';
+import { enviarEmail } from '@/lib/email';
 import { emailRelato } from '@/lib/emailModelos';
 import { origemParaEmail } from '@/lib/origemApp';
 import { ERRO_INTERNO, registrarFalha } from '@/lib/registro';
 import { RELATOS_POR_HORA, validarRelato, type RespostaRelato, type TipoRelato } from '@/lib/relatos';
 
 export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 const ORIGEM = 'api/relatos';
 const JANELA_MS = 60 * 60 * 1000;
@@ -26,30 +28,6 @@ type RelatoGravado = {
 async function falhaInterna(etapa: string, erro: unknown, clinicaId: number | null = null) {
   await registrarFalha({ origem: ORIGEM, clinicaId, extra: { etapa } }, erro);
   return NextResponse.json({ error: ERRO_INTERNO }, { status: 500 });
-}
-
-function semRepetir(emails: string[]): string[] {
-  return Array.from(new Map(emails.map((email) => [email.toLowerCase(), email])).values());
-}
-
-/**
- * Quem recebe o aviso: a lista fixa de `ALERTA_EMAILS` (separada por vírgula)
- * ou, sem ela, o e-mail de login de cada dono da plataforma.
- */
-async function emailsDosDonos(admin: Admin): Promise<string[]> {
-  const fixos = (process.env.ALERTA_EMAILS || '').split(',').map((email) => email.trim()).filter(emailValido);
-  if (fixos.length > 0) return semRepetir(fixos);
-
-  const { data } = await admin.from('profissionais').select('user_id').eq('is_super_admin', true);
-  const donos = (data || []) as Array<{ user_id: string | null }>;
-  const emails = await Promise.all(
-    donos.map(async (dono) => {
-      if (!dono.user_id) return '';
-      const { data: conta } = await admin.auth.admin.getUserById(dono.user_id);
-      return conta?.user?.email || '';
-    }),
-  );
-  return semRepetir(emails.filter(emailValido));
 }
 
 /** Marca na linha o que aconteceu com o aviso. Melhor-esforço: sem a marca, o relato continua valendo. */
@@ -124,7 +102,7 @@ async function avisarDonos(chamador: Chamador, relato: RelatoGravado): Promise<b
 export async function POST(req: Request) {
   try {
     const chamador = await identificarChamador(req);
-    if (!chamador) return NextResponse.json({ error: 'Não autenticado.' }, { status: 401 });
+    if (!chamador) return NextResponse.json({ error: 'Sua sessão expirou. Entre de novo.' }, { status: 401 });
 
     const validacao = validarRelato(await req.json().catch(() => null));
     if (!validacao.ok) return NextResponse.json({ error: validacao.erro }, { status: 400 });

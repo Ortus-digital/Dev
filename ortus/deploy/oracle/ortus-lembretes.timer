@@ -1,15 +1,18 @@
 # Ortus — quando a rotina de lembretes roda.
-# Todo dia às 13:00 UTC (10h de Brasília): o mesmo horário do cron do
-# vercel.json ("0 13 * * *").
+# Três passadas por dia, às 13:00, 16:00 e 19:00 UTC (10h, 13h e 16h de
+# Brasília), as mesmas do vercel.json. A segunda e a terceira mandam o que não
+# coube na anterior e o lembrete de quem foi marcado ou remarcado depois dela.
 #
 # Ligar:  sudo systemctl enable --now ortus-lembretes.timer
 # Ver:    systemctl list-timers 'ortus-*' --no-pager
 
 [Unit]
-Description=Ortus - agenda dos lembretes de consulta (todo dia 13:00 UTC)
+Description=Ortus - agenda dos lembretes de consulta (todo dia 13, 16 e 19 h UTC)
 
 [Timer]
 OnCalendar=*-*-* 13:00:00 UTC
+OnCalendar=*-*-* 16:00:00 UTC
+OnCalendar=*-*-* 19:00:00 UTC
 # Se a máquina estava desligada na hora, roda assim que ligar.
 Persistent=true
 AccuracySec=1min

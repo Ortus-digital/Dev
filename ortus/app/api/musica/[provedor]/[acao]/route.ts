@@ -90,8 +90,15 @@ export async function GET(req: Request, ctx: { params: Promise<{ provedor: strin
   const noAplicativo = process.env.ORTUS_DESKTOP === '1';
 
   if (acao === 'iniciar') {
-    const inicio = comecarConexao(provedor, origem);
     const formato = new URL(req.url).searchParams.get('formato');
+    // O Spotify e o Google só devolvem para o endereço cadastrado neles, que é o da porta 3000.
+    const porta = process.env.ORTUS_LOCAL_PORTA;
+    if (noAplicativo && porta && porta !== '3000') {
+      const frase = 'Outro programa está usando a porta 3000 deste computador. Feche-o e abra o Ortus de novo para conectar a música.';
+      if (formato === 'json') return NextResponse.json({ erro: 'porta-ocupada', mensagem: frase }, { status: 409 });
+      return paginaNoNavegador('Não deu para conectar agora', frase);
+    }
+    const inicio = comecarConexao(provedor, origem);
     if (!inicio) {
       if (formato === 'json') return NextResponse.json({ erro: 'nao-configurado' }, { status: 400 });
       return painel(origem, `som=erro&motivo=${provedor}`);

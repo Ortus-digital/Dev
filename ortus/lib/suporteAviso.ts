@@ -20,7 +20,7 @@ import { enviarEmail } from '@/lib/email';
 import { emailSuporteMensagem } from '@/lib/emailModelos';
 import { origemParaEmail } from '@/lib/origemApp';
 import { registrarFalha } from '@/lib/registro';
-import { emailsDosDonos } from '@/lib/vigia';
+import { emailsDosDonos } from '@/lib/alertas';
 
 type Admin = ReturnType<typeof createSupabaseAdmin>;
 
@@ -49,7 +49,8 @@ export function precisaAvisar(c: Pick<Conversa, 'ultima_da_clinica_em' | 'ortus_
   return agora - ms(c.avisado_em) >= INTERVALO_AVISO_MS;
 }
 
-export async function avisarSuportePendentes(admin: Admin, opts: { conversaId?: string } = {}): Promise<ResultadoAviso> {
+/** `ate` = instante (ms) em que para de começar e-mails; o que sobrar vai na próxima chamada. */
+export async function avisarSuportePendentes(admin: Admin, opts: { conversaId?: string; ate?: number } = {}): Promise<ResultadoAviso> {
   const agora = Date.now();
   const resultado: ResultadoAviso = { verificadas: 0, avisadas: 0, olhando: false, falhas: 0 };
 
@@ -89,12 +90,18 @@ export async function avisarSuportePendentes(admin: Admin, opts: { conversaId?: 
 
   const origem = origemParaEmail();
   for (const c of pendentes) {
+    if (opts.ate && Date.now() >= opts.ate) break;
     // Reserva antes de enviar: só quem conseguir trocar o avisado_em manda o e-mail.
     const limite = new Date(agora - INTERVALO_AVISO_MS).toISOString();
     let reserva = admin.from('suporte_conversas').update({ avisado_em: new Date(agora).toISOString() }).eq('id', c.id);
     reserva = c.avisado_em ? reserva.eq('avisado_em', c.avisado_em).lt('avisado_em', limite) : reserva.is('avisado_em', null);
-    const { data: reservada } = await reserva.select('id');
-    if (!reservada || reservada.length === 0) continue;
+    const { data: reservada, error: erroReserva } = await reserva.select('id');
+    if (erroReserva) {
+      resultado.falhas += 1;
+      await registrarFalha({ origem: 'suporte/aviso', clinicaId: c.clinica_id, extra: { etapa: 'reserva' } }, erroReserva);
+      continue;
+    }
+    if (!reservada?.length) continue;
 
     const nome = (Array.isArray(c.clinicas) ? c.clinicas[0]?.nome : c.clinicas?.nome) || `Clínica ${c.clinica_id}`;
     const pronto = emailSuporteMensagem({ clinica: nome, url: origem ? `${origem}/super-admin?aba=suporte&conversa=${c.id}` : '' });

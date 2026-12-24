@@ -57,6 +57,9 @@ export function clienteR2() {
   return cliente;
 }
 
+/** Sem limite, um R2 que não responde seguraria a rota até a hospedagem encerrar a função. Vale com as novas tentativas dentro. */
+const prazo = () => ({ abortSignal: AbortSignal.timeout(20_000) });
+
 export function urlPublicaR2(caminho: string) {
   const base = process.env.R2_PUBLIC_URL?.replace(/\/$/, '');
   if (!base) return urlProxyPublica(caminho);
@@ -84,9 +87,20 @@ export async function urlDeEnvio(caminho: string, contentType: string, tamanho: 
   });
 }
 
+/** Grava pelo servidor (o navegador usa `urlDeEnvio`). */
+export async function gravarNoR2(caminho: string, bytes: Uint8Array, contentType: string) {
+  await clienteR2().send(new PutObjectCommand({
+    Bucket: bucketDe(caminho),
+    Key: caminho,
+    Body: bytes,
+    ContentType: contentType,
+    ContentLength: bytes.byteLength,
+  }), prazo());
+}
+
 export async function tamanhoNoR2(caminho: string) {
   try {
-    const head = await clienteR2().send(new HeadObjectCommand({ Bucket: bucketDe(caminho), Key: caminho }));
+    const head = await clienteR2().send(new HeadObjectCommand({ Bucket: bucketDe(caminho), Key: caminho }), prazo());
     return Number(head.ContentLength || 0);
   } catch (err) {
     if (objetoAusente(err)) return 0;
@@ -96,7 +110,7 @@ export async function tamanhoNoR2(caminho: string) {
 
 async function lerDoBucket(bucket: string, caminho: string) {
   try {
-    const obj = await clienteR2().send(new GetObjectCommand({ Bucket: bucket, Key: caminho }));
+    const obj = await clienteR2().send(new GetObjectCommand({ Bucket: bucket, Key: caminho }), prazo());
     const bytes = await obj.Body?.transformToByteArray();
     if (!bytes) return null;
     return { bytes, contentType: obj.ContentType || 'application/octet-stream' };
@@ -113,25 +127,9 @@ export async function lerDoR2(caminho: string) {
   return antigo ? lerDoBucket(antigo, caminho) : null;
 }
 
-/** Só os primeiros bytes e o tipo gravado, para conferir a assinatura sem baixar tudo. */
-export async function inicioNoR2(caminho: string, bytes: number) {
-  try {
-    const obj = await clienteR2().send(new GetObjectCommand({
-      Bucket: bucketDe(caminho),
-      Key: caminho,
-      Range: `bytes=0-${bytes - 1}`,
-    }));
-    const inicio = await obj.Body?.transformToByteArray();
-    return { inicio: inicio || new Uint8Array(), contentType: obj.ContentType || '' };
-  } catch (err) {
-    if (objetoAusente(err)) return null;
-    throw err;
-  }
-}
-
 async function apagarDoBucket(bucket: string, caminho: string) {
   try {
-    await clienteR2().send(new DeleteObjectCommand({ Bucket: bucket, Key: caminho }));
+    await clienteR2().send(new DeleteObjectCommand({ Bucket: bucket, Key: caminho }), prazo());
   } catch (err) {
     if (!objetoAusente(err)) throw err;
   }

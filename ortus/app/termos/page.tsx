@@ -8,7 +8,7 @@ export default function Termos() {
         <button onClick={() => window.history.back()} className="inline-flex items-center gap-2 text-slate-400 hover:text-blue-600 font-bold mb-8 transition-colors"><ArrowLeft size={18}/> Voltar</button>
 
         <h1 className="text-3xl font-black text-slate-900 mb-2">Termos de Uso</h1>
-        <p className="text-slate-400 font-medium mb-8">Última atualização: Maio de 2026</p>
+        <p className="text-slate-400 font-medium mb-8">Última atualização: Dezembro de 2026</p>
 
         <div className="space-y-6 text-slate-600 font-medium leading-relaxed text-sm">
 
@@ -34,7 +34,7 @@ export default function Termos() {
             <h2 className="text-lg font-black text-slate-800">4. Responsabilidades da Empresa</h2>
             <ul className="list-disc pl-5 space-y-1">
                 <li>Manter a infraestrutura de nuvem operacional com SLA mínimo de <strong>99,5% de disponibilidade mensal</strong>.</li>
-                <li>Realizar backups automáticos dos dados ao menos 2 vezes por dia.</li>
+                <li>Fazer cópia de segurança automática do banco de dados uma vez por dia, guardada por até 30 dias.</li>
                 <li>Aplicar medidas de segurança compatíveis com o estado da arte (criptografia TLS, RLS no banco de dados, autenticação multi-fator quando disponível).</li>
                 <li>Notificar o Cliente em até 72 horas em caso de incidente de segurança que afete dados pessoais.</li>
             </ul>
@@ -51,8 +51,9 @@ export default function Termos() {
 
             <h2 className="text-lg font-black text-slate-800">6. Suspensão e Rescisão</h2>
             <ul className="list-disc pl-5 space-y-1">
-                <li>A Empresa reserva-se o direito de <strong>suspender temporariamente</strong> o acesso em caso de uso irregular, tentativa de fraude ou inadimplência superior a 15 dias.</li>
-                <li>Antes da suspensão, o Cliente será notificado por e-mail com prazo de <strong>5 dias úteis</strong> para regularização.</li>
+                <li>A Empresa reserva-se o direito de <strong>suspender temporariamente</strong> o acesso em caso de uso irregular ou tentativa de fraude.</li>
+                <li>Fatura vencida há mais de <strong>7 dias</strong> coloca o sistema em <strong>modo de consulta</strong>: a equipe continua entrando e lendo tudo, mas não é possível agendar, cadastrar nem alterar até o pagamento. Nenhum dado é apagado por esse motivo.</li>
+                <li>O Cliente recebe a fatura por e-mail 5 dias antes do vencimento e, se ela vencer, um aviso com a data em que o modo de consulta começa.</li>
                 <li>Em caso de rescisão, os dados permanecerão disponíveis para exportação conforme a cláusula de retenção.</li>
                 <li>O Cliente pode rescindir o contrato a qualquer momento sem multa, conforme cláusula 9.</li>
             </ul>
@@ -69,11 +70,11 @@ export default function Termos() {
 
             <h2 className="text-lg font-black text-slate-800">9. Pagamento e Cancelamento</h2>
             <ul className="list-disc pl-5 space-y-1">
-                <li>O serviço é pré-pago mensalmente por meio de cartão de crédito, PIX ou boleto bancário.</li>
+                <li>O serviço é pré-pago por mês, com PIX ou cartão, na página do Mercado Pago.</li>
                 <li>O cancelamento pode ser solicitado a qualquer momento, sem multa rescisória.</li>
                 <li>O acesso permanece ativo até o final do ciclo vigente já pago.</li>
                 <li>Não há reembolso proporcional por dias não utilizados dentro do ciclo pago.</li>
-                <li>Em caso de inadimplência superior a 15 dias, o acesso poderá ser suspenso conforme cláusula 6.</li>
+                <li>Com fatura vencida há mais de 7 dias, o sistema entra em modo de consulta, conforme cláusula 6.</li>
             </ul>
 
             <h2 className="text-lg font-black text-slate-800">10. Propriedade Intelectual</h2>
@@ -85,16 +86,21 @@ export default function Termos() {
                 <li>O Operador processará dados pessoais <strong>exclusivamente</strong> conforme instruções documentadas do Controlador.</li>
                 <li>O Operador manterá registros das operações de tratamento realizadas (art. 37 LGPD).</li>
                 <li>O Operador implementará medidas técnicas e organizacionais adequadas para garantir a segurança dos dados.</li>
-                <li>Subprocessadores (Supabase/AWS, Vercel) estão vinculados por cláusulas contratuais equivalentes.</li>
+                <li>Subprocessadores (os serviços da cláusula 12) estão vinculados por cláusulas contratuais equivalentes.</li>
                 <li>Ao término do contrato, o Operador eliminará os dados conforme cláusula 8, salvo obrigação legal de retenção.</li>
             </ul>
 
             <h2 className="text-lg font-black text-slate-800">12. Serviços de Terceiros</h2>
             <p>O ORTUS utiliza serviços de terceiros essenciais à sua operação:</p>
             <ul className="list-disc pl-5 space-y-1">
-                <li><strong>Supabase (AWS)</strong> — banco de dados, autenticação e armazenamento de arquivos.</li>
+                <li><strong>Supabase (AWS)</strong> — banco de dados e autenticação.</li>
+                <li><strong>Cloudflare R2</strong> — fotos, documentos e cópias de segurança.</li>
                 <li><strong>Vercel</strong> — hospedagem e distribuição da aplicação web.</li>
-                <li><strong>Stripe / Gateway de pagamento</strong> — processamento de cobranças (os dados de cartão são processados diretamente pelo gateway, sem trafegar pelo ORTUS).</li>
+                <li><strong>Resend</strong> — envio de e-mails (lembretes de consulta, convites, faturas e avisos).</li>
+                <li><strong>Mercado Pago</strong> — pagamento da assinatura (os dados de cartão são informados na página do Mercado Pago, sem trafegar pelo ORTUS).</li>
+                <li><strong>Twilio</strong> — envio de SMS, quando o lembrete por SMS estiver ligado (telefone do paciente e texto do lembrete).</li>
+                <li><strong>WhatsApp</strong> — só para a clínica que conectar o próprio número; as mensagens saem por ele, pela conta da clínica.</li>
+                <li><strong>Google Agenda</strong> — só para o profissional que ligar a própria agenda (primeiro nome do paciente, tipo e horário da consulta).</li>
             </ul>
             <p>A Empresa não se responsabiliza por indisponibilidades causadas exclusivamente por falhas nesses provedores, desde que tome as providências cabíveis para mitigar o impacto.</p>
 

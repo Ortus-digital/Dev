@@ -1,4 +1,5 @@
 import { dados as tabelas } from '@/lib/local/consulta';
+import { fraseDeErro } from '@/lib/fraseDeErro';
 
 /**
  * Carrega uma configuração por chave para a clínica ativa.
@@ -50,10 +51,12 @@ export async function carregarConfigComErro<T>(clinicaId: number | string, chave
     return data?.valor !== undefined && data.valor !== null ? (data.valor as T) : padrao;
 }
 
-/** Frase para a tela a partir de um erro destas funções; qualquer outro texto vira a frase genérica. */
+/** Frase para a tela a partir de um erro destas funções: a do banco quando ele diz o motivo; senão, a genérica. */
 export function mensagemErroConfig(err: unknown): string {
     const texto = err instanceof Error ? err.message : '';
-    return [ERRO_CONFIG_SEM_PERMISSAO, ERRO_CONFIG_FALHA, ERRO_CONFIG_LEITURA].includes(texto) ? texto : ERRO_CONFIG_FALHA;
+    const padrao = [ERRO_CONFIG_SEM_PERMISSAO, ERRO_CONFIG_FALHA, ERRO_CONFIG_LEITURA].includes(texto) ? texto : ERRO_CONFIG_FALHA;
+    if (padrao === ERRO_CONFIG_SEM_PERMISSAO) return padrao;
+    return fraseDeErro(err instanceof Error ? err.cause : null, padrao);
 }
 
 /**

@@ -63,6 +63,16 @@ export function normalizarAutomacoes(valor: unknown): AutomacoesWhatsapp {
   };
 }
 
+/**
+ * Duas pessoas mexeram a partir da mesma configuração (`base`): fica a parte que cada uma mudou.
+ * Se as duas mudaram a mesma mensagem, vale a `minha`, que é a de quem está salvando agora.
+ */
+export function juntarAutomacoes(base: AutomacoesWhatsapp, minha: AutomacoesWhatsapp, gravada: AutomacoesWhatsapp): AutomacoesWhatsapp {
+  const partes = (Object.keys(AUTOMACOES_PADRAO) as (keyof AutomacoesWhatsapp)[])
+    .map((parte) => [parte, JSON.stringify(minha[parte]) === JSON.stringify(base[parte]) ? gravada[parte] : minha[parte]]);
+  return Object.fromEntries(partes) as AutomacoesWhatsapp;
+}
+
 export function aplicarVariaveisWhatsapp(texto: string, ctx: Record<string, string | undefined>): string {
   return texto.replace(/\{\{\s*([a-z_]+)\s*\}\}/gi, (inteiro, chave: string) => ctx[chave.toLowerCase()] ?? inteiro);
 }

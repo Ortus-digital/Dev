@@ -9,7 +9,7 @@
  * usa `range`, que os dois entendem.
  */
 
-type Resposta<T> = { data: T[] | null; error: { message: string } | null };
+type Resposta<T> = { data: T[] | null; error: { message: string; code?: string } | null };
 
 export type MontarPagina<T> = (de: number, ate: number) => PromiseLike<Resposta<T>>;
 
@@ -24,12 +24,14 @@ export async function lerTudo<T>(
   const todas: T[] = [];
   for (let de = 0; de < maximo; de += tamanho) {
     const { data, error } = await montar(de, de + tamanho - 1);
-    if (error) throw new Error(error.message);
+    // O código vai junto: é por ele que fraseDeErro escolhe a frase.
+    if (error) throw Object.assign(new Error(error.message), { code: error.code });
     const pagina = data || [];
     todas.push(...pagina);
-    if (pagina.length < tamanho) break;
+    if (pagina.length < tamanho) return todas;
   }
-  return todas;
+  // Parar aqui devolveria uma parte com cara de total: melhor dizer que não coube.
+  throw Object.assign(new Error('Há registros demais para mostrar de uma vez. Escolha um período menor ou uma clínica só.'), { code: 'P0001' });
 }
 
 /** Divide uma lista de ids em blocos (o banco local recusa `in` com mais de 900 itens). */

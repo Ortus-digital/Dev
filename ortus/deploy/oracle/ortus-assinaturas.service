@@ -15,10 +15,12 @@ Type=oneshot
 User=ortus
 Group=ortus
 
+# A rota para perto de 45 s e avisa quando sobra trabalho: o script chama de novo.
+Environment=ROTINA_REPETICOES=4
 Environment=ROTINA_TEMPO_MAX=120
 
 ExecStart=/usr/local/bin/ortus-chamar-rotina assinaturas "/api/assinaturas/processar"
-TimeoutStartSec=300
+TimeoutStartSec=600
 SyslogIdentifier=ortus-assinaturas
 
 # ---- Endurecimento ----

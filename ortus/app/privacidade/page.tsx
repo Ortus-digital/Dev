@@ -8,7 +8,7 @@ export default function Privacidade() {
         <button onClick={() => window.history.back()} className="inline-flex items-center gap-2 text-slate-400 hover:text-blue-600 font-bold mb-8 transition-colors"><ArrowLeft size={18}/> Voltar</button>
 
         <h1 className="text-3xl font-black text-slate-900 mb-2">Política de Privacidade</h1>
-        <p className="text-slate-400 font-medium mb-8">Última atualização: Maio de 2026</p>
+        <p className="text-slate-400 font-medium mb-8">Última atualização: Dezembro de 2026</p>
 
         <div className="space-y-6 text-slate-600 font-medium leading-relaxed text-sm">
 
@@ -29,7 +29,7 @@ export default function Privacidade() {
                 <li><strong>Dados de pacientes</strong> (inseridos pela clínica): nome, CPF, telefone, e-mail, histórico odontológico, odontograma, anamneses, tratamentos, documentos clínicos, fotografias faciais (HOF).</li>
                 <li><strong>Dados financeiros da clínica</strong>: registros de agendamentos, valores de procedimentos, despesas — para gestão financeira.</li>
                 <li><strong>Dados sensíveis (art. 5, II, LGPD)</strong>: dados referentes à saúde dos pacientes (anamneses, tratamentos, odontograma, checklist clínico). O tratamento desses dados é realizado exclusivamente para tutela da saúde, conforme art. 7, VIII e art. 11, II, &ldquo;f&rdquo; da LGPD.</li>
-                <li><strong>Dados técnicos</strong>: logs de acesso (IP, horário, ações realizadas, user-agent) para fins de auditoria e segurança.</li>
+                <li><strong>Dados técnicos</strong>: registro de quem fez o quê e quando no sistema, para fins de auditoria e segurança.</li>
             </ul>
 
             <h2 className="text-lg font-black text-slate-800">4. Bases Legais para o Tratamento (Art. 7 e 11 da LGPD)</h2>
@@ -49,7 +49,7 @@ export default function Privacidade() {
                 <li><strong>Criptografia em repouso</strong>: banco de dados com criptografia AES-256 gerenciada pela infraestrutura Supabase/AWS.</li>
                 <li><strong>Row Level Security (RLS)</strong>: cada clínica acessa exclusivamente seus próprios dados. Não há visibilidade cruzada entre clientes.</li>
                 <li><strong>Autenticação segura</strong>: senhas armazenadas com hash bcrypt + salt. Sessões com JWT de curta duração.</li>
-                <li><strong>Backups automáticos</strong>: snapshots realizados ao menos 2 vezes por dia, com retenção de 30 versões.</li>
+                <li><strong>Cópia de segurança</strong>: uma por dia, automática, guardada por até 30 dias. Dado excluído sai das cópias nesse prazo.</li>
                 <li><strong>Monitoramento</strong>: logs de auditoria para rastreabilidade de acessos e modificações.</li>
             </ul>
 
@@ -90,7 +90,10 @@ export default function Privacidade() {
             <h2 className="text-lg font-black text-slate-800">11. Compartilhamento de Dados</h2>
             <p>Não vendemos, alugamos ou compartilhamos dados pessoais com terceiros, exceto:</p>
             <ul className="list-disc pl-5 space-y-1">
-                <li>Provedores de infraestrutura essenciais à operação (Supabase, Vercel) — sob contratos de proteção de dados.</li>
+                <li>Provedores essenciais à operação, sob contratos de proteção de dados: Supabase (banco de dados e acesso), Vercel (hospedagem), Cloudflare R2 (arquivos e cópias de segurança), Resend (e-mails) e Mercado Pago (pagamento da assinatura pela clínica).</li>
+                <li>Twilio, só quando o lembrete por SMS está ligado: vão o telefone do paciente e o texto do lembrete.</li>
+                <li>WhatsApp, só quando a clínica conecta o próprio número: as mensagens saem pela conta dela.</li>
+                <li>Google Agenda, só quando o profissional liga a própria agenda: vão o primeiro nome do paciente, o tipo e o horário da consulta.</li>
                 <li>Quando exigido por ordem judicial ou autoridade regulatória competente.</li>
             </ul>
 

@@ -22,6 +22,9 @@ function disparar() {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(EVENTO_ARMAZENAMENTO));
 }
 
+/** Frase escrita pela rota do Ortus ("O armazenamento da clínica está cheio…"): `fraseDeErro` deixa passar. */
+const recusa = (frase: string) => Object.assign(new Error(frase), { code: 'P0001' });
+
 function comVersao(url: string) {
   return `${url}${url.includes('?') ? '&' : '?'}v=${Date.now()}`;
 }
@@ -35,7 +38,7 @@ async function pedir(body: unknown) {
   const dados = await resposta.json().catch(() => ({}));
   // 402 = modo de consulta: a faixa de assinatura confere de novo e aparece na hora.
   if (resposta.status === 402) avisarMudancaNaAssinatura();
-  if (!resposta.ok) throw new Error(dados.erro || 'Não foi possível enviar o arquivo.');
+  if (!resposta.ok) throw recusa(dados.erro || 'Não foi possível enviar o arquivo.');
   return dados as { modo?: string; url?: string; caminho?: string; token?: string; urlPublica?: string | null; erro?: string };
 }
 
@@ -70,7 +73,7 @@ export async function enviarArquivoClinica(
       body: arquivo,
     });
     const gravado = await envio.json().catch(() => ({})) as { erro?: string; urlPublica?: string | null };
-    if (!envio.ok) throw new Error(gravado.erro || 'Não foi possível salvar o arquivo neste computador.');
+    if (!envio.ok) throw recusa(gravado.erro || 'Não foi possível salvar o arquivo neste computador.');
     disparar();
     const url = gravado.urlPublica || dados.urlPublica;
     return url ? comVersao(url) : null;
@@ -112,7 +115,7 @@ export async function enviarAvatarPerfil(userId: string, arquivo: Blob): Promise
       body: arquivo,
     });
     const gravado = await envio.json().catch(() => ({})) as { erro?: string; urlPublica?: string | null };
-    if (!envio.ok) throw new Error(gravado.erro || 'Não foi possível salvar a foto neste computador.');
+    if (!envio.ok) throw recusa(gravado.erro || 'Não foi possível salvar a foto neste computador.');
     if (!gravado.urlPublica && !dados.urlPublica) throw new Error('Não foi possível publicar a foto.');
     return comVersao(gravado.urlPublica || dados.urlPublica || '');
   }
@@ -138,7 +141,7 @@ export async function apagarArquivosClinica(caminhos: string[]) {
   });
   const dados = await resposta.json().catch(() => ({}));
   if (resposta.status === 402) avisarMudancaNaAssinatura();
-  if (!resposta.ok) throw new Error(dados.erro || 'Não foi possível apagar o arquivo.');
+  if (!resposta.ok) throw recusa(dados.erro || 'Não foi possível apagar o arquivo.');
   disparar();
 }
 
@@ -149,7 +152,7 @@ export async function baixarArquivoClinica(caminho: string): Promise<Blob> {
   });
   if (!resposta.ok) {
     const dados = await resposta.json().catch(() => ({}));
-    throw new Error((dados as { erro?: string }).erro || 'Arquivo indisponível.');
+    throw recusa((dados as { erro?: string }).erro || 'Arquivo indisponível.');
   }
   return resposta.blob();
 }
@@ -158,7 +161,7 @@ export async function carregarUsoArmazenamento(clinicaId?: string | null): Promi
   const consulta = clinicaId ? `?clinicaId=${encodeURIComponent(clinicaId)}` : '';
   const resposta = await fetch(`/api/armazenamento${consulta}`, { headers: await cabecalhos(), cache: 'no-store' });
   const dados = await resposta.json().catch(() => ({}));
-  if (!resposta.ok) throw new Error((dados as { erro?: string }).erro || 'Não foi possível medir o armazenamento.');
+  if (!resposta.ok) throw recusa((dados as { erro?: string }).erro || 'Não foi possível medir o armazenamento.');
   const corpo = dados as { clinicas?: UsoArmazenamento[]; total?: number; teto?: number; usuario?: Partial<EnviosUsuario> };
   const usuario = corpo.usuario && Number(corpo.usuario.limiteDia) > 0
     ? {

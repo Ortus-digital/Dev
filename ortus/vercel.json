@@ -1,20 +1,19 @@
 {
   "crons": [
-    {
-      "path": "/api/lembretes/processar?enviar=true",
-      "schedule": "0 13 * * *"
-    },
-    {
-      "path": "/api/assinaturas/processar",
-      "schedule": "0 9 * * *"
-    },
-    {
-      "path": "/api/saude/vigia",
-      "schedule": "0 16 * * *"
-    },
-    {
-      "path": "/api/rotinas/rapida",
-      "schedule": "30 11 * * *"
-    }
+    { "path": "/api/backup/processar", "schedule": "0 6 * * *" },
+    { "path": "/api/backup/processar?passada=2", "schedule": "0 8 * * *" },
+    { "path": "/api/assinaturas/processar", "schedule": "0 9 * * *" },
+    { "path": "/api/assinaturas/processar?passada=2", "schedule": "0 15 * * *" },
+    { "path": "/api/lembretes/processar?enviar=true", "schedule": "0 13 * * *" },
+    { "path": "/api/lembretes/processar?enviar=true&passada=2", "schedule": "0 16 * * *" },
+    { "path": "/api/lembretes/processar?enviar=true&passada=3", "schedule": "0 19 * * *" },
+    { "path": "/api/saude/vigia", "schedule": "30 10 * * *" },
+    { "path": "/api/saude/vigia?passada=2", "schedule": "30 15 * * *" },
+    { "path": "/api/saude/vigia?passada=3", "schedule": "0 21 * * *" },
+    { "path": "/api/rotinas/rapida", "schedule": "45 10 * * *" },
+    { "path": "/api/rotinas/rapida?passada=2", "schedule": "30 13 * * *" },
+    { "path": "/api/rotinas/rapida?passada=3", "schedule": "30 16 * * *" },
+    { "path": "/api/rotinas/rapida?passada=4", "schedule": "30 19 * * *" },
+    { "path": "/api/rotinas/rapida?passada=5", "schedule": "30 22 * * *" }
   ]
 }

@@ -4,11 +4,22 @@ import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { dados as tabelas, usuarioDaSessao } from '@/lib/local/consulta';
 import { enviarArquivoClinica } from '@/lib/armazenamento';
-import { Building2, Plus, Trash2, Check, X, Loader2, Edit, Save, ClipboardList, HelpCircle, FileSignature, Tag, SlidersHorizontal, Database, Download, RotateCcw, AlertTriangle, MessageCircle, CreditCard, Search, LayoutGrid, List, ChevronDown, ChevronRight, Camera, Copy, Tv } from 'lucide-react';
+import { Building2, Plus, Trash2, Check, X, Loader2, Edit, Save, ClipboardList, HelpCircle, FileSignature, Tag, SlidersHorizontal, Database, Download, MessageCircle, CreditCard, Search, LayoutGrid, List, ChevronDown, ChevronRight, Camera, Copy, Tv } from 'lucide-react';
 import PainelChamadaTv from '@/components/chamadas/PainelChamadaTv';
 import { salvarModelosAsync, novoIdModelo, novoIdPergunta, MODELOS_PADRAO, type ModeloAnamnese, type PerguntaAnamnese, type TipoPergunta } from '@/lib/anamnese';
-import { listarBackups, criarBackupAgora, baixarBackupComoJson, excluirBackup as deletarBackupServer, restaurarBackup } from '@/lib/backup';
+import PainelBackup from '@/components/configuracoes/PainelBackup';
+import AbaTaxas from '@/components/configuracoes/AbaTaxas';
+import CampoNumero from '@/components/configuracoes/CampoNumero';
+import CartaoLembretes from '@/components/configuracoes/CartaoLembretes';
+import { registrarAudit } from '@/lib/auditLog';
 import { fetchUserClinicas } from '@/lib/clinicScoped';
+import { fraseDeErro } from '@/lib/fraseDeErro';
+import { fusoDoEstado } from '@/lib/fusoDoEstado';
+import { PREFS_PADRAO, TAMANHO_MAX_IMPORTACAO, juntarPreferencias, lerConfigImportada, type Preferencias } from '@/lib/importarConfiguracoes';
+import { modelosDaClinica, type ModeloDocumento } from '@/lib/modelosDocumento';
+import { emBlocos, lerTudo } from '@/lib/paginar';
+import { baixarPlanilha, enderecoEmLinha, montarPlanilha } from '@/lib/planilha';
+import { comLembrete, ehModeloDoLembrete } from '@/lib/lembretesModelo';
 import { carregarConfigComErro, salvarConfig, mensagemErroConfig } from '@/lib/configClinica';
 import {
   CATEGORIAS_FINANCEIRAS_PADRAO,
@@ -29,11 +40,11 @@ import DocumentoVariavelEditor, { type DocumentoVariavelEditorHandle } from '@/c
 import Modal from '@/components/ui/Modal';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
 import { DOCUMENTO_VARIAVEIS, inserirTokenVariavel, tokenVariavelLabel, aplicarVariaveisDocumento, buildDocumentoContexto } from '@/lib/documentVariables';
-import { applyTheme, THEME_OPTIONS, type ThemeId } from '@/lib/themePresets';
 import { FUSO_HORARIO_OPTIONS, UF_OPTIONS } from '@/lib/formOptions';
 import { useClinica, getClinicLabel } from '@/app/context/ClinicaContext';
 import { baixarTabelaTratamentos } from '@/lib/exportarTratamentos';
 import { readProfileSession } from '@/lib/profileSession';
+import { mascaraCnpj } from '@/lib/saas';
 
 const cardShell = 'rounded-xl bg-white';
 
@@ -71,32 +82,6 @@ function guardarCorRecente(cor: string) {
   const atuais = lerCoresRecentes().filter((c) => c.toLowerCase() !== cor.toLowerCase());
   localStorage.setItem(CORES_RECENTES_KEY, JSON.stringify([cor, ...atuais].slice(0, 8)));
 }
-
-interface ModeloDocumento { id: string; tipo: 'contrato' | 'receita' | 'atestado' | 'outro'; nome: string; conteudo: string; }
-
-const PREFS_PADRAO = {
-    nome_clinica: '',
-    slogan: '',
-    cnpj: '',
-    cabecalho_documentos: '',
-    rodape_documentos: 'Documento gerado pelo Sistema ORTUS',
-    horario_abertura: '08:00',
-    horario_fechamento: '18:00',
-    dias_atendimento: { seg: true, ter: true, qua: true, qui: true, sex: true, sab: false, dom: false },
-    duracao_consulta_padrao: 60,
-    cor_tema: 'blue',
-    notificar_aniversariantes: true,
-    notificar_debitos: true,
-    confirmar_exclusao: true,
-};
-
-const DOCS_PADRAO: ModeloDocumento[] = [
-    { id: 'doc_contrato_1', tipo: 'contrato', nome: 'Contrato de Prestação de Serviços Odontológicos', conteudo: 'CONTRATO DE PRESTAÇÃO DE SERVIÇOS ODONTOLÓGICOS\n\nPelo presente instrumento, de um lado {{clinica_nome}}, inscrita no CNPJ {{clinica_cnpj}}, doravante denominada CONTRATADA, e de outro lado {{paciente_nome}}, CPF {{paciente_cpf}}, doravante denominado(a) CONTRATANTE, têm entre si justo e contratado o seguinte:\n\nCLÁUSULA 1 - DO OBJETO\nA CONTRATADA prestará serviços odontológicos ao CONTRATANTE conforme plano de tratamento previamente apresentado.\n\nCLÁUSULA 2 - DO VALOR\nO valor total do tratamento é de {{valor_total}}, a ser pago da seguinte forma: ____.\n\nCLÁUSULA 3 - DAS RESPONSABILIDADES\nO paciente compromete-se a comparecer às consultas e seguir as orientações do profissional.\n\n{{data_extenso}}.\n\n___________________\nCONTRATADA\n\n___________________\nCONTRATANTE' },
-    { id: 'doc_receita_1', tipo: 'receita', nome: 'Receituário Padrão', conteudo: 'RECEITUÁRIO\n\nPaciente: {{paciente_nome}}\nCPF: {{paciente_cpf}}\nData: {{data}}\n\nUSO ORAL:\n\n1. Amoxicilina 500mg ----------------------- 1 caixa\n   Tomar 1 comprimido de 8 em 8 horas por 7 dias.\n\n2. Dipirona Sódica 500mg ------------------ 1 caixa\n   Tomar 1 comprimido em caso de dor ou febre (6/6h).\n\n___________________\nProfissional responsável' },
-    { id: 'doc_atestado_1', tipo: 'atestado', nome: 'Atestado de Comparecimento', conteudo: 'ATESTADO ODONTOLÓGICO\n\nAtesto para os devidos fins que o(a) Sr(a) {{paciente_nome}}, inscrito(a) no CPF {{paciente_cpf}}, esteve sob meus cuidados profissionais nesta data ({{data}}).\n\nNecessita de _____ dias de repouso por motivo de tratamento odontológico.\n\nCID: K08.8\n\n{{data_extenso}}.\n\n___________________\nAssinatura e Carimbo' },
-    { id: 'doc_termo_1', tipo: 'outro', nome: 'Termo de Consentimento Livre e Esclarecido', conteudo: 'TERMO DE CONSENTIMENTO LIVRE E ESCLARECIDO\n\nEu, {{paciente_nome}}, declaro que fui devidamente informado(a) pelo profissional sobre o tratamento odontológico a ser realizado, seus riscos, benefícios, alternativas e prognóstico.\n\nEstou ciente de que ____________________________.\n\nAutorizo a realização do procedimento.\n\n{{data_extenso}}.\n\n____________________\nAssinatura do Paciente' },
-];
-
 
 function bootClinicasFromStorage(): any[] {
   if (typeof localStorage === 'undefined') return [];
@@ -139,6 +124,32 @@ function CartaoCelular({ onAbrir, acoes, apagado = false, children }: {
   );
 }
 
+/** Logo da unidade nas listas. Sem ela, ou se a imagem não carregar, fica o ícone de sempre. */
+function LogoDaUnidade({ url, className }: { url?: string | null; className: string }) {
+  const [quebrada, setQuebrada] = useState<string | null>(null);
+  return (
+    <span className={`flex shrink-0 items-center justify-center overflow-hidden rounded-md border border-neutral-200 text-neutral-700 ${className}`}>
+      {url && quebrada !== url ? <img src={url} className="h-full w-full object-contain" alt="" onError={() => setQuebrada(url)}/> : <Building2 size={16}/>}
+    </span>
+  );
+}
+
+/** Opções separadas por vírgula. O texto fica como a pessoa digita; a lista só muda por baixo. */
+function CampoOpcoes({ opcoes, onMudar }: { opcoes: string[]; onMudar: (opcoes: string[]) => void }) {
+  const [texto, setTexto] = useState(() => opcoes.join(', '));
+  return (
+    <input
+      value={texto}
+      onChange={(e) => {
+        setTexto(e.target.value);
+        onMudar(e.target.value.split(',').map((s) => s.trim()).filter(Boolean));
+      }}
+      className={campoInput}
+      placeholder="Opções separadas por vírgula"
+    />
+  );
+}
+
 // Chaves de configuracoes_clinica que esta tela lê e grava, sempre da clínica ativa.
 type SecaoConfig = 'preferencias' | 'categorias_financeiro' | 'modelos_documentos' | 'templates_comunicacao' | 'taxas_maquininha' | 'anamnese_modelos';
 type EstadoCarga = 'carregando' | 'pronto' | 'erro';
@@ -168,9 +179,12 @@ const NOME_DA_SECAO: Record<SecaoConfig, string> = {
 };
 
 // O formulário parte da linha do banco, nunca do item da lista da casca (que só traz id, nome e rede):
-// montado da lista, o Salvar apagava e-mail, telefone, CNPJ, logo, horários e fuso.
-const COLUNAS_FORM_CLINICA = 'id, nome, cnpj, responsavel_nome, email, telefone, horario_inicio, horario_fim, fuso_horario, emitir_notas_em_nome, logo_url, cep, rua, numero, complemento, bairro, cidade, uf';
+// montado da lista, o Salvar apagava e-mail, telefone, CNPJ, logo e fuso.
+const COLUNAS_FORM_CLINICA = 'id, nome, cnpj, responsavel_nome, email, telefone, fuso_horario, logo_url, cep, rua, numero, complemento, bairro, cidade, uf';
 const ERRO_SEM_PERMISSAO_CLINICA = 'Você não pode alterar esta clínica.';
+
+/** CNPJ digitado corrido sai pontuado nos impressos. Incompleto, ou o CPF de quem atende sem empresa, fica como a pessoa escreveu. */
+const pontuarCnpj = (valor: string) => (/^[0-9a-z]{12}\d{2}$/i.test(valor.trim()) ? mascaraCnpj(valor) : valor);
 
 /** Data local para o nome do arquivo: em UTC, depois das 21h já seria o dia seguinte. */
 function dataDoArquivo(): string {
@@ -178,185 +192,31 @@ function dataDoArquivo(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-/**
- * Texto de erro que pode ir para a tela: o modo de consulta e as regras escritas para pessoas
- * (gatilhos do banco, avisos do armazenamento do Ortus). Texto técnico do banco, da rede ou do
- * armazenamento (em inglês, com nome de tabela ou de regra) vira a frase da própria tela.
- */
-function fraseDoErro(err: unknown, padrao: string): string {
-  const { message, code } = (err && typeof err === 'object' ? err : {}) as { message?: unknown; code?: unknown };
-  const texto = typeof message === 'string' ? message.trim() : '';
-  if (code === 'PT402' || /^Assinatura suspensa/i.test(texto)) return texto || padrao;
-  if (err instanceof TypeError || /failed to fetch|network ?error|load failed|fetch failed/i.test(texto)) return 'Sem conexão com o servidor. Confira a internet e tente de novo.';
-  if (/jwt|refresh token/i.test(texto)) return 'Sua sessão expirou. Entre de novo para continuar.';
-  const tecnico = !texto || /violates|constraint|syntax|row-level|permission denied|duplicate key|null value|relation|column|policy|[{}"]|\b(the|is|not|of|too|was|has|invalid)\b/i.test(texto);
-  if (!tecnico) return texto;
-  return code === '42501' ? 'Você não tem permissão para fazer isso nesta clínica.' : padrao;
-}
-
-// ===== IMPORTAÇÃO DE CONFIGURAÇÕES =====
-// O arquivo é conferido inteiro antes de gravar: configuração fora do formato, uma vez gravada na
-// clínica, derruba esta tela e o Financeiro. Por isso é tudo ou nada.
-const TAMANHO_MAX_IMPORTACAO = 2 * 1024 * 1024;
-
-type Registro = Record<string, unknown>;
-
-type ConfigImportada = {
-  preferencias?: typeof PREFS_PADRAO;
-  categorias_financeiro?: CategoriaFinanceira[];
-  templates_comunicacao?: TemplateComunicacao[];
-  taxas_maquininha?: TaxaMaquininha[];
-  modelos_anamnese?: ModeloAnamnese[];
-  modelos_documentos?: ModeloDocumento[];
-};
-
-function ehRegistro(v: unknown): v is Registro {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
-/** Lê a lista inteira ou nada: um item fora do formato invalida a seção. */
-function lerLista<T>(v: unknown, lerItem: (item: unknown) => T | null): T[] | null {
-  if (!Array.isArray(v)) return null;
-  const itens: T[] = [];
-  for (const bruto of v) {
-    const item = lerItem(bruto);
-    if (item === null) return null;
-    itens.push(item);
-  }
-  return itens;
-}
-
-/** Só entram as chaves que a tela conhece e com o tipo do padrão; o que faltar fica no padrão. */
-function lerChaves<T extends Record<string, string | number | boolean>>(origem: Registro, padrao: T): T {
-  const saida: Record<string, string | number | boolean> = { ...padrao };
-  for (const chave of Object.keys(padrao)) {
-    const valor = origem[chave];
-    if (typeof valor === typeof padrao[chave]) saida[chave] = valor as string | number | boolean;
-  }
-  return saida as T;
-}
-
-function lerPreferencias(v: unknown): typeof PREFS_PADRAO | null {
-  if (!ehRegistro(v)) return null;
-  const dias = v.dias_atendimento ?? {};
-  if (!ehRegistro(dias)) return null;
-  const { dias_atendimento: diasPadrao, ...simplesPadrao } = PREFS_PADRAO;
-  return { ...lerChaves(v, simplesPadrao), dias_atendimento: lerChaves(dias, diasPadrao) };
-}
-
-function lerCategoria(v: unknown): CategoriaFinanceira | null {
-  if (!ehRegistro(v)) return null;
-  const { id, nome, tipo, cor, ativo } = v;
-  if (typeof id !== 'string' || !id || typeof nome !== 'string' || !nome.trim()) return null;
-  if (tipo !== 'receita' && tipo !== 'despesa') return null;
-  return { id, nome: nome.trim(), tipo, cor: typeof cor === 'string' && /^#[0-9a-f]{6}$/i.test(cor) ? cor : '#64748b', ativo: ativo !== false };
-}
-
-function lerTemplate(v: unknown): TemplateComunicacao | null {
-  if (!ehRegistro(v)) return null;
-  const { id, canal, nome, assunto, corpo, ativo } = v;
-  if (typeof id !== 'string' || !id || typeof nome !== 'string' || typeof corpo !== 'string') return null;
-  if (canal !== 'whatsapp' && canal !== 'email' && canal !== 'sms') return null;
-  return { id, canal, nome, ...(typeof assunto === 'string' ? { assunto } : {}), corpo, ativo: ativo !== false };
-}
-
-function lerTaxa(v: unknown): TaxaMaquininha | null {
-  if (!ehRegistro(v)) return null;
-  const { id, nome, bandeira, tipo, parcela, taxa_percentual: taxa, prazo_recebimento_dias: prazo, ativo } = v;
-  if (typeof id !== 'string' || !id || typeof nome !== 'string' || typeof bandeira !== 'string') return null;
-  if (tipo !== 'debito' && tipo !== 'credito_vista' && tipo !== 'credito_parcelado' && tipo !== 'pix') return null;
-  if (typeof taxa !== 'number' || taxa < 0 || taxa > 100 || typeof prazo !== 'number' || prazo < 0) return null;
-  if (parcela != null && (typeof parcela !== 'number' || parcela < 1)) return null;
-  return { id, nome, bandeira, tipo, ...(typeof parcela === 'number' ? { parcela } : {}), taxa_percentual: taxa, prazo_recebimento_dias: prazo, ativo: ativo !== false };
-}
-
-function lerPergunta(v: unknown): PerguntaAnamnese | null {
-  if (!ehRegistro(v)) return null;
-  const { id, label, tipo, opcoes } = v;
-  if (typeof id !== 'string' || !id || typeof label !== 'string') return null;
-  if (tipo !== 'texto' && tipo !== 'sim_nao' && tipo !== 'sim_nao_texto' && tipo !== 'multipla') return null;
-  if (opcoes == null) return { id, label, tipo };
-  const lista = lerLista(opcoes, (opcao) => (typeof opcao === 'string' ? opcao : null));
-  return lista ? { id, label, tipo, opcoes: lista } : null;
-}
-
-function lerModeloAnamnese(v: unknown): ModeloAnamnese | null {
-  if (!ehRegistro(v)) return null;
-  const { id, nome, descricao, padrao } = v;
-  if (typeof id !== 'string' || !id || typeof nome !== 'string' || !nome.trim()) return null;
-  const perguntas = lerLista(v.perguntas, lerPergunta);
-  if (!perguntas || perguntas.length === 0) return null;
-  return { id, nome, ...(typeof descricao === 'string' ? { descricao } : {}), perguntas, ...(padrao === true ? { padrao: true } : {}) };
-}
-
-function lerModeloDocumento(v: unknown): ModeloDocumento | null {
-  if (!ehRegistro(v)) return null;
-  const { id, tipo, nome, conteudo } = v;
-  if (typeof id !== 'string' || !id || typeof nome !== 'string' || typeof conteudo !== 'string') return null;
-  if (tipo !== 'contrato' && tipo !== 'receita' && tipo !== 'atestado' && tipo !== 'outro') return null;
-  return { id, tipo, nome, conteudo };
-}
-
-function lerConfigImportada(conteudo: unknown): { config: ConfigImportada; partes: string[] } | { erro: string } {
-  if (!ehRegistro(conteudo)) return { erro: 'O conteúdo precisa ser um objeto de configurações do Ortus, não uma lista nem um valor solto.' };
-  const config: ConfigImportada = {};
-  const partes: string[] = [];
-  const foraDoFormato = (parte: string) => ({ erro: `A parte de ${parte} do arquivo não está no formato do Ortus.` });
-
-  if (conteudo.preferencias !== undefined) {
-    const lido = lerPreferencias(conteudo.preferencias);
-    if (!lido) return foraDoFormato('preferências');
-    config.preferencias = lido;
-    partes.push('preferências');
-  }
-  if (conteudo.categorias_financeiro !== undefined) {
-    const lido = lerLista(conteudo.categorias_financeiro, lerCategoria);
-    if (!lido) return foraDoFormato('categorias financeiras');
-    if (lido.length) { config.categorias_financeiro = lido; partes.push('categorias financeiras'); }
-  }
-  if (conteudo.templates_comunicacao !== undefined) {
-    const lido = lerLista(conteudo.templates_comunicacao, lerTemplate);
-    if (!lido) return foraDoFormato('modelos de mensagem');
-    if (lido.length) { config.templates_comunicacao = lido; partes.push('modelos de mensagem'); }
-  }
-  if (conteudo.taxas_maquininha !== undefined) {
-    const lido = lerLista(conteudo.taxas_maquininha, lerTaxa);
-    if (!lido) return foraDoFormato('taxas');
-    if (lido.length) { config.taxas_maquininha = lido; partes.push('taxas'); }
-  }
-  if (conteudo.modelos_anamnese !== undefined) {
-    const lido = lerLista(conteudo.modelos_anamnese, lerModeloAnamnese);
-    if (!lido) return foraDoFormato('modelos de anamnese');
-    if (lido.length) { config.modelos_anamnese = lido; partes.push('modelos de anamnese'); }
-  }
-  if (conteudo.modelos_documentos !== undefined) {
-    const lido = lerLista(conteudo.modelos_documentos, lerModeloDocumento);
-    if (!lido) return foraDoFormato('modelos de documentos');
-    if (lido.length) { config.modelos_documentos = lido; partes.push('modelos de documentos'); }
-  }
-  if (partes.length === 0) return { erro: 'O arquivo não traz nenhuma configuração do Ortus.' };
-  return { config, partes };
-}
+/** Recusa que já é a frase para a pessoa (desta tela ou da rota de arquivos): `fraseDeErro` deixa passar. */
+const recusa = (frase: string) => Object.assign(new Error(frase), { code: 'P0001' });
 
 export default function Configuracoes() {
   const router = useRouter();
   const { clinics: ctxClinics, loading: clinicLoading, activeClinic, convidadoAqui, refreshClinics } = useClinica();
   // Tudo nesta tela (cargas, gravações, prévia, importação) é da clínica ativa. Em "Todas as clínicas" não há uma só.
   const clinicaAtivaId = activeClinic && activeClinic.id !== 'all' ? String(activeClinic.id) : null;
-  const jaCarregou = useRef(bootClinicasFromStorage().length > 0);
+  const [jaCarregou, setJaCarregou] = useState(() => bootClinicasFromStorage().length > 0);
   const [abaAtiva, setAbaAtiva] = useState('geral');
   const [loading, setLoading] = useState(() => bootClinicasFromStorage().length === 0);
   const { showAlert, showConfirm } = useCustomAlert();
 
   const [clinicas, setClinicas] = useState<any[]>(() => bootClinicasFromStorage());
-  
+  // A lista da casca só traz id, nome e rede: a logo e o CNPJ vêm à parte. Sem eles a lista aparece do mesmo jeito.
+  const [fichasClinicas, setFichasClinicas] = useState<Record<string, { logo_url: string | null; cnpj: string | null }>>({});
+  // Redes em que a pessoa administra a clínica principal: só ali o banco aceita uma unidade nova.
+  const [redesQueAmpliam, setRedesQueAmpliam] = useState<string[]>([]);
+
   // MODAL CLÍNICA (criação e edição completas)
   const [modalClinicaCompleto, setModalClinicaCompleto] = useState(false);
   const [clinicaEditando, setClinicaEditando] = useState<any>(null);
   const [clinicaForm, setClinicaForm] = useState({
       id: '', nome: '', cnpj: '', responsavel_nome: '', email: '', telefone: '',
-      horario_inicio: '08:00', horario_fim: '18:00', fuso_horario: 'America/Sao_Paulo',
-      emitir_notas_em_nome: 'clinica', logo_url: '',
+      fuso_horario: 'America/Sao_Paulo', logo_url: '',
       cep: '', rua: '', numero: '', complemento: '', bairro: '', cidade: '', uf: ''
   });
   const [buscandoCepClinica, setBuscandoCepClinica] = useState(false);
@@ -376,7 +236,7 @@ export default function Configuracoes() {
   const perguntasListRef = useRef<HTMLDivElement>(null);
 
   // GERAL / Preferências
-  const [prefs, setPrefs] = useState<any>(PREFS_PADRAO);
+  const [prefs, setPrefs] = useState<Preferencias>(PREFS_PADRAO);
 
   // CATEGORIAS FINANCEIRAS
   const [catsFin, setCatsFin] = useState<CategoriaFinanceira[]>(CATEGORIAS_FINANCEIRAS_PADRAO);
@@ -403,16 +263,12 @@ export default function Configuracoes() {
   const docEditorRef = useRef<DocumentoVariavelEditorHandle>(null);
 
   // BACKUP
-  const [backups, setBackups] = useState<any[]>([]);
-  const [criandoBackup, setCriandoBackup] = useState(false);
-  const [modalRestaurar, setModalRestaurar] = useState<any>(null);
-  const [confirmacaoTexto, setConfirmacaoTexto] = useState('');
-  const [restaurando, setRestaurando] = useState(false);
+  // A conta só existe depois que a aba carrega as cópias (o painel avisa).
+  const [totalBackups, setTotalBackups] = useState<number | null>(null);
   // Só o dono da plataforma cria, restaura e apaga backups; o banco recusa os demais.
   // null = ainda não confirmado no banco. O cache só serve para negar cedo, nunca para liberar.
   const [donoPlataforma, setDonoPlataforma] = useState<boolean | null>(() => (readProfileSession()?.is_super_admin === false ? false : null));
   const donoConferido = useRef(false);
-  const [abaTaxas, setAbaTaxas] = useState<'pix' | 'visa' | 'elo'>('pix');
   const navRef = useRef<HTMLElement>(null);
 
   // PERMISSÃO E CARGA
@@ -426,14 +282,14 @@ export default function Configuracoes() {
   const podeEditar = !!clinicaAtivaId && (donoPlataforma === true || (nivelAdmin === true && !convidadoAqui));
   const somenteLeitura = !podeEditar;
   const podeEditarRef = useRef(podeEditar);
-  podeEditarRef.current = podeEditar;
+  useEffect(() => { podeEditarRef.current = podeEditar; }, [podeEditar]);
   // Cada seção só aceita gravação depois que o banco devolveu o valor da clínica ativa: antes disso
   // a tela tem o padrão, e gravar o objeto inteiro apagava a configuração da clínica.
   const [carga, setCarga] = useState<Record<SecaoConfig, EstadoCarga>>(CARGA_INICIAL);
   // Unidade dona dos valores na tela: resposta que chega depois de trocar de unidade é descartada.
   const clinicaDaTela = useRef<string | null>(null);
   // Por seção: número da última gravação pedida e o último valor que o banco confirmou (para desfazer).
-  const gravacoes = useRef<Partial<Record<SecaoConfig, { pedida: number; confirmada: number; valor: unknown }>>>({});
+  const gravacoes = useRef<Partial<Record<SecaoConfig, { pedida: number; confirmada: number; valor: unknown; clinica: string | null; vez: Promise<void> }>>>({});
   const avisoGravacaoAberto = useRef(false);
   const [salvandoPopup, setSalvandoPopup] = useState(false);
   const [dadosClinicaAtiva, setDadosClinicaAtiva] = useState<{ nome?: string | null; cnpj?: string | null; telefone?: string | null; rua?: string | null; numero?: string | null; cidade?: string | null } | null>(null);
@@ -453,11 +309,6 @@ export default function Configuracoes() {
       carregarDados({ silent: ctxClinics.length > 0 || bootClinicasFromStorage().length > 0 });
   }, [router, clinicLoading, ctxClinics.length]);
 
-  // A lista de backups só existe para o dono: para os demais o banco devolve vazio.
-  useEffect(() => {
-      if (donoPlataforma) recarregarBackups();
-  }, [donoPlataforma]);
-
   // No celular a faixa de abas rola para o lado: traz a aba ativa para dentro dela sem mexer na rolagem da página.
   useEffect(() => {
       const nav = navRef.current;
@@ -470,6 +321,32 @@ export default function Configuracoes() {
   useEffect(() => {
       if (ctxClinics.length > 0) setClinicas(ctxClinics);
   }, [ctxClinics]);
+
+  const idsClinicas = clinicas.map((c) => String(c.id)).join(',');
+  useEffect(() => {
+      if (abaAtiva !== 'clinicas' || !idsClinicas) return;
+      let vigente = true;
+      for (const bloco of emBlocos(idsClinicas.split(','), 200)) {
+          void tabelas.from('clinicas').select('id, logo_url, cnpj').in('id', bloco.map(Number)).then(({ data }) => {
+              if (!vigente || !data) return;
+              const novas = Object.fromEntries((data as { id: number; logo_url: string | null; cnpj: string | null }[]).map((c) => [String(c.id), c]));
+              setFichasClinicas((antes) => ({ ...antes, ...novas }));
+          }, () => {});
+      }
+      return () => { vigente = false; };
+  }, [abaAtiva, idsClinicas]);
+
+  // Direto na nuvem, com a regra do próprio banco. Sem resposta o botão não aparece: a recusa viria depois do formulário cheio.
+  const redesDaCasa = Array.from(new Set(ctxClinics.filter((c) => c.convidado !== true && c.rede_id).map((c) => String(c.rede_id)))).sort().join(',');
+  useEffect(() => {
+      if (abaAtiva !== 'clinicas' || !redesDaCasa || nivelAdmin !== true || donoPlataforma === true) return;
+      let vigente = true;
+      void Promise.all(redesDaCasa.split(',').map(async (rede) => {
+          const { data } = await supabase.rpc('user_is_rede_admin', { p_rede: rede });
+          return data === true ? rede : null;
+      })).then((redes) => { if (vigente) setRedesQueAmpliam(redes.filter((rede): rede is string => rede !== null)); }, () => {});
+      return () => { vigente = false; };
+  }, [abaAtiva, redesDaCasa, nivelAdmin, donoPlataforma]);
 
   // Configurações da clínica ativa, só do banco (o localStorage pode ser de outra pessoa ou unidade).
   // Recarrega ao trocar de unidade; até a resposta, a seção fica em "carregando" e não aceita gravação.
@@ -486,16 +363,18 @@ export default function Configuracoes() {
               .then((bruto) => {
                   if (!vigente) return;
                   const valor = aplicar(bruto);
-                  const pedida = gravacoes.current[secao]?.pedida ?? 0;
-                  gravacoes.current[secao] = { pedida, confirmada: pedida, valor };
+                  const antes = gravacoes.current[secao];
+                  const pedida = antes?.pedida ?? 0;
+                  gravacoes.current[secao] = { pedida, confirmada: pedida, valor, clinica: cid, vez: antes?.vez ?? Promise.resolve() };
                   setCarga((atual) => ({ ...atual, [secao]: 'pronto' }));
               })
               .catch(() => { if (vigente) setCarga((atual) => ({ ...atual, [secao]: 'erro' })); });
       };
-      carregar('preferencias', PREFS_PADRAO, (p) => { const v = { ...PREFS_PADRAO, ...(p || {}) }; setPrefs(v); return v; });
+      carregar<Partial<Preferencias>>('preferencias', PREFS_PADRAO, (p) => { const v = { ...PREFS_PADRAO, ...(p || {}) }; setPrefs(v); return v; });
       carregar<unknown>('categorias_financeiro', CATEGORIAS_FINANCEIRAS_PADRAO, (c) => { const v = normalizarCategoriasFinanceiras(c); setCatsFin(v); return v; });
-      carregar<ModeloDocumento[]>('modelos_documentos', DOCS_PADRAO, (d) => { const v = Array.isArray(d) && d.length ? d : DOCS_PADRAO; setDocs(v); return v; });
-      carregar<TemplateComunicacao[]>('templates_comunicacao', TEMPLATES_COMUNICACAO_PADRAO, (t) => { const v = Array.isArray(t) && t.length ? t : TEMPLATES_COMUNICACAO_PADRAO; setTemplatesComunicacao(v); return v; });
+      // Lista vazia é a clínica que apagou todos os modelos: os de fábrica não voltam sozinhos.
+      carregar<unknown>('modelos_documentos', null, (d) => { const v = modelosDaClinica(d); setDocs(v); return v; });
+      carregar<TemplateComunicacao[]>('templates_comunicacao', TEMPLATES_COMUNICACAO_PADRAO, (t) => { const v = Array.isArray(t) ? t : TEMPLATES_COMUNICACAO_PADRAO; setTemplatesComunicacao(v); return v; });
       carregar<unknown>('taxas_maquininha', TAXAS_MAQUININHA_PADRAO, (t) => {
           const norm = normalizarTaxasMaquininha(t);
           setTaxasMaquininha(norm);
@@ -521,23 +400,36 @@ export default function Configuracoes() {
 
   /**
    * Grava uma seção na clínica ativa e lança a frase do erro. Otimista (interruptor, campo que grava a
-   * cada tecla): a tela muda na hora e volta ao último valor confirmado se o banco recusar. Sem
-   * otimismo (popup, exclusão, importação): a tela só muda depois que o banco aceitou.
+   * cada tecla, exclusão): a tela muda na hora e volta ao último valor confirmado se o banco recusar.
+   * Sem isso, excluir dois itens seguidos trazia o primeiro de volta: a segunda lista ainda o tinha.
+   * Sem otimismo (popup, importação): a tela só muda depois que o banco aceitou.
+   *
+   * Uma gravação por vez em cada seção: duas juntas podem chegar ao banco fora de ordem, e ficaria valendo a
+   * mais velha. A que esperava e já tem outra mais nova atrás dela não precisa ir: o valor novo leva tudo.
    */
   async function gravarSecao<T>(secao: SecaoConfig, valor: T, aplicar: (v: T) => void, otimista = false): Promise<void> {
       const bloqueio = bloqueioDeGravacao(secao);
-      if (bloqueio) throw new Error(bloqueio);
+      if (bloqueio) throw recusa(bloqueio);
       const cid = clinicaAtivaId as string;
-      const g = gravacoes.current[secao] ?? (gravacoes.current[secao] = { pedida: 0, confirmada: 0, valor });
+      const g = gravacoes.current[secao] ?? (gravacoes.current[secao] = { pedida: 0, confirmada: 0, valor, clinica: cid, vez: Promise.resolve() });
       const numero = ++g.pedida;
+      g.clinica = cid;
       if (otimista) aplicar(valor);
+      const anterior = g.vez;
+      let passarAVez = () => {};
+      g.vez = new Promise<void>((resolve) => { passarAVez = resolve; });
+      await anterior;
       try {
+          if (otimista && numero !== g.pedida && g.clinica === cid) return;
           if (secao === 'anamnese_modelos') await salvarModelosAsync(cid, valor as ModeloAnamnese[]);
           else await salvarConfig(cid, secao, valor);
       } catch (err) {
           // Só a gravação mais recente desfaz a tela: uma resposta atrasada não apaga o que veio depois.
           if (otimista && clinicaDaTela.current === cid && numero === g.pedida) aplicar(g.valor as T);
-          throw new Error(mensagemErroConfig(err));
+          // A recusa do banco vem em `cause`: é ela que diz se a assinatura está suspensa ou se falta permissão.
+          throw recusa(fraseDeErro((err as Error).cause, mensagemErroConfig(err)));
+      } finally {
+          passarAVez();
       }
       if (clinicaDaTela.current !== cid) return;
       if (numero > g.confirmada) { g.confirmada = numero; g.valor = valor; }
@@ -550,11 +442,6 @@ export default function Configuracoes() {
       avisoGravacaoAberto.current = true;
       void showAlert(err instanceof Error ? err.message : mensagemErroConfig(err), { type: 'error' })
           .finally(() => { avisoGravacaoAberto.current = false; });
-  }
-
-  async function recarregarBackups() {
-      const list = await listarBackups(50);
-      setBackups(list);
   }
 
   async function conferirDonoPlataforma(userId: string) {
@@ -580,53 +467,9 @@ export default function Configuracoes() {
       setDonoPlataforma(dono);
   }
 
-  async function backupAgoraManual() {
-      setCriandoBackup(true);
-      const r = await criarBackupAgora('manual', 'Backup manual via interface');
-      setCriandoBackup(false);
-      if (r.ok) { showAlert('Backup criado com sucesso!', { type: 'success' }); recarregarBackups(); }
-      else {
-          // O texto do banco fica no console para o suporte; a tela mostra a frase fixa.
-          console.error('[backup] criar:', r.erro);
-          showAlert(fraseDoErro({ message: r.erro }, 'Não foi possível criar o backup. Tente de novo em instantes.'), { type: 'error' });
-      }
-  }
-
-  async function excluirBackupItem(id: number) {
-      if (!(await showConfirm('Excluir este backup permanentemente?', { title: 'Excluir Backup', type: 'error', confirmLabel: 'Excluir' }))) return;
-      const ok = await deletarBackupServer(id);
-      if (ok) recarregarBackups();
-  }
-
-  function abrirModalRestaurar(b: any) {
-      setModalRestaurar(b);
-      setConfirmacaoTexto('');
-  }
-
-  // O teclado do celular costuma deixar um espaço depois da palavra; a caixa continua valendo.
-  const restauracaoLiberada = confirmacaoTexto.trim() === 'RESTAURAR';
-
-  async function confirmarRestauracao() {
-      if (!modalRestaurar || !donoPlataforma) return;
-      if (!restauracaoLiberada) return;
-      setRestaurando(true);
-      const r = await restaurarBackup(modalRestaurar.id);
-      setRestaurando(false);
-      if (r.ok) {
-          await showAlert((r.msg || 'Backup restaurado com sucesso!') + '\nA página será recarregada.', { type: 'success', title: 'Sucesso' });
-          setModalRestaurar(null);
-          window.location.reload();
-      } else {
-          console.error('[backup] restaurar:', r.erro);
-          await showAlert(fraseDoErro({ message: r.erro }, 'Não foi possível restaurar o backup. Tente de novo em instantes.'), { type: 'error', title: 'Erro' });
-      }
-  }
-
   // ===== PREFERÊNCIAS =====
-  // Grava a cada mudança, como antes; se o banco recusar, a tela (e a cor do tema) volta ao que estava salvo.
-  function aplicarPrefs(p: typeof PREFS_PADRAO) { setPrefs(p); applyTheme(p.cor_tema as ThemeId); }
-  function atualizarPref(k: string, v: any) { void gravarSecao('preferencias', { ...prefs, [k]: v }, aplicarPrefs, true).catch(avisarFalhaGravacao); }
-  function toggleDia(d: string) { const dias = { ...prefs.dias_atendimento, [d]: !prefs.dias_atendimento[d] }; atualizarPref('dias_atendimento', dias); }
+  // Grava a cada mudança; se o banco recusar, a tela volta ao que estava salvo.
+  function atualizarPref<K extends keyof Preferencias>(k: K, v: Preferencias[K]) { void gravarSecao('preferencias', { ...prefs, [k]: v }, setPrefs, true).catch(avisarFalhaGravacao); }
 
   function persistirCategorias(lista: CategoriaFinanceira[], otimista = false) {
       return gravarSecao('categorias_financeiro', lista, setCatsFin, otimista);
@@ -680,26 +523,25 @@ export default function Configuracoes() {
       return catsFin.filter(c => c.nome.toLowerCase().includes(q) || c.tipo.includes(q));
   }, [catsFin, buscaCatFin]);
 
-  const totalBackups = backups.length;
-  const kpiLoading = loading && !jaCarregou.current;
+  const kpiLoading = loading && !jaCarregou;
 
 
   async function removerCatFin(id: string) {
       const cat = catsFin.find(c => c.id === id);
       if (!cat) return;
       if (!(await showConfirm(`Excluir categoria "${cat.nome}"?`, { title: 'Excluir', type: 'error', confirmLabel: 'Excluir' }))) return;
-      await persistirCategorias(catsFin.filter(x => x.id !== id)).catch(avisarFalhaGravacao);
+      await persistirCategorias(catsFin.filter(x => x.id !== id), true).catch(avisarFalhaGravacao);
   }
 
   function toggleCatFinAtiva(id: string) {
       void persistirCategorias(catsFin.map(c => c.id === id ? { ...c, ativo: !c.ativo } : c), true).catch(avisarFalhaGravacao);
   }
 
-  function salvarTemplatesComunicacao(lista: TemplateComunicacao[]) {
-      return gravarSecao('templates_comunicacao', lista, setTemplatesComunicacao);
+  function salvarTemplatesComunicacao(lista: TemplateComunicacao[], otimista = false) {
+      return gravarSecao('templates_comunicacao', lista, setTemplatesComunicacao, otimista);
   }
 
-  // Taxas gravam a cada tecla, como antes; se o banco recusar, voltam ao que estava salvo.
+  // Taxas gravam ao sair do campo; se o banco recusar, voltam ao que estava salvo.
   function salvarTaxas(lista: TaxaMaquininha[]) {
       void gravarSecao('taxas_maquininha', lista, setTaxasMaquininha, true).catch(avisarFalhaGravacao);
   }
@@ -729,7 +571,7 @@ export default function Configuracoes() {
           await salvarTemplatesComunicacao(novos);
           setModalTemplateCom(false);
           setTemplateComEdit(null);
-          showAlert('Template salvo.', { type: 'success' });
+          showAlert('Modelo salvo.', { type: 'success' });
       } catch (err) {
           showAlert(err instanceof Error ? err.message : mensagemErroConfig(err), { type: 'error' });
       } finally {
@@ -738,8 +580,11 @@ export default function Configuracoes() {
   }
 
   async function excluirTemplateCom(id: string) {
-      if (!(await showConfirm('Excluir este template?', { title: 'Excluir', type: 'warning' }))) return;
-      await salvarTemplatesComunicacao(templatesComunicacao.filter(t => t.id !== id)).catch(avisarFalhaGravacao);
+      const aviso = ehModeloDoLembrete(id)
+          ? 'Este é o texto do lembrete automático. Sem ele, o lembrete deixa de sair. Excluir mesmo assim?'
+          : 'Excluir este modelo?';
+      if (!(await showConfirm(aviso, { title: 'Excluir', type: 'warning' }))) return;
+      await salvarTemplatesComunicacao(templatesComunicacao.filter(t => t.id !== id), true).catch(avisarFalhaGravacao);
   }
 
   // ===== MODELOS DE DOCUMENTOS =====
@@ -766,7 +611,7 @@ export default function Configuracoes() {
   }
   async function excluirDoc(id: string) {
       if (!(await showConfirm('Excluir este modelo de documento?', { title: 'Excluir', type: 'error', confirmLabel: 'Excluir' }))) return;
-      await gravarSecao('modelos_documentos', docs.filter(d => d.id !== id), setDocs).catch(avisarFalhaGravacao);
+      await gravarSecao('modelos_documentos', docs.filter(d => d.id !== id), setDocs, true).catch(avisarFalhaGravacao);
   }
 
   function inserirVariavelDoc(chave: string) {
@@ -799,23 +644,28 @@ export default function Configuracoes() {
   // ===== BACKUP =====
   async function exportarPacientes() {
       const ids = (clinicas || []).map((c: any) => c.id).filter(Boolean);
-      let query = tabelas.from('pacientes').select('id, nome, cpf, rg, telefone, email, data_nascimento, sexo, endereco, created_at, clinicas(nome)').order('nome');
-      if (ids.length) query = query.or(`clinica_id.in.(${ids.join(',')}),clinica_id.is.null`);
-      const { data, error } = await query;
-      if (error) { showAlert(fraseDoErro(error, 'Não foi possível exportar os pacientes. Confira a internet e tente de novo.'), { type: 'error' }); return; }
-      if (!data?.length) { showAlert('Nenhum paciente para exportar.', { type: 'warning' }); return; }
-      const esc = (val: any) => `"${String(val ?? '').replace(/"/g, '""').replace(/\r?\n/g, ' ')}"`;
-      const headers = ['Nome', 'CPF', 'RG', 'Telefone', 'E-mail', 'Nascimento', 'Sexo', 'Endereço', 'Clínica', 'Cadastrado em'];
-      const rows = data.map((p: any) => [
-          p.nome, p.cpf, p.rg, p.telefone, p.email, p.data_nascimento, p.sexo, p.endereco,
-          p.clinicas?.nome || '',
-          p.created_at ? new Date(p.created_at).toLocaleDateString('pt-BR') : '',
-      ].map(esc).join(','));
-      const csv = '\uFEFF' + headers.map(esc).join(',') + '\n' + rows.join('\n');
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-      a.download = `pacientes_${dataDoArquivo()}.csv`;
-      a.click();
+      let data: any[];
+      try {
+          // Em páginas: o banco devolve no máximo 1000 linhas por pedido, e o arquivo sairia sem os demais.
+          data = await lerTudo<any>((de, ate) => {
+              let query = tabelas.from('pacientes').select('id, nome, cpf, rg, telefone, email, data_nascimento, sexo, endereco, cep, rua, numero, complemento, bairro, cidade, uf, created_at, clinicas(nome)').order('nome').order('id');
+              if (ids.length) query = query.or(`clinica_id.in.(${ids.join(',')}),clinica_id.is.null`);
+              return query.range(de, ate) as unknown as PromiseLike<{ data: any[] | null; error: { message: string } | null }>;
+          });
+      } catch (error) {
+          showAlert(fraseDeErro(error, 'Não foi possível exportar os pacientes. Confira a internet e tente de novo.'), { type: 'error' });
+          return;
+      }
+      if (!data.length) { showAlert('Nenhum paciente para exportar.', { type: 'warning' }); return; }
+      baixarPlanilha(`pacientes_${dataDoArquivo()}.csv`, montarPlanilha(
+          ['Nome', 'CPF', 'RG', 'Telefone', 'E-mail', 'Nascimento', 'Sexo', 'Endereço', 'Clínica', 'Cadastrado em'],
+          data.map((p: any) => [
+              p.nome, p.cpf, p.rg, p.telefone, p.email, p.data_nascimento, p.sexo, enderecoEmLinha(p),
+              p.clinicas?.nome || '',
+              p.created_at ? new Date(p.created_at).toLocaleDateString('pt-BR') : '',
+          ]),
+      ));
+      void registrarAudit({ acao: 'exportou', entidade: 'paciente', detalhes: { lista: 'csv', pacientes: data.length, clinicas: ids } });
   }
 
   function exportarTudo() {
@@ -827,6 +677,8 @@ export default function Configuracoes() {
       const tudo = {
           versao: 1,
           exportado_em: new Date().toISOString(),
+          // De onde saiu: importado em outra unidade, o que identifica esta não vai junto.
+          unidade: { id: clinicaAtivaId, nome: activeClinic?.nome ?? '' },
           preferencias: prefs,
           categorias_financeiro: catsFin,
           templates_comunicacao: templatesComunicacao,
@@ -862,11 +714,12 @@ export default function Configuracoes() {
       const lido = lerConfigImportada(conteudo);
       if ('erro' in lido) return recusar(lido.erro);
 
-      const { config, partes } = lido;
+      const { config, partes, unidade } = lido;
+      const mesmaUnidade = unidade === clinicaAtivaId;
       // "lancamentos_meta" (taxas e cancelamentos já lançados no Financeiro) não é configuração:
       // a importação nunca grava essa chave, mesmo que um arquivo antigo a traga.
       const tarefas: { secao: SecaoConfig; gravar: () => Promise<void> }[] = [];
-      if (config.preferencias) { const v = config.preferencias; tarefas.push({ secao: 'preferencias', gravar: () => gravarSecao('preferencias', v, setPrefs) }); }
+      if (config.preferencias) { const v = juntarPreferencias(prefs, config.preferencias, mesmaUnidade); tarefas.push({ secao: 'preferencias', gravar: () => gravarSecao('preferencias', v, setPrefs) }); }
       if (config.categorias_financeiro) { const v = normalizarCategoriasFinanceiras(config.categorias_financeiro); tarefas.push({ secao: 'categorias_financeiro', gravar: () => gravarSecao('categorias_financeiro', v, setCatsFin) }); }
       if (config.templates_comunicacao) { const v = config.templates_comunicacao; tarefas.push({ secao: 'templates_comunicacao', gravar: () => gravarSecao('templates_comunicacao', v, setTemplatesComunicacao) }); }
       if (config.taxas_maquininha) { const v = normalizarTaxasMaquininha(config.taxas_maquininha); tarefas.push({ secao: 'taxas_maquininha', gravar: () => gravarSecao('taxas_maquininha', v, setTaxasMaquininha) }); }
@@ -877,7 +730,9 @@ export default function Configuracoes() {
       if (bloqueio) return recusar(bloqueio);
 
       const ok = await showConfirm(
-          `O arquivo traz: ${partes.join(', ')}.\n\nO que ${activeClinic?.nome ? `"${activeClinic.nome}"` : 'esta unidade'} tem hoje nessas partes será substituído. Continuar?`,
+          `O arquivo traz: ${partes.join(', ')}.\n\nO que ${activeClinic?.nome ? `"${activeClinic.nome}"` : 'esta unidade'} tem hoje nessas partes será substituído.`
+          + (config.preferencias && !mesmaUnidade ? ' O nome, o CNPJ, o cabeçalho e o rodapé dos documentos continuam os desta unidade.' : '')
+          + ' Continuar?',
           { title: 'Importar configurações', type: 'warning', confirmLabel: 'Importar' },
       );
       if (!ok) return;
@@ -886,11 +741,11 @@ export default function Configuracoes() {
       const falhas = tarefas.filter((_, i) => resultados[i].status === 'rejected');
       if (falhas.length === 0) { showAlert('Configurações importadas.', { type: 'success' }); return; }
       const importadas = tarefas.filter((_, i) => resultados[i].status === 'fulfilled');
-      const recusa = resultados.find((r): r is PromiseRejectedResult => r.status === 'rejected')?.reason;
+      const motivo = resultados.find((r): r is PromiseRejectedResult => r.status === 'rejected')?.reason;
       showAlert(
           `${importadas.length ? `Importado: ${importadas.map((t) => NOME_DA_SECAO[t.secao]).join(', ')}.\n` : ''}`
           + `Não foi importado: ${falhas.map((t) => NOME_DA_SECAO[t.secao]).join(', ')}.\n\n`
-          + (recusa instanceof Error ? recusa.message : mensagemErroConfig(recusa)),
+          + (motivo instanceof Error ? motivo.message : mensagemErroConfig(motivo)),
           { type: importadas.length ? 'warning' : 'error', title: importadas.length ? 'Importação incompleta' : 'Nada foi importado' },
       );
   }
@@ -955,7 +810,7 @@ export default function Configuracoes() {
       if (m?.padrao) { showAlert('Modelos padrão não podem ser excluídos.', { type: 'warning' }); return; }
       if (!(await showConfirm('Excluir este modelo?', { title: 'Excluir', type: 'error', confirmLabel: 'Excluir' }))) return;
       const novos = modelos.filter(x => x.id !== id);
-      await gravarSecao('anamnese_modelos', novos, setModelos).catch(avisarFalhaGravacao);
+      await gravarSecao('anamnese_modelos', novos, setModelos, true).catch(avisarFalhaGravacao);
   }
   async function duplicarModelo(m: ModeloAnamnese) {
       const copia: ModeloAnamnese = {
@@ -985,7 +840,8 @@ export default function Configuracoes() {
                   rua: data.logradouro || prev.rua,
                   bairro: data.bairro || prev.bairro,
                   cidade: data.localidade || prev.cidade,
-                  uf: data.uf || prev.uf
+                  uf: data.uf || prev.uf,
+                  fuso_horario: fusoDoEstado(data.uf || prev.uf, prev.fuso_horario, prev.uf)
               }));
           }
       } catch (err) {
@@ -1012,14 +868,13 @@ export default function Configuracoes() {
           const c = await fetchUserClinicas();
           setClinicas(c || []);
       }
-      jaCarregou.current = true;
+      setJaCarregou(true);
       setLoading(false);
   }
 
   const CLINICA_FORM_VAZIO = {
       id: '', nome: '', cnpj: '', responsavel_nome: '', email: '', telefone: '',
-      horario_inicio: '08:00', horario_fim: '18:00', fuso_horario: 'America/Sao_Paulo',
-      emitir_notas_em_nome: 'clinica', logo_url: '',
+      fuso_horario: 'America/Sao_Paulo', logo_url: '',
       cep: '', rua: '', numero: '', complemento: '', bairro: '', cidade: '', uf: ''
   };
 
@@ -1084,10 +939,7 @@ export default function Configuracoes() {
           responsavel_nome: clinicaForm.responsavel_nome.trim() || null,
           email: clinicaForm.email.trim() || null,
           telefone: clinicaForm.telefone.trim() || null,
-          horario_inicio: clinicaForm.horario_inicio || null,
-          horario_fim: clinicaForm.horario_fim || null,
           fuso_horario: clinicaForm.fuso_horario || 'America/Sao_Paulo',
-          emitir_notas_em_nome: clinicaForm.emitir_notas_em_nome || 'clinica',
           logo_url: clinicaForm.logo_url || null,
           cep: clinicaForm.cep.trim() || null,
           rua: clinicaForm.rua.trim() || null,
@@ -1104,6 +956,7 @@ export default function Configuracoes() {
       try {
           let clinicaId: string | number | null = editandoId;
           let aviso: string | null = null;
+          let logoUrl = payload.logo_url;
           if (editandoId) {
               // Sem o select, a recusa da RLS voltava sem erro e sem linhas, e a tela dizia "atualizada".
               const { data: alteradas, error } = await tabelas.from('clinicas').update(payload).eq('id', editandoId).select('id');
@@ -1127,14 +980,18 @@ export default function Configuracoes() {
                   return;
               }
 
-              // A rede vem de um vínculo próprio: o de convidado é de outra rede, e lá o banco recusa a clínica nova.
-              let redeId: any = null;
-              const proprias = new Set(ctxClinics.filter((c) => c.convidado !== true).map((c) => String(c.id)));
-              const { data: vinculos } = await tabelas.from('profissionais_clinicas')
-                  .select('clinica_id, clinicas(rede_id)')
-                  .eq('profissional_id', prof.id);
-              const vinculo = (vinculos || []).find((v: any) => proprias.has(String(v.clinica_id))) ?? vinculos?.[0];
-              redeId = (vinculo as any)?.clinicas?.rede_id ?? null;
+              // A rede é a da unidade em uso, se a pessoa administra a principal dela; senão, outra em que administre.
+              const daUnidade = activeClinic && activeClinic.id !== 'all' ? String(activeClinic.rede_id ?? '') : '';
+              let redeId: any = redesQueAmpliam.includes(daUnidade) ? daUnidade : redesQueAmpliam[0] ?? null;
+              if (!redeId) {
+                  // O dono da plataforma: a do vínculo próprio (o de convidado é de outra rede).
+                  const proprias = new Set(ctxClinics.filter((c) => c.convidado !== true).map((c) => String(c.id)));
+                  const { data: vinculos } = await tabelas.from('profissionais_clinicas')
+                      .select('clinica_id, clinicas(rede_id)')
+                      .eq('profissional_id', prof.id);
+                  const vinculo = (vinculos || []).find((v: any) => proprias.has(String(v.clinica_id))) ?? vinculos?.[0];
+                  redeId = (vinculo as any)?.clinicas?.rede_id ?? null;
+              }
 
               if (!redeId && !prof.is_super_admin) {
                   showAlert('Sua conta não está vinculada a nenhuma rede. Contate o suporte.', { type: 'error' });
@@ -1161,13 +1018,14 @@ export default function Configuracoes() {
 
           if (clinicaId && logoArquivo) {
               try {
-                  await publicarLogo(clinicaId, logoArquivo);
+                  logoUrl = await publicarLogo(clinicaId, logoArquivo);
               } catch (err) {
-                  const falhaLogo = 'A clínica foi salva, mas a logo não foi enviada. ' + fraseDoErro(err, 'Tente enviar de novo pela edição da clínica.');
+                  const falhaLogo = 'A clínica foi salva, mas a logo não foi enviada. ' + fraseDeErro(err, 'Tente enviar de novo pela edição da clínica.');
                   aviso = aviso ? `${aviso}\n${falhaLogo}` : falhaLogo;
               }
           }
 
+          setFichasClinicas((antes) => ({ ...antes, [String(clinicaId)]: { logo_url: logoUrl, cnpj: payload.cnpj } }));
           // A lista e o seletor de unidades vêm da casca: fecha só depois de ela recarregar.
           await refreshClinics().catch(() => {});
           salvandoClinicaRef.current = false;
@@ -1176,7 +1034,7 @@ export default function Configuracoes() {
               type: aviso ? 'warning' : 'success',
           });
       } catch (e) {
-          showAlert(fraseDoErro(e, editandoId ? 'Não foi possível salvar a clínica. Confira a internet e tente de novo.' : 'Não foi possível cadastrar a clínica. Confira a internet e tente de novo.'), { type: 'error' });
+          showAlert(fraseDeErro(e, editandoId ? 'Não foi possível salvar a clínica. Confira a internet e tente de novo.' : 'Não foi possível cadastrar a clínica. Confira a internet e tente de novo.'), { type: 'error' });
       } finally {
           salvandoClinicaRef.current = false;
           setSalvandoClinica(false);
@@ -1193,7 +1051,7 @@ export default function Configuracoes() {
           if (!apagadas?.length) { showAlert(ERRO_SEM_PERMISSAO_CLINICA, { type: 'error' }); return; }
       } catch (e) {
           console.error(e);
-          showAlert(fraseDoErro(e, 'Não foi possível excluir a clínica. Confira se ainda há pacientes ou vínculos ligados a ela.'), { type: 'error' });
+          showAlert(fraseDeErro(e, 'Não foi possível excluir a clínica. Confira se ainda há pacientes ou vínculos ligados a ela.'), { type: 'error' });
           return;
       }
       await refreshClinics().catch(() => {});
@@ -1231,10 +1089,7 @@ export default function Configuracoes() {
           responsavel_nome: linha.responsavel_nome || '',
           email: linha.email || '',
           telefone: linha.telefone || '',
-          horario_inicio: linha.horario_inicio || '08:00',
-          horario_fim: linha.horario_fim || '18:00',
           fuso_horario: linha.fuso_horario || 'America/Sao_Paulo',
-          emitir_notas_em_nome: linha.emitir_notas_em_nome || 'clinica',
           logo_url: linha.logo_url || '',
           cep: linha.cep || '',
           rua: linha.rua || '',
@@ -1271,12 +1126,15 @@ export default function Configuracoes() {
       try {
           const fileExt = file.type === 'image/jpeg' ? 'jpg' : file.type === 'image/webp' ? 'webp' : 'png';
           const filePath = `clinicas/${clinicaId}/logo-${Date.now()}.${fileExt}`;
-          const publicUrl = await enviarArquivoClinica(filePath, file, { upsert: true, contentType: file.type || undefined });
-          if (!publicUrl) throw new Error('Não foi possível publicar a logo.');
+          // A rota diz o motivo em português (sem espaço, tipo recusado): ele vai para a tela.
+          const publicUrl = await enviarArquivoClinica(filePath, file, { upsert: true, contentType: file.type || undefined })
+              .catch((e: Error) => { throw recusa(e.message); });
+          if (!publicUrl) throw recusa('Não foi possível publicar a logo.');
           const { data: alteradas, error } = await tabelas.from('clinicas').update({ logo_url: publicUrl }).eq('id', clinicaId).select('id');
           if (error) throw error;
-          if (!alteradas?.length) throw new Error('A logo foi enviada, mas o banco não deixou ligá-la à clínica.');
+          if (!alteradas?.length) throw recusa('A logo foi enviada, mas você não pode alterar esta clínica.');
           setClinicaForm((prev) => ({ ...prev, logo_url: publicUrl }));
+          return publicUrl;
       } finally {
           setUploadingLogo(false);
       }
@@ -1288,9 +1146,9 @@ export default function Configuracoes() {
       return;
     }
     try {
-      await baixarTabelaTratamentos(supabase, Number(activeClinic.id));
-    } catch {
-      await showAlert('Não foi possível exportar a tabela.', { type: 'error' });
+      await baixarTabelaTratamentos(tabelas, Number(activeClinic.id));
+    } catch (err) {
+      await showAlert(fraseDeErro(err, 'Não foi possível exportar a tabela. Confira a internet e tente de novo.'), { type: 'error' });
     }
   }
 
@@ -1377,9 +1235,9 @@ export default function Configuracoes() {
                         <div className="mb-2 flex shrink-0 items-center justify-between gap-3">
                             <div className="min-w-0">
                               <h3 className="text-base font-semibold text-neutral-900">Unidades</h3>
-                              <p className="text-xs text-neutral-500">Endereço, horário e dados fiscais</p>
+                              <p className="text-xs text-neutral-500">Endereço, contato, logo e fuso horário</p>
                             </div>
-                            {(donoPlataforma === true || nivelAdmin === true) && (
+                            {(donoPlataforma === true || redesQueAmpliam.length > 0) && (
                                 <button type="button" onClick={abrirNovaClinica} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 sm:h-9"><Plus size={14}/> Nova clínica</button>
                             )}
                         </div>
@@ -1392,12 +1250,10 @@ export default function Configuracoes() {
                                     onAbrir={podeAlterarClinica(c) ? () => { void abrirEdicaoClinica(c); } : undefined}
                                     acoes={podeAlterarClinica(c) ? <button type="button" aria-label={`Excluir ${c.nome}`} onClick={() => { void excluirClinica(c.id); }} className={botaoCartao}><Trash2 size={16}/></button> : undefined}
                                 >
-                                    <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-neutral-200 bg-[#f3f4f1] text-neutral-700">
-                                        {c.logo_url ? <img src={c.logo_url} className="h-full w-full object-cover" alt=""/> : <Building2 size={16}/>}
-                                    </span>
+                                    <LogoDaUnidade url={fichasClinicas[String(c.id)]?.logo_url} className="h-10 w-10 bg-[#f3f4f1]" />
                                     <span className="min-w-0">
                                         <span className="block break-words text-sm font-medium text-neutral-900">{c.nome}</span>
-                                        {c.cnpj && <span className="block text-xs text-neutral-500">{c.cnpj}</span>}
+                                        {fichasClinicas[String(c.id)]?.cnpj && <span className="block text-xs text-neutral-500">{fichasClinicas[String(c.id)].cnpj}</span>}
                                     </span>
                                 </CartaoCelular>
                             ))}
@@ -1406,12 +1262,10 @@ export default function Configuracoes() {
                             {clinicas.map(c => (
                                 <div key={c.id} className="flex items-center justify-between rounded-xl border border-neutral-200 bg-white px-3 py-2">
                                     <div className="flex min-w-0 items-center gap-3">
-                                        <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-md border border-neutral-200 bg-[#f3f4f1] text-neutral-700">
-                                            {c.logo_url ? <img src={c.logo_url} className="h-full w-full object-cover" alt=""/> : <Building2 size={16}/>}
-                                        </div>
+                                        <LogoDaUnidade url={fichasClinicas[String(c.id)]?.logo_url} className="h-9 w-9 bg-[#f3f4f1]" />
                                         <div className="min-w-0">
                                             <span className="block truncate text-sm font-medium text-neutral-900">{c.nome}</span>
-                                            {c.cnpj && <span className="text-xs text-neutral-500">{c.cnpj}</span>}
+                                            {fichasClinicas[String(c.id)]?.cnpj && <span className="text-xs text-neutral-500">{fichasClinicas[String(c.id)].cnpj}</span>}
                                         </div>
                                     </div>
                                     {podeAlterarClinica(c) && (
@@ -1504,51 +1358,24 @@ export default function Configuracoes() {
                         <h3 className="text-base font-semibold text-neutral-900">Preferências gerais</h3>
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-2">
                             <div><label className={campoLabel}>Nome para documentos</label><input value={prefs.nome_clinica} onChange={e => atualizarPref('nome_clinica', e.target.value)} disabled={somenteLeitura} className={campoInput} placeholder="Ex: Clínica Sorriso"/></div>
-                            <div><label className={campoLabel}>CNPJ</label><input value={prefs.cnpj} onChange={e => atualizarPref('cnpj', e.target.value)} disabled={somenteLeitura} className={campoInput} placeholder="00.000.000/0000-00"/></div>
+                            <div><label className={campoLabel}>CNPJ</label><input value={prefs.cnpj} onChange={e => atualizarPref('cnpj', pontuarCnpj(e.target.value))} disabled={somenteLeitura} className={campoInput} placeholder="00.000.000/0000-00"/></div>
                             <div className="sm:col-span-2"><label className={campoLabel}>Slogan</label><input value={prefs.slogan} onChange={e => atualizarPref('slogan', e.target.value)} disabled={somenteLeitura} className={campoInput} placeholder="Ex: Odontologia Integrada"/></div>
                             <div className="sm:col-span-2"><label className={campoLabel}>Cabeçalho dos documentos</label><textarea value={prefs.cabecalho_documentos} onChange={e => atualizarPref('cabecalho_documentos', e.target.value)} disabled={somenteLeitura} className="h-20 w-full resize-none rounded-md border border-neutral-200 bg-white p-2.5 text-sm text-neutral-900 outline-none focus:border-neutral-900 disabled:cursor-not-allowed disabled:text-neutral-500 sm:h-16" placeholder="Endereço, telefone e responsável técnico..."/></div>
                             <div className="sm:col-span-2"><label className={campoLabel}>Rodapé dos documentos</label><input value={prefs.rodape_documentos} onChange={e => atualizarPref('rodape_documentos', e.target.value)} disabled={somenteLeitura} className={campoInput}/></div>
-                            <div className="flex items-center justify-between gap-3 rounded-md border border-neutral-200 py-1.5 pl-3 pr-1.5 sm:col-span-2 sm:px-3 sm:py-2">
-                                <span className="text-sm font-medium text-neutral-800">Tabela de tratamentos</span>
-                                <button type="button" onClick={() => void exportarTabelaTratamentos()} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3 text-sm font-medium text-neutral-700 sm:h-8 sm:px-2.5 sm:text-xs">
-                                    <Download size={14} /> Exportar
-                                </button>
-                            </div>
                         </div>
                     </section>
                     <section className="space-y-3 lg:min-h-0 lg:overflow-hidden">
-                        <h3 className="text-base font-semibold text-neutral-900">Horário de atendimento</h3>
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-2">
-                            <div><label className={campoLabel}>Abertura</label><input type="time" value={prefs.horario_abertura} onChange={e => atualizarPref('horario_abertura', e.target.value)} disabled={somenteLeitura} className={campoInput}/></div>
-                            <div><label className={campoLabel}>Fechamento</label><input type="time" value={prefs.horario_fechamento} onChange={e => atualizarPref('horario_fechamento', e.target.value)} disabled={somenteLeitura} className={campoInput}/></div>
-                            <div><label className={campoLabel}>Consulta (min)</label><input type="number" inputMode="numeric" value={prefs.duracao_consulta_padrao} onChange={e => atualizarPref('duracao_consulta_padrao', parseInt(e.target.value)||60)} disabled={somenteLeitura} className={campoInput}/></div>
-                        </div>
+                        <h3 className="text-base font-semibold text-neutral-900">Agenda e tratamentos</h3>
                         <div>
-                            <label className={campoLabel}>Dias</label>
-                            {/* Celular: sete colunas iguais, uma por dia; em tela muito estreita viram duas fileiras para o toque não encolher. */}
-                            <div className="grid grid-cols-4 gap-1 min-[360px]:grid-cols-7 sm:flex sm:flex-wrap sm:gap-1.5">
-                                {[{k:'seg',l:'Seg'},{k:'ter',l:'Ter'},{k:'qua',l:'Qua'},{k:'qui',l:'Qui'},{k:'sex',l:'Sex'},{k:'sab',l:'Sáb'},{k:'dom',l:'Dom'}].map(d => (
-                                    <button key={d.k} type="button" aria-pressed={!!prefs.dias_atendimento[d.k]} onClick={() => toggleDia(d.k)} disabled={somenteLeitura} className={`h-10 rounded-md text-xs font-medium disabled:cursor-not-allowed disabled:opacity-60 sm:h-8 sm:px-2.5 ${prefs.dias_atendimento[d.k] ? 'bg-neutral-900 text-white' : 'border border-neutral-200 text-neutral-600 hover:bg-neutral-50'}`}>{d.l}</button>
-                                ))}
-                            </div>
+                            <label className={campoLabel}>Duração da consulta (min)</label>
+                            <CampoNumero rotulo="Duração da consulta em minutos" valor={Number(prefs.duracao_consulta_padrao) || 60} minimo={5} maximo={600} inteiro onGravar={(v) => atualizarPref('duracao_consulta_padrao', v)} disabled={somenteLeitura} className={`${campoInput} sm:max-w-[8rem]`}/>
+                            <p className="mt-1 text-xs text-neutral-500">Vale para quem ainda não tem horário de atendimento. Os dias e horários de cada profissional ficam em Equipe.</p>
                         </div>
-                        <div className="sm:max-w-xs">
-                            <label className={campoLabel}>Cor do tema</label>
-                            <CustomSelect value={prefs.cor_tema || 'blue'} onChange={v => atualizarPref('cor_tema', v)} options={THEME_OPTIONS} size="lg" disabled={somenteLeitura}/>
-                        </div>
-                        <div className="space-y-1.5">
-                            {[
-                                { k: 'notificar_aniversariantes', l: 'Aniversariantes do dia' },
-                                { k: 'notificar_debitos', l: 'Débitos pendentes' },
-                                { k: 'confirmar_exclusao', l: 'Confirmar antes de excluir' },
-                            ].map(it => (
-                                // A linha inteira é o rótulo do interruptor: no celular o alvo é a linha, não só a chave de 36px.
-                                <div key={it.k} className="flex rounded-md border border-neutral-200">
-                                    <Switch checked={!!prefs[it.k]} onChange={(valor) => atualizarPref(it.k, valor)} disabled={somenteLeitura} className="min-h-[44px] w-full justify-between px-3 py-2 sm:min-h-0">
-                                        <span className="text-sm font-medium text-neutral-800">{it.l}</span>
-                                    </Switch>
-                                </div>
-                            ))}
+                        <div className="flex items-center justify-between gap-3 rounded-md border border-neutral-200 py-1.5 pl-3 pr-1.5 sm:px-3 sm:py-2">
+                            <span className="text-sm font-medium text-neutral-800">Tabela de tratamentos</span>
+                            <button type="button" onClick={() => void exportarTabelaTratamentos()} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md border border-neutral-200 bg-white px-3 text-sm font-medium text-neutral-700 sm:h-8 sm:px-2.5 sm:text-xs">
+                                <Download size={14} /> Exportar
+                            </button>
                         </div>
                     </section>
                 </div>
@@ -1736,12 +1563,19 @@ export default function Configuracoes() {
 
             {abaAtiva === 'comunicacao' && (bloqueioDaSecao('templates_comunicacao') ?? (
                 <section className={sectionPad}>
+                    <CartaoLembretes
+                        modelos={templatesComunicacao}
+                        somenteLeitura={somenteLeitura}
+                        onMudar={(canal, ligado) => {
+                            void gravarSecao('templates_comunicacao', comLembrete(templatesComunicacao, canal, ligado), setTemplatesComunicacao, true).catch(avisarFalhaGravacao);
+                        }}
+                    />
                     <div className="mb-2 flex shrink-0 items-center justify-between gap-3">
                         <div className="min-w-0">
-                            <h3 className="text-base font-semibold text-neutral-900">Templates</h3>
-                            <p className="text-xs text-neutral-500">WhatsApp, e-mail e SMS. Lembretes automáticos saem às 10h.</p>
+                            <h3 className="text-base font-semibold text-neutral-900">Modelos de mensagem</h3>
+                            <p className="text-xs text-neutral-500">Textos de WhatsApp, e-mail e SMS.</p>
                         </div>
-                        {podeEditar && <button type="button" onClick={abrirNovoTemplateCom} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 sm:h-9"><Plus size={14}/> Novo template</button>}
+                        {podeEditar && <button type="button" onClick={abrirNovoTemplateCom} className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 sm:h-9"><Plus size={14}/> Novo modelo</button>}
                     </div>
                     <div className="space-y-2 md:hidden">
                         {templatesComunicacao.map(t => (
@@ -1781,85 +1615,9 @@ export default function Configuracoes() {
                 </section>
             ))}
 
-            {abaAtiva === 'taxas' && (bloqueioDaSecao('taxas_maquininha') ?? (() => {
-                const achar = (pred: (t: TaxaMaquininha) => boolean) => taxasMaquininha.find(pred) || TAXAS_MAQUININHA_PADRAO.find(pred);
-                const pix = achar((t) => t.tipo === 'pix');
-                const debVisa = achar((t) => t.tipo === 'debito' && t.bandeira === 'Visa/Master');
-                const debitosOutrosSalvos = taxasMaquininha.filter((t) => t.tipo === 'debito' && t.bandeira !== 'Visa/Master');
-                const debitosOutros = debitosOutrosSalvos.length > 0 ? debitosOutrosSalvos : TAXAS_MAQUININHA_PADRAO.filter((t) => t.tipo === 'debito' && t.bandeira !== 'Visa/Master');
-                const parcelasDe = (bandeira: string) => {
-                    const salvas = taxasMaquininha.filter((t) => t.bandeira === bandeira && t.parcela != null && t.tipo !== 'debito' && t.tipo !== 'pix');
-                    const base = TAXAS_MAQUININHA_PADRAO.filter((t) => t.bandeira === bandeira && t.parcela != null);
-                    return base.map((p) => salvas.find((s) => s.parcela === p.parcela) || p).sort((a, b) => (a.parcela || 0) - (b.parcela || 0));
-                };
-                const creditoVisa = parcelasDe('Visa/Master');
-                const creditoElo = parcelasDe('Elo');
-                const aplicarGrupo = (itens: TaxaMaquininha[], campo: keyof TaxaMaquininha, valor: string | number | boolean) => {
-                    let lista = [...taxasMaquininha];
-                    itens.forEach((item) => {
-                        const idx = lista.findIndex((t) => t.id === item.id);
-                        if (idx >= 0) lista[idx] = { ...lista[idx], [campo]: valor };
-                        else lista.push({ ...item, [campo]: valor });
-                    });
-                    salvarTaxas(lista);
-                };
-                const linha = (nome: string, amostra: TaxaMaquininha, grupo: TaxaMaquininha[]) => (
-                    <div key={nome} className={`grid grid-cols-[minmax(0,1fr)_4.5rem_3.25rem_2.5rem] items-center gap-2 px-1 py-1 sm:grid-cols-[minmax(0,1fr)_4.5rem_3.25rem_2rem] ${amostra.ativo ? '' : 'opacity-45'}`}>
-                        <p className="break-words text-sm font-medium text-neutral-900 sm:truncate">{nome}</p>
-                        <input type="number" inputMode="decimal" step="1" min="0" max="100" value={amostra.taxa_percentual} onChange={e => aplicarGrupo(grupo, 'taxa_percentual', parseFloat(e.target.value) || 0)} disabled={somenteLeitura} className="h-10 w-full rounded-md border border-neutral-200 bg-white px-2 text-sm font-medium text-neutral-900 outline-none focus:border-neutral-900 disabled:cursor-not-allowed disabled:text-neutral-500 sm:h-8 sm:text-xs" aria-label={`Taxa de ${nome}, em %`} />
-                        <input type="number" inputMode="numeric" min="0" value={amostra.prazo_recebimento_dias} onChange={e => aplicarGrupo(grupo, 'prazo_recebimento_dias', parseInt(e.target.value) || 0)} disabled={somenteLeitura} className="h-10 w-full rounded-md border border-neutral-200 bg-white px-2 text-sm font-medium text-neutral-900 outline-none focus:border-neutral-900 disabled:cursor-not-allowed disabled:text-neutral-500 sm:h-8 sm:text-xs" aria-label={`Prazo de ${nome}, em dias`} />
-                        <button type="button" onClick={() => aplicarGrupo(grupo, 'ativo', !amostra.ativo)} disabled={somenteLeitura} className={`inline-flex h-10 w-10 items-center justify-center rounded-md disabled:cursor-not-allowed sm:h-8 sm:w-8 ${amostra.ativo ? 'bg-neutral-900 text-white' : 'border border-neutral-200 text-neutral-400'}`} aria-label={amostra.ativo ? `Desativar ${nome}` : `Ativar ${nome}`}><Check size={14}/></button>
-                    </div>
-                );
-                // Abaixo de lg os três grupos viram abas e só o escolhido aparece; lado a lado só no computador.
-                const coluna = (id: 'pix' | 'visa' | 'elo', titulo: string, linhas: ReactNode) => (
-                    <section className={`${abaTaxas === id ? 'flex' : 'hidden lg:flex'} flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white lg:h-full lg:min-h-0`}>
-                        <div className="hidden border-b border-black/5 px-3 py-2.5 lg:block">
-                            <h3 className="text-sm font-semibold text-neutral-900">{titulo}</h3>
-                        </div>
-                        <div className="flex flex-col p-2 lg:min-h-0 lg:flex-1">
-                            <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_4.5rem_3.25rem_2.5rem] gap-2 px-1 pb-1 sm:grid-cols-[minmax(0,1fr)_4.5rem_3.25rem_2rem]">
-                                <span className="text-[11px] font-medium text-neutral-500">Pagamento</span>
-                                <span className="text-[11px] font-medium text-neutral-500">Taxa</span>
-                                <span className="text-[11px] font-medium text-neutral-500">Prazo</span>
-                                <span />
-                            </div>
-                            <div className="flex flex-col gap-1 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">{linhas}</div>
-                        </div>
-                    </section>
-                );
-                const nomeParcela = (t: TaxaMaquininha) => t.parcela === 1 ? 'À vista' : `${t.parcela}x`;
-                const grupoParcela = (parcela: number, bandeiras: string[]) => {
-                    const salvas = taxasMaquininha.filter((t) => t.parcela === parcela && bandeiras.includes(t.bandeira));
-                    if (salvas.length) return salvas;
-                    return TAXAS_MAQUININHA_PADRAO.filter((t) => t.parcela === parcela && bandeiras.includes(t.bandeira));
-                };
-                return (
-                <div className="grid grid-cols-1 gap-2 p-3 lg:h-full lg:min-h-0 lg:grid-cols-3 lg:overflow-hidden">
-                    <div role="tablist" aria-label="Formas de pagamento" className="grid grid-cols-3 gap-1 rounded-xl border border-neutral-200 bg-white p-1 lg:hidden">
-                        {([['pix', 'PIX e débito'], ['visa', 'Crédito Visa/Master'], ['elo', 'Crédito Elo/Outros']] as const).map(([id, rotulo]) => (
-                            <button
-                                key={id}
-                                type="button"
-                                role="tab"
-                                aria-selected={abaTaxas === id}
-                                onClick={() => setAbaTaxas(id)}
-                                className={`flex min-h-[44px] items-center justify-center rounded-lg px-1 py-1 text-center text-[13px] font-medium leading-tight ${abaTaxas === id ? 'bg-neutral-900 text-white' : 'text-neutral-600 active:bg-neutral-100'}`}
-                            >
-                                {rotulo}
-                            </button>
-                        ))}
-                    </div>
-                    {pix && debVisa && coluna('pix', 'PIX e débito', <>
-                        {linha('PIX', pix, [pix])}
-                        {linha('Débito Visa/Master', debVisa, [debVisa])}
-                        {debitosOutros[0] && linha('Elo/outros', debitosOutros[0], debitosOutros)}
-                    </>)}
-                    {coluna('visa', 'Crédito Visa/Master', creditoVisa.map((t) => linha(nomeParcela(t), t, grupoParcela(t.parcela || 1, ['Visa/Master']))))}
-                    {coluna('elo', 'Crédito Elo/Outros', creditoElo.map((t) => linha(nomeParcela(t), t, grupoParcela(t.parcela || 1, ['Elo', 'Amex', 'Hipercard']))))}
-                </div>
-                );
-            })())}
+            {abaAtiva === 'taxas' && (bloqueioDaSecao('taxas_maquininha') ?? (
+                <AbaTaxas taxas={taxasMaquininha} onGravar={salvarTaxas} somenteLeitura={somenteLeitura}/>
+            ))}
 
             {/* ABA CHAMADA NA TV */}
             {abaAtiva === 'tv' && (
@@ -1871,63 +1629,21 @@ export default function Configuracoes() {
             {/* ABA BACKUP */}
             {abaAtiva === 'backup' && (
                 <section className={sectionPad}>
-                    <div className="mb-2 flex shrink-0 flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
-                        <div className="min-w-0">
-                            <h3 className="text-base font-semibold text-neutral-900">Backups</h3>
-                            {donoPlataforma && (
-                                <p className="text-xs text-neutral-500">Cada backup guarda pacientes, agendamentos, despesas, clínicas, profissionais e serviços de todas as clínicas. Ficam os 30 automáticos e os 10 manuais mais recentes.</p>
+                    {donoPlataforma ? (
+                        <PainelBackup onTotal={setTotalBackups} />
+                    ) : (
+                        <div className="lg:min-h-0 lg:flex-1">
+                            <h3 className="mb-2 text-base font-semibold text-neutral-900">Backup</h3>
+                            {donoPlataforma === null ? (
+                                <div className="h-14 animate-pulse rounded-xl bg-neutral-50" />
+                            ) : (
+                                <div className="rounded-xl border border-neutral-200 bg-[#f8f8f6] px-4 py-4">
+                                    <p className="text-sm font-medium text-neutral-900">O Ortus faz uma cópia de segurança por dia.</p>
+                                    <p className="mt-1 text-sm text-neutral-600">Ela é automática e fica com o suporte do Ortus. Se um dado da clínica foi apagado por engano, fale com o suporte: dá para trazer de volta o que estava na cópia.</p>
+                                </div>
                             )}
                         </div>
-                        {donoPlataforma && (
-                            <button type="button" onClick={backupAgoraManual} disabled={criandoBackup} className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-50 sm:h-9">
-                                {criandoBackup ? <><Loader2 className="animate-spin" size={14}/> Gerando</> : <><Plus size={14}/> Backup manual</>}
-                            </button>
-                        )}
-                    </div>
-                    <div className="space-y-2 md:space-y-1.5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
-                        {donoPlataforma === null ? (
-                            Array.from({ length: 2 }).map((_, i) => <div key={i} className="h-14 animate-pulse rounded-xl bg-neutral-50" />)
-                        ) : !donoPlataforma ? (
-                            // Criar, restaurar e apagar são recusados pelo banco para quem não é dono da plataforma: a tela não oferece o que não funciona.
-                            <div className="rounded-xl border border-neutral-200 bg-[#f8f8f6] px-4 py-4">
-                                <p className="text-sm font-medium text-neutral-900">Os backups são feitos pelo suporte do Ortus.</p>
-                                <p className="mt-1 text-sm text-neutral-600">Por aqui não dá para criar, restaurar nem apagar backups. Se precisar recuperar algum dado da clínica, fale com o suporte.</p>
-                            </div>
-                        ) : backups.length === 0 ? (
-                            <div className="rounded-xl border border-dashed border-neutral-200 px-4 py-8 text-center text-sm text-neutral-500">Nenhum backup encontrado.</div>
-                        ) : backups.map((b: any) => {
-                            const isAuto = (b.tipo || '').startsWith('automatico');
-                            return (
-                                <div key={b.id} className="flex items-center gap-2 rounded-xl border border-neutral-200 bg-white py-2 pl-3 pr-1 md:gap-3 md:pr-3">
-                                    <div className="min-w-0 flex-1">
-                                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                            <span className="text-sm font-medium text-neutral-900">#{b.id}</span>
-                                            <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-[10px] font-medium text-neutral-600">{isAuto ? 'automático' : (b.tipo || 'manual')}</span>
-                                            {b.tamanho_kb ? <span className="text-[10px] text-neutral-500">{b.tamanho_kb} KB</span> : null}
-                                        </div>
-                                        <p className="break-words text-xs text-neutral-500 md:truncate">
-                                            {new Date(b.criado_em).toLocaleDateString('pt-BR')} às {new Date(b.criado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
-                                            {b.observacao ? ` · ${b.observacao}` : ''}
-                                        </p>
-                                    </div>
-                                    {/* Celular: três ícones sem nome lado a lado, um deles restaurar, pedem erro de dedo; viram menu com o nome de cada ação. */}
-                                    <div className="shrink-0 md:hidden">
-                                        <MenuPontos
-                                            className={botaoPontos}
-                                            itens={[
-                                                { id: 'baixar', label: 'Baixar', onClick: () => { void baixarBackupComoJson(b.id); } },
-                                                { id: 'restaurar', label: 'Restaurar', onClick: () => abrirModalRestaurar(b) },
-                                                { id: 'excluir', label: 'Excluir', perigo: true, onClick: () => { void excluirBackupItem(b.id); } },
-                                            ]}
-                                        />
-                                    </div>
-                                    <button onClick={() => baixarBackupComoJson(b.id)} className="hidden h-8 w-8 items-center justify-center rounded-md border border-neutral-200 text-neutral-600 hover:bg-neutral-50 md:inline-flex" title="Baixar"><Download size={14}/></button>
-                                    <button onClick={() => abrirModalRestaurar(b)} className="hidden h-8 w-8 items-center justify-center rounded-md border border-neutral-200 text-neutral-600 hover:bg-neutral-50 md:inline-flex" title="Restaurar"><RotateCcw size={14}/></button>
-                                    <button type="button" aria-label="Excluir backup" onClick={() => excluirBackupItem(b.id)} className="hidden h-8 w-8 items-center justify-center rounded-md border border-neutral-200 text-neutral-400 hover:text-rose-600 md:inline-flex" title="Excluir"><Trash2 size={14}/></button>
-                                </div>
-                            );
-                        })}
-                    </div>
+                    )}
                     <div className="mt-3 shrink-0 lg:mt-2">
                         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                             <button type="button" onClick={exportarPacientes} className="h-11 rounded-md border border-neutral-200 text-sm font-medium text-neutral-800 hover:bg-neutral-50 sm:h-9 sm:text-xs">Exportar pacientes</button>
@@ -1950,72 +1666,6 @@ export default function Configuracoes() {
         </div>
       )}
     </div>
-
-      {/* MODAL RESTAURAR BACKUP - Confirmação Dupla */}
-      <Modal open={!!modalRestaurar} onClose={() => { if (!restaurando) setModalRestaurar(null); }} maxWidth="lg" zIndex={70} hideCloseButton>
-          {modalRestaurar && (
-          <div className="flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white">
-                  <div className="flex shrink-0 items-start justify-between gap-3 border-b border-neutral-200 px-4 py-3">
-                      <div className="min-w-0">
-                          <h3 className="text-base font-semibold text-neutral-900">Restaurar backup</h3>
-                          <p className="mt-0.5 text-xs text-neutral-500">Apaga os dados de todas as clínicas e recoloca só o que está neste backup. Não pode ser desfeito.</p>
-                      </div>
-                      <button onClick={() => setModalRestaurar(null)} disabled={restaurando} aria-label="Fechar" className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-50 disabled:opacity-50 sm:h-8 sm:w-8"><X size={16}/></button>
-                  </div>
-
-                  <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-                      {/* O aviso repete o que a função restaurar_backup faz no banco, tabela por tabela: não resumir. */}
-                      <div className="rounded-xl border border-red-200 bg-red-50 p-3">
-                          <div className="mb-1.5 flex items-center gap-2 text-sm font-semibold text-red-800"><AlertTriangle size={14}/> O que a restauração faz</div>
-                          <ul className="ml-5 list-disc space-y-1.5 text-xs leading-relaxed text-neutral-800">
-                              <li><strong>Apaga</strong> agendamentos, despesas, pacientes, serviços, vínculos da equipe, profissionais e clínicas de <strong>TODAS as clínicas da plataforma</strong>, não só desta.</li>
-                              <li><strong>Recoloca só o que está na fotografia</strong> de {new Date(modalRestaurar.criado_em).toLocaleString('pt-BR')}: clínicas, profissionais, serviços, pacientes, agendamentos e despesas.</li>
-                              <li><strong>O que não está na fotografia some junto e não volta:</strong> tratamentos, anamneses, documentos, evoluções e débitos dos pacientes; planos, tarefas e configurações das clínicas.</li>
-                              <li><strong>Os vínculos da equipe com as clínicas não voltam:</strong> depois da restauração ninguém fica ligado a clínica nenhuma, e é preciso vincular cada pessoa de novo.</li>
-                              <li>Tudo o que qualquer clínica registrou <strong>depois de {new Date(modalRestaurar.criado_em).toLocaleString('pt-BR')}</strong> se perde.</li>
-                              <li><strong>Não pode ser desfeito.</strong> Um backup manual feito agora não protege o que some junto: ele guarda só essas mesmas seis tabelas.</li>
-                          </ul>
-                      </div>
-
-                      <div className="rounded-xl border border-neutral-200 px-3 py-2">
-                          <p className="text-xs text-neutral-500">Backup selecionado</p>
-                          <p className="text-sm font-medium text-neutral-900">#{modalRestaurar.id} · {modalRestaurar.tipo}</p>
-                          <p className="text-xs text-neutral-500">{new Date(modalRestaurar.criado_em).toLocaleString('pt-BR')} {modalRestaurar.tamanho_kb ? `· ${modalRestaurar.tamanho_kb} KB` : ''}</p>
-                      </div>
-
-                      <div>
-                          <label htmlFor="confirmar-restauracao" className={campoLabel}>
-                              Digite RESTAURAR para liberar o botão
-                          </label>
-                          {/* Sem foco automático: no celular o teclado abriria por cima do aviso antes de ele ser lido. */}
-                          <input
-                              id="confirmar-restauracao"
-                              value={confirmacaoTexto}
-                              onChange={e => setConfirmacaoTexto(e.target.value)}
-                              placeholder="RESTAURAR"
-                              autoCapitalize="characters"
-                              autoCorrect="off"
-                              autoComplete="off"
-                              spellCheck={false}
-                              disabled={restaurando}
-                              className={`${campoInput} text-center font-mono tracking-wide ${restauracaoLiberada ? 'border-neutral-900' : ''}`}
-                          />
-                      </div>
-                  </div>
-
-                  <div className="flex shrink-0 gap-2 border-t border-neutral-200 px-4 py-3">
-                      <button onClick={() => setModalRestaurar(null)} disabled={restaurando} className="h-11 flex-1 rounded-md text-sm font-medium text-neutral-600 hover:bg-neutral-50 disabled:opacity-50 sm:h-9">Cancelar</button>
-                      <button
-                          onClick={confirmarRestauracao}
-                          disabled={!restauracaoLiberada || restaurando}
-                          className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-md bg-neutral-900 text-sm font-medium text-white hover:bg-neutral-800 disabled:cursor-not-allowed disabled:bg-neutral-200 disabled:text-neutral-400 sm:h-9"
-                      >
-                          {restaurando ? <><Loader2 className="animate-spin" size={16}/> Restaurando...</> : <><RotateCcw size={16}/> Confirmar restauração</>}
-                      </button>
-                  </div>
-              </div>
-          )}
-      </Modal>
 
       {/* MODAL EDITAR DOCUMENTO */}
       {/* Durante a gravação os popups não fecham: a resposta fecharia o próximo popup aberto. */}
@@ -2079,7 +1729,7 @@ export default function Configuracoes() {
           {templateComEdit && (
           <div className="flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white">
                   <div className="flex items-center justify-between border-b border-neutral-200 px-4 py-3">
-                      <h3 className="text-base font-semibold text-neutral-900">{templatesComunicacao.find(t => t.id === templateComEdit.id) ? 'Editar template' : 'Novo template'}</h3>
+                      <h3 className="text-base font-semibold text-neutral-900">{templatesComunicacao.find(t => t.id === templateComEdit.id) ? 'Editar modelo' : 'Novo modelo'}</h3>
                       <button onClick={() => { if (!salvandoPopup) setModalTemplateCom(false); }} aria-label="Fechar" className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-50 sm:h-8 sm:w-8"><X size={16}/></button>
                   </div>
                   <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
@@ -2090,9 +1740,10 @@ export default function Configuracoes() {
                           </div>
                           <div className="min-w-0">
                               <label className={campoLabel}>Canal</label>
-                              <CustomSelect value={templateComEdit.canal} onChange={v => setTemplateComEdit({ ...templateComEdit, canal: v as TemplateComunicacao['canal'] })} options={[{ value: 'whatsapp', label: 'WhatsApp' }, { value: 'email', label: 'E-mail' }, { value: 'sms', label: 'SMS' }]} size="md"/>
+                              <CustomSelect value={templateComEdit.canal} onChange={v => setTemplateComEdit({ ...templateComEdit, canal: v as TemplateComunicacao['canal'] })} options={[{ value: 'whatsapp', label: 'WhatsApp' }, { value: 'email', label: 'E-mail' }, { value: 'sms', label: 'SMS' }]} size="md" disabled={ehModeloDoLembrete(templateComEdit.id)}/>
                           </div>
                       </div>
+                      {ehModeloDoLembrete(templateComEdit.id) && <p className="text-xs text-neutral-500">Este é o texto do lembrete automático, por isso o canal não muda. Para outro canal, crie outro modelo.</p>}
                       {templateComEdit.canal === 'email' && (
                           <div>
                               <label className={campoLabel}>Assunto</label>
@@ -2213,7 +1864,7 @@ export default function Configuracoes() {
                                           <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
                                               <CustomSelect value={p.tipo} onChange={v => atualizarPergunta(idx, { tipo: v as TipoPergunta, opcoes: v === 'multipla' ? (p.opcoes || ['Opção 1']) : undefined })} options={[{value:'texto',label:'Texto livre'},{value:'sim_nao',label:'Sim / Não'},{value:'sim_nao_texto',label:'Sim / Não + Texto'},{value:'multipla',label:'Múltipla escolha'}]} size="sm"/>
                                               {p.tipo === 'multipla' && (
-                                                  <input value={(p.opcoes || []).join(', ')} onChange={e => atualizarPergunta(idx, { opcoes: e.target.value.split(',').map(s => s.trim()).filter(Boolean) })} className={campoInput} placeholder="Opções separadas por vírgula"/>
+                                                  <CampoOpcoes opcoes={p.opcoes || []} onMudar={(opcoes) => atualizarPergunta(idx, { opcoes })}/>
                                               )}
                                           </div>
                                       </div>
@@ -2265,26 +1916,15 @@ export default function Configuracoes() {
                   <h4 className="mb-3 text-sm font-semibold text-neutral-900">Identificação</h4>
                   <div className="grid grid-cols-1 gap-x-3 gap-y-3 sm:grid-cols-2 sm:gap-y-2.5 lg:grid-cols-4">
                       <label className="min-w-0 lg:col-span-2"><span className={labelModal}>Nome <span className="text-red-500">*</span></span><input value={clinicaForm.nome} onChange={e => setClinicaForm({...clinicaForm, nome: e.target.value})} className={campoModal} placeholder="Nome da clínica"/></label>
-                      <label className="min-w-0"><span className={labelModal}>CNPJ</span><input value={clinicaForm.cnpj} onChange={e => setClinicaForm({...clinicaForm, cnpj: e.target.value})} className={campoModal} placeholder="00.000.000/0000-00"/></label>
+                      <label className="min-w-0"><span className={labelModal}>CNPJ</span><input value={clinicaForm.cnpj} onChange={e => setClinicaForm({...clinicaForm, cnpj: pontuarCnpj(e.target.value)})} className={campoModal} placeholder="00.000.000/0000-00"/></label>
                       <label className="min-w-0"><span className={labelModal}>Responsável</span><input value={clinicaForm.responsavel_nome} onChange={e => setClinicaForm({...clinicaForm, responsavel_nome: e.target.value})} className={campoModal} placeholder="Responsável técnico"/></label>
                       <label className="min-w-0"><span className={labelModal}>E-mail</span><input value={clinicaForm.email} onChange={e => setClinicaForm({...clinicaForm, email: e.target.value})} className={campoModal} placeholder="clinica@email.com"/></label>
                       <label className="min-w-0"><span className={labelModal}>Telefone</span><input value={clinicaForm.telefone} onChange={e => setClinicaForm({...clinicaForm, telefone: e.target.value})} className={campoModal} placeholder="(00) 0000-0000"/></label>
-                      <label className="min-w-0"><span className={labelModal}>Início</span><input type="time" value={clinicaForm.horario_inicio} onChange={e => setClinicaForm({...clinicaForm, horario_inicio: e.target.value})} className={campoModal}/></label>
-                      <label className="min-w-0"><span className={labelModal}>Término</span><input type="time" value={clinicaForm.horario_fim} onChange={e => setClinicaForm({...clinicaForm, horario_fim: e.target.value})} className={campoModal}/></label>
-                      <label className="min-w-0"><span className={labelModal}>Fuso</span><CustomSelect value={clinicaForm.fuso_horario} onChange={v => setClinicaForm({...clinicaForm, fuso_horario: v})} options={FUSO_HORARIO_OPTIONS} size="md"/></label>
-                      <div className="min-w-0 lg:col-span-2">
-                          <span className={labelModal}>Notas fiscais em nome de</span>
-                          {/* 48px no celular: descontada a moldura do controle, cada opção fica com 42px de toque. */}
-                          <SegmentedControl
-                              className="!h-12 sm:!h-10"
-                              value={clinicaForm.emitir_notas_em_nome === 'profissional' ? 'profissional' : 'clinica'}
-                              onChange={(v) => setClinicaForm({ ...clinicaForm, emitir_notas_em_nome: v })}
-                              options={[
-                                  { value: 'clinica', label: 'Clínica' },
-                                  { value: 'profissional', label: 'Profissional' },
-                              ]}
-                          />
-                      </div>
+                      <label className="min-w-0 lg:col-span-2">
+                          <span className={labelModal}>Fuso horário</span>
+                          <CustomSelect value={clinicaForm.fuso_horario} onChange={v => setClinicaForm({...clinicaForm, fuso_horario: v})} options={FUSO_HORARIO_OPTIONS} size="md"/>
+                          <span className="mt-1 block text-xs text-neutral-500">É a hora que sai nos lembretes ao paciente. O CEP já preenche.</span>
+                      </label>
                   </div>
               </section>
 
@@ -2300,7 +1940,7 @@ export default function Configuracoes() {
                       <label className="min-w-0"><span className={labelModal}>Complemento</span><input value={clinicaForm.complemento} onChange={e => setClinicaForm({...clinicaForm, complemento: e.target.value})} className={campoModal} placeholder="Apto, bloco, sala"/></label>
                       <label className="min-w-0"><span className={labelModal}>Bairro <span className="text-red-500">*</span></span><input value={clinicaForm.bairro} onChange={e => setClinicaForm({...clinicaForm, bairro: e.target.value})} className={campoModal} placeholder="Bairro"/></label>
                       <label className="min-w-0"><span className={labelModal}>Cidade <span className="text-red-500">*</span></span><input value={clinicaForm.cidade} onChange={e => setClinicaForm({...clinicaForm, cidade: e.target.value})} className={campoModal} placeholder="Cidade"/></label>
-                      <label className="min-w-0"><span className={labelModal}>UF <span className="text-red-500">*</span></span><CustomSelect value={clinicaForm.uf || ''} onChange={v => setClinicaForm({...clinicaForm, uf: v})} options={UF_OPTIONS} size="md"/></label>
+                      <label className="min-w-0"><span className={labelModal}>UF <span className="text-red-500">*</span></span><CustomSelect value={clinicaForm.uf || ''} onChange={v => setClinicaForm({...clinicaForm, uf: v, fuso_horario: fusoDoEstado(v, clinicaForm.fuso_horario, clinicaForm.uf)})} options={UF_OPTIONS} size="md"/></label>
                   </div>
               </section>
               </>)}

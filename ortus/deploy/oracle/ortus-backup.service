@@ -1,0 +1,42 @@
+# Ortus — cópia de segurança do dia (docs/OPERACAO.md, seção 6).
+# Disparada por ortus-backup.timer. Não tem [Install]: quem liga é o timer.
+#
+# Rodar agora, à mão:  sudo systemctl start ortus-backup.service
+# Ver o resultado:     journalctl -u ortus-backup.service -n 20 --no-pager
+
+[Unit]
+Description=Ortus - rotina: cópia de segurança (GET /api/backup/processar)
+After=network-online.target ortus.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ortus
+Group=ortus
+
+# A rota para perto de 45 s e avisa quando sobra trabalho: o script chama de novo.
+Environment=ROTINA_REPETICOES=4
+Environment=ROTINA_TEMPO_MAX=120
+
+ExecStart=/usr/local/bin/ortus-chamar-rotina backup "/api/backup/processar"
+TimeoutStartSec=600
+SyslogIdentifier=ortus-backup
+
+# ---- Endurecimento ----
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+# Este serviço só fala com o próprio site, na própria máquina.
+IPAddressDeny=any
+IPAddressAllow=localhost

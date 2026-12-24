@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { lerArquivoPublico } from '@/lib/armazenamentoServidor';
-import { lerPublicoDesktop, respostaOuPrazo } from '@/lib/arquivosDesktop';
+import { lerPublicoDesktop } from '@/lib/arquivosDesktop';
 import { desktopAtivo } from '@/lib/local/ponte';
 
 export const runtime = 'nodejs';
@@ -13,7 +13,7 @@ const SEGURANCA = {
   'Cross-Origin-Resource-Policy': 'same-site',
 };
 
-export async function GET(_req: Request, ctx: RouteParams) {
+export async function GET(req: Request, ctx: RouteParams) {
   const { caminho: partes } = await ctx.params;
   let caminho = '';
   try {
@@ -21,20 +21,17 @@ export async function GET(_req: Request, ctx: RouteParams) {
   } catch {
     return NextResponse.json({ erro: 'Não encontrado.' }, { status: 404, headers: { ...SEGURANCA, 'Cache-Control': 'public, s-maxage=600' } });
   }
-  if (desktopAtivo()) {
-    const local = await lerPublicoDesktop(caminho);
-    if (local) {
-      return new NextResponse(Buffer.from(local.bytes), {
-        headers: {
-          ...SEGURANCA,
-          'Content-Type': local.contentType,
-          'Cache-Control': 'private, max-age=3600',
-        },
-      });
-    }
-    return respostaOuPrazo(lerNaNuvem(caminho));
-  }
+  if (desktopAtivo()) return lerNoAplicativo(caminho, new URL(req.url).searchParams.get('v'));
   return lerNaNuvem(caminho);
+}
+
+/** Do disco. O que não está nele o programa busca no site uma vez. */
+async function lerNoAplicativo(caminho: string, versao: string | null) {
+  const arquivo = await lerPublicoDesktop(caminho, versao).catch(() => null);
+  if (!arquivo) return NextResponse.json({ erro: 'Não encontrado.' }, { status: 404, headers: { ...SEGURANCA, 'Cache-Control': 'no-store' } });
+  return new NextResponse(Buffer.from(arquivo.bytes), {
+    headers: { ...SEGURANCA, 'Content-Type': arquivo.contentType, 'Cache-Control': 'private, max-age=3600' },
+  });
 }
 
 async function lerNaNuvem(caminho: string) {

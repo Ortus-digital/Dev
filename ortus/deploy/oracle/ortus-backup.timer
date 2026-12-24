@@ -1,0 +1,20 @@
+# Ortus — quando a cópia de segurança roda.
+# Todo dia às 06:00 e às 08:00 UTC (3h e 5h de Brasília). A segunda passada só
+# faz algo se a primeira falhou ou parou no meio.
+#
+# Ligar:  sudo systemctl enable --now ortus-backup.timer
+# Ver:    systemctl list-timers 'ortus-*' --no-pager
+
+[Unit]
+Description=Ortus - agenda da cópia de segurança (todo dia 6 e 8 h UTC)
+
+[Timer]
+OnCalendar=*-*-* 06:00:00 UTC
+OnCalendar=*-*-* 08:00:00 UTC
+# Se a máquina estava desligada na hora, roda assim que ligar.
+Persistent=true
+AccuracySec=1min
+Unit=ortus-backup.service
+
+[Install]
+WantedBy=timers.target
