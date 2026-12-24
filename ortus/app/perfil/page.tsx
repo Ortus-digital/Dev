@@ -29,8 +29,11 @@ import {
   readProfileSession,
   writeProfileSession,
 } from '@/lib/profileSession';
-import { encerrarSessao } from '@/lib/sessao';
+import { confirmarSaida, encerrarSessao } from '@/lib/sessao';
 import { fraseDeErro } from '@/lib/fraseDeErro';
+import { fraseDoArquivo } from '@/app/pacientes/[id]/fraseDoArquivo';
+import { validarSenhaNova } from '@/lib/senhaNova';
+import { useModulos } from '@/lib/useModulos';
 import SecaoGoogleAgenda from '@/components/google/SecaoGoogleAgenda';
 import {
   avisarConvitePorEmail,
@@ -63,6 +66,9 @@ type ProfRow = {
   created_at?: string;
   precisa_trocar_senha?: boolean | null;
   is_super_admin?: boolean | null;
+  /** Registro profissional, impresso na receita e no atestado. */
+  conselho?: string | null;
+  cro?: string | null;
 };
 
 function bootProf(): ProfRow | null {
@@ -87,14 +93,17 @@ export default function Perfil() {
     nome: boot?.nome ?? '',
     email: '',
     cargo: boot?.cargo ?? '',
+    conselho: '',
+    cro: '',
     novaSenha: '',
   }));
   const [userId, setUserId] = useState<string | null>(null);
+  const [erroPerfil, setErroPerfil] = useState<string | null>(null);
   const [perfil, setPerfil] = useState<ProfRow | null>(() => boot);
   const [fotoUrl, setFotoUrl] = useState<string | null>(() => boot?.foto_url ?? null);
   const fotoExibida = useImagemSdr(fotoUrl);
   const router = useRouter();
-  const { showAlert } = useCustomAlert();
+  const { showAlert, showConfirm } = useCustomAlert();
 
   useEffect(() => {
     void carregar();
@@ -108,10 +117,11 @@ export default function Perfil() {
       return;
     }
     setUserId(user.id);
-    const { data: prof } = await tabelas.from('profissionais')
-      .select('id, nome, cargo, nivel_acesso, foto_url, created_at, precisa_trocar_senha, is_super_admin')
+    const { data: prof, error } = await tabelas.from('profissionais')
+      .select('id, nome, cargo, nivel_acesso, foto_url, created_at, precisa_trocar_senha, is_super_admin, conselho, cro')
       .eq('user_id', user.id)
       .maybeSingle();
+    setErroPerfil(error ? fraseDeErro(error, 'Não foi possível carregar seus dados. Confira a internet e tente de novo.') : null);
 
     if (prof) {
       const merged = {
@@ -122,6 +132,8 @@ export default function Perfil() {
       setForm({
         nome: merged.nome,
         cargo: merged.cargo || '',
+        conselho: merged.conselho || '',
+        cro: merged.cro || '',
         email: user.email || '',
         novaSenha: '',
       });
@@ -154,14 +166,14 @@ export default function Perfil() {
         .eq('user_id', userId)
         .select('id');
       if (updErr) throw updErr;
-      if (!alteradas?.length) throw new Error('perfil não atualizado');
+      if (!alteradas?.length) throw new Error('A foto não foi trocada. Atualize a página e tente de novo.');
 
       setFotoUrl(publicUrl);
       setPerfil((p) => (p ? { ...p, foto_url: publicUrl } : p));
       patchProfileSession({ foto_url: publicUrl, nome: form.nome, cargo: form.cargo });
       showAlert('Foto atualizada!', { type: 'success' });
     } catch (error: unknown) {
-      showAlert(fraseDeErro(error, 'Não foi possível trocar a foto. Confira a internet e tente de novo.'), { type: 'error' });
+      showAlert(fraseDoArquivo(error, 'Não foi possível trocar a foto. Confira a internet e tente de novo.'), { type: 'error' });
     } finally {
       setSalvando(false);
       e.target.value = '';
@@ -171,11 +183,30 @@ export default function Perfil() {
   async function salvar(e: FormEvent) {
     e.preventDefault();
     if (!userId || salvando) return;
+    // O campo obrigatório do navegador aceita só espaços, e o nome vazio some das listas da agenda.
+    const nome = form.nome.trim();
+    if (!nome) {
+      showAlert('Informe o seu nome.', { type: 'warning' });
+      return;
+    }
+    if (form.novaSenha) {
+      // A mesma regra do primeiro acesso, antes de gravar qualquer coisa.
+      const problema = validarSenhaNova(form.novaSenha);
+      if (problema) {
+        showAlert(problema, { type: 'warning' });
+        return;
+      }
+    }
     setSalvando(true);
 
-    const updates: { nome: string; cargo?: string } = { nome: form.nome.trim() };
+    const updates: { nome: string; cargo?: string; conselho?: string | null; cro?: string | null } = { nome };
     if (perfil?.nivel_acesso === 'admin') {
       updates.cargo = form.cargo;
+    }
+    // Só com o perfil lido do banco: antes disso os campos estão vazios porque ninguém sabe, não porque a pessoa apagou.
+    if (perfil?.id) {
+      updates.conselho = form.conselho.trim() || null;
+      updates.cro = form.cro.trim() || null;
     }
 
     try {
@@ -203,7 +234,6 @@ export default function Perfil() {
         nome: updates.nome,
         cargo: updates.cargo ?? form.cargo,
         foto_url: fotoUrl,
-        nivel_acesso: perfil?.nivel_acesso ?? 'comum',
       });
       // Senha recusada fica no campo para a pessoa corrigir.
       if (senhaRecusada) return;
@@ -217,66 +247,9 @@ export default function Perfil() {
   }
 
   async function sair() {
+    if (!(await confirmarSaida(showConfirm))) return;
     await encerrarSessao();
     router.push('/login');
-  }
-
-  function handleExportarMeusDados() {
-    const dados = {
-      exportado_em: new Date().toISOString(),
-      finalidade: 'Portabilidade de dados conforme LGPD (Lei 13.709/2018)',
-      profissional: {
-        nome: perfil?.nome,
-        email: form.email,
-        cargo: perfil?.cargo,
-        nivel_acesso: perfil?.nivel_acesso,
-        criado_em: perfil?.created_at,
-      },
-    };
-    const json = JSON.stringify(dados, null, 2);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `meus_dados_ortus_${(perfil?.nome || 'usuario').replace(/\s+/g, '_').toLowerCase()}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    showAlert('Seus dados foram exportados em formato JSON conforme a LGPD.', { type: 'success' });
-  }
-
-  async function handleSolicitarExclusao() {
-    const confirmacao = prompt(
-      'ATENÇÃO: Esta ação é irreversível.\n\n' +
-        'Sua conta e todos os dados associados serão marcados para exclusão permanente em 30 dias.\n\n' +
-        'Digite "EXCLUIR" para confirmar:',
-    );
-    if (confirmacao !== 'EXCLUIR') {
-      showAlert('Exclusão cancelada. O texto digitado não confere.', { type: 'warning' });
-      return;
-    }
-    if (!userId) return;
-    try {
-      // Com o select, a recusa do banco (zero linhas) não vira "Solicitação registrada" seguida de saída.
-      const { data: alteradas, error } = await tabelas.from('profissionais')
-        .update({
-          exclusao_solicitada_em: new Date().toISOString(),
-          ativo: false,
-        })
-        .eq('user_id', userId)
-        .select('id');
-      if (error) throw error;
-      if (!alteradas?.length) throw new Error('solicitação não gravada');
-
-      await showAlert(
-        'Solicitação registrada com sucesso.\n\nSua conta será desativada imediatamente e os dados serão excluídos permanentemente em 30 dias.\n\nCaso mude de ideia, entre em contato com o suporte dentro desse prazo.',
-        { type: 'success', title: 'Solicitação Registrada' },
-      );
-      await sair();
-    } catch (err: unknown) {
-      showAlert(fraseDeErro(err, 'Não foi possível registrar a solicitação. Confira a internet e tente de novo.'), { type: 'error' });
-    }
   }
 
   const isAdmin = perfil?.nivel_acesso === 'admin';
@@ -348,6 +321,17 @@ export default function Perfil() {
                     <div key={i} className="h-11 animate-pulse rounded-xl bg-neutral-50" />
                   ))}
                 </div>
+              ) : erroPerfil && !perfil ? (
+                <div className="min-w-0 flex-1 text-sm text-neutral-600">
+                  <p>{erroPerfil}</p>
+                  <button
+                    type="button"
+                    onClick={() => void carregar()}
+                    className="mt-3 inline-flex h-10 items-center rounded-md border border-neutral-200 bg-white px-3 text-sm font-medium text-neutral-800 hover:bg-neutral-50"
+                  >
+                    Tentar de novo
+                  </button>
+                </div>
               ) : (
                 <form onSubmit={salvar} className="min-w-0 flex-1 space-y-4">
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -371,6 +355,33 @@ export default function Perfil() {
                         disabled={!isAdmin}
                       />
                     </div>
+                  </div>
+                  <div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <label>
+                        <span className={rotulo}>Conselho</span>
+                        <input
+                          className={bentoInput}
+                          value={form.conselho}
+                          onChange={(e) => setForm({ ...form, conselho: e.target.value })}
+                          maxLength={20}
+                          disabled={!perfil?.id}
+                          placeholder="Ex.: CRO-SP"
+                        />
+                      </label>
+                      <label>
+                        <span className={rotulo}>Número do registro</span>
+                        <input
+                          className={bentoInput}
+                          value={form.cro}
+                          onChange={(e) => setForm({ ...form, cro: e.target.value })}
+                          maxLength={20}
+                          disabled={!perfil?.id}
+                          placeholder="Ex.: 12345"
+                        />
+                      </label>
+                    </div>
+                    <p className="mt-1.5 text-xs text-neutral-500">Para quem assina receita e atestado: sai impresso ao lado do nome.</p>
                   </div>
                   <div>
                     <label className={rotuloComIcone}>
@@ -426,11 +437,32 @@ export default function Perfil() {
 }
 
 function ConvitesDoPerfil({ aoMudar }: { aoMudar: () => void }) {
-  const { pendentes, pronto } = useConvitesRecebidos();
+  const { pendentes, pronto, falhou } = useConvitesRecebidos();
   const { showAlert, showConfirm } = useCustomAlert();
+  const { administra } = useModulos();
+  const secaoRef = useRef<HTMLElement>(null);
   const [respondendo, setRespondendo] = useState<{ id: number; acao: 'aceitar' | 'recusar' } | null>(null);
   const [retirados, setRetirados] = useState<number[]>([]);
   const lista = pendentes.filter((convite) => !retirados.includes(convite.id));
+
+  // Quem chega pelo e-mail ou por Mensagens (/perfil#convites) cai direto aqui. As seções de cima chegam depois e
+  // empurram esta para baixo: rola de novo a cada mudança, até a pessoa mexer na tela ou passarem 3 segundos.
+  useEffect(() => {
+    const secao = secaoRef.current;
+    if (window.location.hash !== '#convites' || !secao?.parentElement) return;
+    const olho = new ResizeObserver(() => secao.scrollIntoView({ block: 'start' }));
+    olho.observe(secao.parentElement);
+    const parar = () => olho.disconnect();
+    const relogio = window.setTimeout(parar, 3000);
+    window.addEventListener('wheel', parar, { passive: true });
+    window.addEventListener('touchstart', parar, { passive: true });
+    return () => {
+      parar();
+      window.clearTimeout(relogio);
+      window.removeEventListener('wheel', parar);
+      window.removeEventListener('touchstart', parar);
+    };
+  }, []);
 
   async function responder(convite: MeuConvite, aceitar: boolean) {
     if (respondendo) return;
@@ -460,7 +492,7 @@ function ConvitesDoPerfil({ aoMudar }: { aoMudar: () => void }) {
     } catch (error) {
       setRetirados((prev) => prev.filter((id) => id !== convite.id));
       await showAlert(
-        mensagemErroConvite(error, 'Não foi possível responder ao convite.'),
+        mensagemErroConvite(error, 'Não foi possível responder ao convite. Tente de novo em instantes.'),
         { title: 'Erro ao responder convite', type: 'error' },
       );
     } finally {
@@ -469,17 +501,29 @@ function ConvitesDoPerfil({ aoMudar }: { aoMudar: () => void }) {
   }
 
   return (
-    <section className={sectionPad}>
+    <section id="convites" ref={secaoRef} className={`${sectionPad} scroll-mt-4`}>
       <h2 className="text-base font-semibold text-neutral-900">Convites</h2>
       {!pronto ? (
         <div className="mt-3 h-10 animate-pulse rounded-md bg-neutral-50" />
+      ) : lista.length === 0 && falhou ? (
+        <p className="mt-2 text-sm text-neutral-500">
+          Não foi possível carregar os convites. Confira a internet.{' '}
+          <button type="button" onClick={avisarConvitesMudaram} className="font-medium text-neutral-900 underline decoration-neutral-300 underline-offset-2 hover:decoration-neutral-900">
+            Tentar de novo
+          </button>
+        </p>
       ) : lista.length === 0 ? (
         <p className="mt-2 text-sm text-neutral-500">
-          Não há convites em aberto.{' '}
-          <Link href="/ajustes/equipe" className="font-medium text-neutral-900 underline decoration-neutral-300 underline-offset-2 hover:decoration-neutral-900">
-            Equipe
-          </Link>
-          {' '}para gerenciar as atuais.
+          Não há convites em aberto.
+          {administra() && (
+            <>
+              {' '}Para convidar alguém, abra{' '}
+              <Link href="/ajustes/equipe" className="font-medium text-neutral-900 underline decoration-neutral-300 underline-offset-2 hover:decoration-neutral-900">
+                Equipe
+              </Link>
+              .
+            </>
+          )}
         </p>
       ) : (
         <ul className="mt-3 space-y-3">

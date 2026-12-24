@@ -1,6 +1,7 @@
 import { supabase } from '@/lib/supabase';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { listar, modoDados } from '@/lib/local/cliente';
+import { lerTudo } from '@/lib/paginar';
 
 /**
  * Helpers de Multi-Tenant: garantem que toda busca de clínicas seja
@@ -87,8 +88,10 @@ export async function fetchUserClinicas(opts?: { restrictSuperAdminToVinculos?: 
     if (podeCachear && cacheClinicas && cacheClinicas.userId === userId && Date.now() - cacheClinicas.em < TTL_CLINICAS_MS) {
         return cacheClinicas.dados;
     }
+    // Leitura que falha devolve vazio, mas não fica no cache: a próxima chamada tenta de novo.
+    const semFalha = (pedido: Promise<ClinicaSlim[]>) => pedido.catch(() => [] as ClinicaSlim[]);
     if (podeCachear && emVooClinicas && emVooClinicas.userId === userId) {
-        return emVooClinicas.promessa;
+        return semFalha(emVooClinicas.promessa);
     }
 
     const promessa = buscarClinicasDoUsuario(userId, opts);
@@ -103,7 +106,7 @@ export async function fetchUserClinicas(opts?: { restrictSuperAdminToVinculos?: 
                 if (emVooClinicas?.promessa === promessa) emVooClinicas = null;
             });
     }
-    return promessa;
+    return semFalha(promessa);
 }
 
 /** Clínicas permitidas, lidas do SQLite (desktop). */
@@ -140,7 +143,7 @@ async function buscarClinicasDoUsuario(
     userId: string,
     opts?: { restrictSuperAdminToVinculos?: boolean },
 ): Promise<ClinicaSlim[]> {
-    const logErro = (etapa: string, error: any) => {
+    const exigir = (etapa: string, error: { message: string; code?: string; details?: string; hint?: string } | null) => {
         if (!error) return;
         console.error(
             `[clinicScoped] Falha em "${etapa}":\n` +
@@ -150,6 +153,7 @@ async function buscarClinicasDoUsuario(
             `  code:    ${error.code}`,
             error,
         );
+        throw error;
     };
 
     // Estratégia em 3 etapas — compatível com as policies de RLS sem
@@ -158,14 +162,14 @@ async function buscarClinicasDoUsuario(
         .select('id, is_super_admin')
         .eq('user_id', userId)
         .maybeSingle();
-    logErro('profissionais.select', profErr);
+    exigir('profissionais.select', profErr);
 
     // Super admin → visão global por padrão (a menos que opte por vínculos)
     if (prof?.is_super_admin && !opts?.restrictSuperAdminToVinculos) {
         const { data, error } = await tabelas.from('clinicas')
             .select('id, nome, endereco, rede_id, redes(nome)')
             .order('nome');
-        logErro('clinicas.select (super admin)', error);
+        exigir('clinicas.select (super admin)', error);
         return ((data || []) as Parameters<typeof clinicaEnxuta>[0][]).map(clinicaEnxuta);
     }
 
@@ -174,7 +178,7 @@ async function buscarClinicasDoUsuario(
     const { data: vinculos, error: vincErr } = await tabelas.from('profissionais_clinicas')
         .select('clinica_id')
         .eq('profissional_id', prof.id);
-    logErro('profissionais_clinicas.select', vincErr);
+    exigir('profissionais_clinicas.select', vincErr);
 
     const ids = Array.from(new Set((vinculos || []).map((v: any) => v.clinica_id))).filter((x) => x !== null && x !== undefined);
     if (ids.length === 0) return [];
@@ -183,7 +187,7 @@ async function buscarClinicasDoUsuario(
         .select('id, nome, endereco, rede_id, redes(nome)')
         .in('id', ids as any)
         .order('nome');
-    logErro('clinicas.select (in ids)', error);
+    exigir('clinicas.select (in ids)', error);
     return ((data || []) as Parameters<typeof clinicaEnxuta>[0][]).map(clinicaEnxuta);
 }
 
@@ -204,128 +208,136 @@ export type ProfissionalEquipe = {
     nivel_acesso?: string | null;
     user_id?: string | null;
     precisa_trocar_senha?: boolean | null;
-    telefone?: string | null;
     foto_url?: string | null;
     conselho?: string | null;
     cro?: string | null;
     is_super_admin?: boolean | null;
-    clinicas: Array<{ id: any; nome: string }>;
+    /** false = conta desligada. */
+    ativo?: boolean | null;
+    /** `convidado`: entrou nesta clínica por convite de outra rede; nunca administra aqui. */
+    clinicas: Array<{ id: any; nome: string; convidado?: boolean }>;
 };
 
-export async function fetchUserEquipe(): Promise<ProfissionalEquipe[]> {
-    if ((await modoDados()) === 'local') {
-        return equipeLocal();
-    }
+const COLUNAS_EQUIPE = 'id, nome, cargo, nivel_acesso, user_id, precisa_trocar_senha, foto_url, conselho, cro, is_super_admin, ativo';
 
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) return [];
-
-    const { data: prof } = await tabelas.from('profissionais')
-        .select('id, is_super_admin')
-        .eq('user_id', session.user.id)
-        .maybeSingle();
-
-    if (!prof?.id) return [];
-
-    // Super admin: visão global.
-    if (prof.is_super_admin) {
-        const { data: todos } = await tabelas.from('profissionais')
-            .select('id, nome, cargo, nivel_acesso, user_id, precisa_trocar_senha, telefone, foto_url, conselho, cro, is_super_admin')
-            .order('nome');
-        const { data: todosVinc } = await tabelas.from('profissionais_clinicas')
-            .select('profissional_id, clinicas(id, nome)');
-        return montarEquipe(todos || [], todosVinc || []);
-    }
-
-    // 1) clínicas do usuário
-    const { data: minhasClins } = await tabelas.from('profissionais_clinicas')
-        .select('clinica_id')
-        .eq('profissional_id', prof.id);
-    const idsClin = Array.from(new Set((minhasClins || []).map((v: any) => v.clinica_id)));
-    if (idsClin.length === 0) return [];
-
-    // 2) todos os vínculos dessas clínicas (= colegas + clínicas em comum)
-    const { data: vinculos } = await tabelas.from('profissionais_clinicas')
-        .select('profissional_id, clinicas(id, nome)')
-        .in('clinica_id', idsClin as any);
-
-    const idsProf = Array.from(new Set((vinculos || []).map((v: any) => v.profissional_id)));
-    if (idsProf.length === 0) return [];
-
-    // 3) dados dos profissionais
-    const { data: profs } = await tabelas.from('profissionais')
-        .select('id, nome, cargo, nivel_acesso, user_id, precisa_trocar_senha, telefone, foto_url, conselho, cro, is_super_admin')
-        .in('id', idsProf as any)
-        .order('nome');
-
-    return montarEquipe(profs || [], vinculos || []);
-}
-
-/** Equipe visível, lida do SQLite (desktop). */
-async function equipeLocal(): Promise<ProfissionalEquipe[]> {
+/**
+ * Leitura que falha devolve lista vazia, o que basta a quem só mostra nomes.
+ * Com `exigir` ela lança: a tela que decide algo com a equipe precisa saber
+ * que não leu, para não dizer que não há ninguém.
+ */
+export async function fetchUserEquipe(opts?: { exigir?: boolean }): Promise<ProfissionalEquipe[]> {
     try {
-        const { data } = await supabase.auth.getSession();
-        const userId = data.session?.user.id;
-        const eu = userId
-            ? (await listar<{ id: number; is_super_admin: boolean | null }>('profissionais', {
-                filtros: [{ col: 'user_id', op: 'eq', valor: userId }],
-                limite: 1,
-            }))[0]
-            : null;
-        if (!eu?.id) return [];
-
-        const clinicas = await listar<{ id: number; nome: string }>('clinicas', { ordem: [{ col: 'nome', asc: true }] });
-        const nomeClinica = new Map(clinicas.map((c) => [String(c.id), c]));
-
-        let vinculos: Array<{ profissional_id: number; clinica_id: number }>;
-        if (eu.is_super_admin) {
-            vinculos = await listar('profissionais_clinicas');
-        } else {
-            const meus = await listar<{ clinica_id: number }>('profissionais_clinicas', {
-                filtros: [{ col: 'profissional_id', op: 'eq', valor: eu.id }],
-            });
-            const ids = meus.map((v) => v.clinica_id);
-            if (ids.length === 0) return [];
-            vinculos = await listar('profissionais_clinicas', {
-                filtros: [{ col: 'clinica_id', op: 'in', valor: ids }],
-            });
-        }
-
-        const idsProf = Array.from(new Set(vinculos.map((v) => v.profissional_id)));
-        if (idsProf.length === 0) return [];
-        const profs = await listar<ProfissionalEquipe>('profissionais', {
-            filtros: [{ col: 'id', op: 'in', valor: idsProf }],
-            ordem: [{ col: 'nome', asc: true }],
-        });
-
-        const porProf = new Map<string, Array<{ id: any; nome: string }>>();
-        for (const vinculo of vinculos) {
-            const clinica = nomeClinica.get(String(vinculo.clinica_id));
-            if (!clinica) continue;
-            const chave = String(vinculo.profissional_id);
-            const lista = porProf.get(chave) || [];
-            if (!lista.some((c) => String(c.id) === String(clinica.id))) lista.push(clinica);
-            porProf.set(chave, lista);
-        }
-
-        return profs.map((p) => ({ ...p, clinicas: porProf.get(String(p.id)) || [] }));
-    } catch {
+        return (await modoDados()) === 'local' ? await equipeLocal() : await equipeDaNuvem();
+    } catch (erro) {
+        if (opts?.exigir) throw erro;
+        console.error('[clinicScoped] equipe não lida:', erro);
         return [];
     }
 }
 
-function montarEquipe(profs: any[], vinculos: any[]): ProfissionalEquipe[] {
-    const mapClinPorProf = new Map<string, Map<string, any>>();
-    vinculos.forEach((v: any) => {
-        if (!v.clinicas) return;
-        const profKey = String(v.profissional_id);
-        const clinKey = String(v.clinicas.id);
-        const inner = mapClinPorProf.get(profKey) || new Map<string, any>();
-        if (!inner.has(clinKey)) inner.set(clinKey, v.clinicas);
-        mapClinPorProf.set(profKey, inner);
+type VinculoDaEquipe = { profissional_id: number | string; convidado?: boolean | null; clinicas: { id: number | string; nome: string } | null };
+
+async function equipeDaNuvem(): Promise<ProfissionalEquipe[]> {
+    const { data: { session }, error: erroDaSessao } = await supabase.auth.getSession();
+    if (erroDaSessao) throw erroDaSessao;
+    if (!session) return [];
+
+    const { data: prof, error: erroPerfil } = await tabelas.from('profissionais')
+        .select('id, is_super_admin')
+        .eq('user_id', session.user.id)
+        .maybeSingle();
+    if (erroPerfil) throw erroPerfil;
+    if (!prof?.id) return [];
+
+    // Super admin: visão global.
+    if (prof.is_super_admin) {
+        const [todos, vinculos] = await Promise.all([
+            lerTudo<Record<string, unknown>>((de, ate) => tabelas.from('profissionais').select(COLUNAS_EQUIPE).order('nome').order('id').range(de, ate)),
+            lerTudo<VinculoDaEquipe>((de, ate) => tabelas.from('profissionais_clinicas').select('profissional_id, convidado, clinicas(id, nome)').order('id').range(de, ate)),
+        ]);
+        return montarEquipe(todos, vinculos);
+    }
+
+    // 1) clínicas do usuário
+    const { data: minhasClins, error: erroMinhas } = await tabelas.from('profissionais_clinicas')
+        .select('clinica_id')
+        .eq('profissional_id', prof.id);
+    if (erroMinhas) throw erroMinhas;
+    const idsClin = Array.from(new Set((minhasClins || []).map((v: { clinica_id: number }) => v.clinica_id)));
+    if (idsClin.length === 0) return [];
+
+    // 2) todos os vínculos dessas clínicas (= colegas + clínicas em comum)
+    const vinculos = await lerTudo<VinculoDaEquipe>((de, ate) => tabelas.from('profissionais_clinicas')
+        .select('profissional_id, convidado, clinicas(id, nome)')
+        .in('clinica_id', idsClin)
+        .order('id')
+        .range(de, ate));
+
+    const idsProf = Array.from(new Set(vinculos.map((v) => v.profissional_id)));
+    if (idsProf.length === 0) return [];
+
+    // 3) dados dos profissionais
+    const { data: profs, error: erroProfs } = await tabelas.from('profissionais')
+        .select(COLUNAS_EQUIPE)
+        .in('id', idsProf)
+        .order('nome');
+    if (erroProfs) throw erroProfs;
+
+    return montarEquipe(profs || [], vinculos);
+}
+
+/** Equipe visível, lida do SQLite (desktop). */
+async function equipeLocal(): Promise<ProfissionalEquipe[]> {
+    const { data } = await supabase.auth.getSession();
+    const userId = data.session?.user.id;
+    const eu = userId
+        ? (await listar<{ id: number; is_super_admin: boolean | null }>('profissionais', {
+            filtros: [{ col: 'user_id', op: 'eq', valor: userId }],
+            limite: 1,
+        }))[0]
+        : null;
+    if (!eu?.id) return [];
+
+    const clinicas = await listar<{ id: number; nome: string }>('clinicas', { ordem: [{ col: 'nome', asc: true }] });
+    const nomeClinica = new Map(clinicas.map((c) => [String(c.id), c]));
+
+    let vinculos: Array<{ profissional_id: number; clinica_id: number; convidado?: boolean | null }>;
+    if (eu.is_super_admin) {
+        vinculos = await listar('profissionais_clinicas');
+    } else {
+        const meus = await listar<{ clinica_id: number }>('profissionais_clinicas', {
+            filtros: [{ col: 'profissional_id', op: 'eq', valor: eu.id }],
+        });
+        const ids = meus.map((v) => v.clinica_id);
+        if (ids.length === 0) return [];
+        vinculos = await listar('profissionais_clinicas', {
+            filtros: [{ col: 'clinica_id', op: 'in', valor: ids }],
+        });
+    }
+
+    const idsProf = Array.from(new Set(vinculos.map((v) => v.profissional_id)));
+    if (idsProf.length === 0) return [];
+    const profs = await listar<ProfissionalEquipe>('profissionais', {
+        filtros: [{ col: 'id', op: 'in', valor: idsProf }],
+        ordem: [{ col: 'nome', asc: true }],
     });
-    return profs.map((p: any) => ({
-        ...p,
-        clinicas: Array.from((mapClinPorProf.get(String(p.id)) || new Map()).values()),
-    }));
+
+    return montarEquipe(profs, vinculos.map((v) => ({
+        profissional_id: v.profissional_id,
+        convidado: v.convidado,
+        clinicas: nomeClinica.get(String(v.clinica_id)) ?? null,
+    })));
+}
+
+function montarEquipe(profs: any[], vinculos: VinculoDaEquipe[]): ProfissionalEquipe[] {
+    const porPessoa = new Map<string, Map<string, ProfissionalEquipe['clinicas'][number]>>();
+    for (const v of vinculos) {
+        if (!v.clinicas) continue;
+        const pessoa = String(v.profissional_id);
+        const unidades = porPessoa.get(pessoa) || new Map<string, ProfissionalEquipe['clinicas'][number]>();
+        const unidade = String(v.clinicas.id);
+        if (!unidades.has(unidade)) unidades.set(unidade, { id: v.clinicas.id, nome: v.clinicas.nome, convidado: v.convidado === true });
+        porPessoa.set(pessoa, unidades);
+    }
+    return profs.map((p) => ({ ...p, clinicas: Array.from(porPessoa.get(String(p.id))?.values() ?? []) }));
 }

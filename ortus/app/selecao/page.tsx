@@ -1,12 +1,15 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { supabase } from '@/lib/supabase';
-import { dados as tabelas, usuarioDaSessao } from '@/lib/local/consulta';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { dados as tabelas, usuarioDaSessao } from '@/lib/local/consulta';
 import { useClinica } from '@/app/context/ClinicaContext';
+import { useCustomAlert } from '@/components/ui/CustomAlert';
 import { LoginBrandPanel } from '@/app/login/page';
-import { encerrarSessao } from '@/lib/sessao';
+import { esquecerModulos } from '@/lib/authCookies';
+import { readProfileSession } from '@/lib/profileSession';
+import { confirmarSaida, encerrarSessao } from '@/lib/sessao';
 import { destinoInterno } from '@/lib/destinoInterno';
 import { Building2, ChevronRight, Globe, LogOut } from 'lucide-react';
 
@@ -24,79 +27,36 @@ type ClinicaOpcao = {
     redes?: { nome?: string } | { nome?: string }[] | null;
 };
 
+const TODAS: ClinicaOpcao = { id: 'todas', nome: 'Todas as clínicas', endereco: 'Visão geral' };
+
 export default function SelecaoClinica() {
-    const [clinicas, setClinicas] = useState<ClinicaOpcao[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [usuario, setUsuario] = useState<{ nome?: string } | null>(null);
+    // A mesma lista do menu: o contexto lê, confirma e tenta de novo sozinho quando a internet falha.
+    const { clinics, loading, falhaAoCarregar, listaConfirmada, refreshClinics, setActiveClinicById } = useClinica();
+    const [nome, setNome] = useState('');
+    // O que está guardado no navegador só entra depois da primeira pintura: o servidor desenha esta tela sem conhecê-lo.
+    const [montada, setMontada] = useState(false);
     const router = useRouter();
-    const { setActiveClinicById } = useClinica();
+    const { showConfirm } = useCustomAlert();
+    // A visão geral só faz sentido com mais de uma unidade.
+    const opcoes: ClinicaOpcao[] = !montada ? [] : clinics.length > 1 ? [TODAS, ...clinics] : clinics;
 
     useEffect(() => {
-        carregar();
+        let vivo = true;
+        setMontada(true);
+        setNome(readProfileSession()?.nome || '');
+        void (async () => {
+            const user = await usuarioDaSessao();
+            if (!user) return;
+            const { data } = await tabelas.from('profissionais').select('nome').eq('user_id', user.id).maybeSingle();
+            if (vivo && data?.nome) setNome(data.nome);
+        })().catch(() => undefined);
+        return () => { vivo = false; };
     }, []);
 
-    async function carregar() {
-        try {
-            const user = await usuarioDaSessao();
-            if (!user) { router.push('/login'); return; }
-            const { data: { session } } = await supabase.auth.getSession();
-
-            const res = await fetch('/api/listar-clinicas', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}` },
-            });
-
-            const json = await res.json();
-            if (!res.ok) {
-                console.error(json.error);
-                await fallbackCarregarDoCliente();
-                return;
-            }
-
-            setUsuario(json.usuario);
-            const listaDoBanco = (json.clinicas || []) as ClinicaOpcao[];
-            setClinicas([{ id: 'todas', nome: 'Todas as clínicas', endereco: 'Visão geral' }, ...listaDoBanco]);
-            setLoading(false);
-        } catch (err) {
-            console.error(err);
-            await fallbackCarregarDoCliente();
-        }
-    }
-
-    async function fallbackCarregarDoCliente() {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (!session) { setLoading(false); return; }
-
-        const { data: prof } = await tabelas.from('profissionais')
-            .select('id, is_super_admin, nome')
-            .eq('user_id', session.user.id)
-            .maybeSingle();
-
-        if (prof?.nome) setUsuario({ nome: prof.nome });
-
-        let minhas: ClinicaOpcao[] = [];
-        if (prof?.is_super_admin) {
-            const { data } = await tabelas.from('clinicas').select('id, nome, endereco').order('nome');
-            minhas = (data || []) as ClinicaOpcao[];
-        } else if (prof?.id) {
-            const { data: vinculos } = await tabelas.from('profissionais_clinicas')
-                .select('clinica_id')
-                .eq('profissional_id', prof.id);
-            const ids = Array.from(new Set((vinculos || []).map((v: { clinica_id: string | number }) => v.clinica_id))).filter((x) => x != null);
-            if (ids.length > 0) {
-                const { data } = await tabelas.from('clinicas').select('id, nome, endereco').in('id', ids).order('nome');
-                minhas = (data || []) as ClinicaOpcao[];
-            }
-        }
-
-        setClinicas([{ id: 'todas', nome: 'Todas as clínicas', endereco: 'Visão geral' }, ...minhas]);
-        setLoading(false);
-    }
-
     function selecionar(id: string) {
-        const normalized = id === 'todas' ? 'all' : id;
-        localStorage.setItem('ortus_clinica_id', normalized);
-        try { setActiveClinicById(normalized); } catch { /* contexto ainda hidratando */ }
+        // O que o navegador lembrava era da unidade de antes: sem isto a primeira tela podia ser barrada por engano.
+        esquecerModulos();
+        setActiveClinicById(id === 'todas' ? 'all' : id);
         // Volta ao destino pedido antes do login (ex.: link de convite). Só caminho deste site:
         // '/\golpe.example' passava pela checagem por prefixo e o navegador abria outro site.
         const destino = destinoInterno(new URLSearchParams(window.location.search).get('redirect'), ['/login', '/selecao']) || '/dashboard';
@@ -104,11 +64,12 @@ export default function SelecaoClinica() {
     }
 
     async function sair() {
+        if (!(await confirmarSaida(showConfirm))) return;
         await encerrarSessao();
         router.push('/login');
     }
 
-    const primeiroNome = usuario?.nome?.split(' ')[0];
+    const primeiroNome = nome.trim().split(/\s+/)[0];
 
     return (
         <div className="flex min-h-[100dvh] w-full flex-col font-poppins lg:flex-row">
@@ -124,22 +85,42 @@ export default function SelecaoClinica() {
                             <h1 className="text-[1.5rem] font-bold leading-tight tracking-tight text-neutral-900 sm:text-[1.65rem]">
                                 {primeiroNome ? `Olá, ${primeiroNome}` : 'Olá'}
                             </h1>
-                            <p className="mx-auto mt-2 max-w-[320px] text-xs leading-relaxed text-neutral-500 sm:text-[13px]">
-                                Escolha a unidade para continuar.
-                            </p>
+                            {opcoes.length > 0 && (
+                                <p className="mx-auto mt-2 max-w-[320px] text-xs leading-relaxed text-neutral-500 sm:text-[13px]">
+                                    Escolha a unidade para continuar.
+                                </p>
+                            )}
                         </div>
 
                         <div className="max-h-[52vh] space-y-2 overflow-y-auto pr-0.5 sm:max-h-[58vh]">
-                            {loading ? (
+                            {opcoes.length === 0 && falhaAoCarregar && !loading ? (
+                                <div className="rounded-[1.15rem] bg-[#f3f4f1] px-4 py-8 text-center text-sm text-neutral-500">
+                                    <p>Não foi possível carregar suas clínicas. Confira a internet.</p>
+                                    <button
+                                        type="button"
+                                        onClick={() => void refreshClinics()}
+                                        className="mt-4 inline-flex h-10 items-center rounded-full bg-neutral-900 px-4 text-sm font-medium text-white hover:bg-neutral-800"
+                                    >
+                                        Tentar de novo
+                                    </button>
+                                </div>
+                            ) : opcoes.length === 0 && listaConfirmada && !loading ? (
+                                <div className="rounded-[1.15rem] bg-[#f3f4f1] px-4 py-8 text-center text-sm text-neutral-500">
+                                    <p>Sua conta ainda não está em nenhuma clínica.</p>
+                                    <p className="mt-1">Se alguém convidou você, responda ao convite no seu perfil.</p>
+                                    <Link
+                                        href="/perfil#convites"
+                                        className="mt-4 inline-flex h-10 items-center rounded-full bg-neutral-900 px-4 text-sm font-medium text-white hover:bg-neutral-800"
+                                    >
+                                        Ver convites
+                                    </Link>
+                                </div>
+                            ) : opcoes.length === 0 ? (
                                 Array.from({ length: 3 }).map((_, i) => (
                                     <div key={i} className="flex h-[4.5rem] animate-pulse items-center gap-3 rounded-[1.15rem] bg-[#f3f4f1] px-3" />
                                 ))
-                            ) : clinicas.length === 0 ? (
-                                <p className="rounded-[1.15rem] bg-[#f3f4f1] px-4 py-8 text-center text-sm text-neutral-500">
-                                    Nenhuma unidade vinculada a esta conta.
-                                </p>
                             ) : (
-                                clinicas.map((c) => {
+                                opcoes.map((c) => {
                                     const todas = String(c.id) === 'todas';
                                     const rede = nomeRede(c);
                                     return (
@@ -156,7 +137,7 @@ export default function SelecaoClinica() {
                                                 {!todas && rede ? (
                                                     <span className="block truncate text-[10px] font-semibold uppercase tracking-wider text-neutral-400">{rede}</span>
                                                 ) : null}
-                                                <span className="block truncate text-sm font-semibold text-neutral-900">{c.nome}</span>
+                                                <span className="block break-words text-sm font-semibold text-neutral-900">{c.nome}</span>
                                                 <span className="mt-0.5 block truncate text-xs text-neutral-500">{c.endereco || 'Unidade'}</span>
                                             </span>
                                             <ChevronRight size={18} className="shrink-0 text-neutral-300" />

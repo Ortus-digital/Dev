@@ -7,6 +7,8 @@ import { ERRO_INTERNO, registrarFalha } from '@/lib/registro';
 import { enviarEmail } from '@/lib/email';
 import { emailAcessoCriado } from '@/lib/emailModelos';
 import { origemParaEmail } from '@/lib/origemApp';
+import { consumirLimite } from '@/lib/rotaPublica';
+import { gerarSenhaTemporaria } from '@/lib/senhaTemporaria';
 
 /**
  * API de Administração — Criar Funcionário (senha temporária)
@@ -19,22 +21,16 @@ import { origemParaEmail } from '@/lib/origemApp';
  * - Só cria em clínicas que o chamador ADMINISTRA: nível `admin` e vínculo
  *   que não veio de convite. Quem foi convidado para uma clínica de outra
  *   rede trabalha nela, mas não contrata gente em nome dela.
+ * - Tem limite por hora e deixa na auditoria quem criou.
  */
 
-function gerarSenhaTemporaria(tamanho = 10): string {
-    // Sem caracteres ambíguos (0/O, 1/I/l), para facilitar a digitação manual.
-    const alfabeto = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
-    const buf = new Uint32Array(tamanho);
-    globalThis.crypto.getRandomValues(buf);
-    let out = '';
-    for (let i = 0; i < tamanho; i++) out += alfabeto[buf[i] % alfabeto.length];
-    return out;
-}
+/** Sobra para montar uma equipe inteira de uma vez e segura um login tomado. */
+const CONTAS_POR_HORA = 20;
 
 export async function POST(req: Request) {
     try {
         const chamador = await identificarChamador(req);
-        if (!chamador) return NextResponse.json({ error: 'Não autenticado.' }, { status: 401 });
+        if (!chamador) return NextResponse.json({ error: 'Sua sessão expirou. Entre de novo.' }, { status: 401 });
         const supabaseAdmin = chamador.admin;
 
         const body = await req.json().catch(() => ({}));
@@ -67,11 +63,17 @@ export async function POST(req: Request) {
             }
         }
 
+        if (!ehSuperAdmin(chamador) && !(await consumirLimite(supabaseAdmin, `equipe:criar:${chamador.prof.id}`, CONTAS_POR_HORA, 3600))) {
+            return NextResponse.json({ error: 'Muitos cadastros em pouco tempo. Tente de novo em uma hora.' }, { status: 429 });
+        }
+
         // Limite do plano antes de criar o login: com a equipe completa, nada é criado e o
         // administrador recebe a frase do plano (o banco confere de novo no vínculo).
-        const { data: unidades } = await supabaseAdmin.from('clinicas').select('rede_id').in('id', idsPedidos.map(Number));
+        const { data: unidades, error: erroUnidades } = await supabaseAdmin.from('clinicas').select('rede_id').in('id', idsPedidos.map(Number));
+        if (erroUnidades) throw erroUnidades;
         for (const rede of [...new Set((unidades || []).map((u) => u.rede_id).filter(Boolean))]) {
-            const { data: uso } = await supabaseAdmin.rpc('plano_uso_rede', { p_rede: rede });
+            const { data: uso, error: erroUso } = await supabaseAdmin.rpc('plano_uso_rede', { p_rede: rede });
+            if (erroUso) throw erroUso;
             const u = uso as { plano_nome?: string | null; limite_profissionais?: number | null; profissionais?: number } | null;
             if (u?.limite_profissionais && (u.profissionais ?? 0) >= u.limite_profissionais) {
                 const { data: frase } = await supabaseAdmin.rpc('plano_frase_profissionais', { p_plano: u.plano_nome ?? null, p_limite: u.limite_profissionais });
@@ -88,8 +90,9 @@ export async function POST(req: Request) {
         });
         if (authError || !authData?.user) {
             const jaExiste = /already|registered|exists/i.test(authError?.message || '');
+            if (!jaExiste) await registrarFalha({ origem: 'api/admin/criar-usuario', extra: { etapa: 'login' } }, authError);
             return NextResponse.json(
-                { error: jaExiste ? 'Já existe uma conta com este e-mail. Use o convite de equipe.' : 'Não foi possível criar o acesso.' },
+                { error: jaExiste ? 'Já existe uma conta com este e-mail. Use o convite de equipe.' : 'Não foi possível criar o acesso. Confira o e-mail e tente de novo.' },
                 { status: jaExiste ? 409 : 400 },
             );
         }
@@ -138,6 +141,17 @@ export async function POST(req: Request) {
                 { onConflict: 'profissional_id,clinica_id,modulo' },
             );
         if (permErr) await registrarFalha({ origem: 'api/admin/criar-usuario', extra: { etapa: 'permissoes' } }, permErr);
+
+        // As gravações acima saem com a chave do servidor, e o banco as registra sem autor: aqui fica quem criou.
+        const { error: auditErr } = await supabaseAdmin.from('audit_log').insert({
+            user_id: chamador.userId,
+            profissional_nome: chamador.prof.nome || 'Sem nome',
+            acao: 'criou',
+            entidade: 'profissional',
+            entidade_id: String(profData.id),
+            detalhes: { nome, cargo: cargo || null, clinicas: idsPedidos.map(Number) },
+        });
+        if (auditErr) await registrarFalha({ origem: 'api/admin/criar-usuario', extra: { etapa: 'auditoria' } }, auditErr);
 
         // Aviso para a pessoa: a conta existe e quem entrega a senha é o administrador.
         // A senha temporária nunca vai por e-mail.

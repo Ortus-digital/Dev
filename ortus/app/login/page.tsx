@@ -10,6 +10,7 @@ import Link from 'next/link';
 import { registrarAudit } from '@/lib/auditLog';
 import { setAuthMarkerCookie } from '@/lib/authCookies';
 import { destinoInterno } from '@/lib/destinoInterno';
+import { COLUNAS_DO_PERFIL } from '@/lib/profileSession';
 
 type BlobMotion = {
   x: number;
@@ -332,36 +333,37 @@ export default function Login() {
           if (count === 1) unicaClinicaId = String(vinculos![0].clinica_id);
         }
 
-        // Guarda a sessão para o desktop abrir sem internet. No site é no-op.
-        try {
-          const { data: sessao } = await supabase.auth.getSession();
-          const { data: perfil } = await tabelas.from('profissionais')
-            .select('*')
-            .eq('user_id', userId)
-            .maybeSingle();
-          const ids = Array.isArray(perfil?.id) ? perfil.id : perfil?.id ? [perfil.id] : [];
-          const { data: vinculosPerfil } = ids.length
-            ? await tabelas.from('profissionais_clinicas')
-                .select('clinica_id, clinicas(id, nome)')
-                .eq('profissional_id', perfil!.id)
-            : { data: [] as Array<{ clinicas: { id: string | number; nome: string } | null }> };
-          const linhas = (vinculosPerfil || []) as Array<{ clinicas?: { id: string | number; nome: string } | null }>;
-          const clinicas = linhas
-            .map((v) => v.clinicas)
-            .filter((c): c is { id: string | number; nome: string } => Boolean(c));
+        // O aplicativo guarda o cadastro e as unidades para abrir sem internet. O site não guarda nada disso.
+        if (local) {
+          try {
+            const { data: sessao } = await supabase.auth.getSession();
+            const { data: perfil } = await tabelas.from('profissionais')
+              .select(COLUNAS_DO_PERFIL)
+              .eq('user_id', userId)
+              .maybeSingle();
+            const { data: vinculosPerfil } = perfil?.id
+              ? await tabelas.from('profissionais_clinicas')
+                  .select('clinica_id, clinicas(id, nome)')
+                  .eq('profissional_id', perfil.id)
+              : { data: [] };
+            const linhas = (vinculosPerfil || []) as Array<{ clinicas?: { id: string | number; nome: string } | null }>;
+            const clinicas = linhas
+              .map((v) => v.clinicas)
+              .filter((c): c is { id: string | number; nome: string } => Boolean(c));
 
-          if (sessao?.session) {
-            await salvarSessaoCache({
-              access_token: sessao.session.access_token,
-              refresh_token: sessao.session.refresh_token,
-              expires_at: sessao.session.expires_at,
-              user: { id: userId, email: sessao.session.user.email ?? null },
-              perfil: perfil ?? null,
-              clinicas,
-            }, senhaParaCache);
+            if (sessao?.session) {
+              await salvarSessaoCache({
+                access_token: sessao.session.access_token,
+                refresh_token: sessao.session.refresh_token,
+                expires_at: sessao.session.expires_at,
+                user: { id: userId, email: sessao.session.user.email ?? null },
+                perfil: perfil ?? null,
+                clinicas,
+              }, senhaParaCache);
+            }
+          } catch {
+            /* cache é melhor-esforço */
           }
-        } catch {
-          /* cache é melhor-esforço */
         }
       }
 
@@ -388,9 +390,12 @@ export default function Login() {
     } catch (err) {
       const mensagem = err instanceof Error ? err.message : '';
       setError(
-        mensagem && !falhaDeRede(err) && !/invalid login credentials/i.test(mensagem)
-          ? mensagem
-          : 'Acesso negado. Verifique e-mail e senha.',
+        // A senha pode estar certa: quem está sem internet não deve trocá-la à toa.
+        falhaDeRede(err)
+          ? 'Sem conexão com o servidor. Confira a internet e tente de novo.'
+          : mensagem && !/invalid login credentials/i.test(mensagem)
+            ? mensagem
+            : 'Acesso negado. Verifique e-mail e senha.',
       );
       setLoading(false);
     }

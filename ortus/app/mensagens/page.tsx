@@ -165,7 +165,6 @@ function Painel({
 }
 
 function AvisoConvite({ pendentes }: { pendentes: MeuConvite[] }) {
-  if (pendentes.length === 0) return null;
   const unico = pendentes.length === 1 ? pendentes[0] : null;
   const texto = unico
     ? `${unico.convidante_nome || 'A equipe'} convidou você para ${nomesClinicasConvite(unico.clinicas)}.`
@@ -180,10 +179,10 @@ function AvisoConvite({ pendentes }: { pendentes: MeuConvite[] }) {
         <h4 className="break-words font-semibold text-neutral-900">Convite de equipe</h4>
         <p className="mt-0.5 break-words text-sm text-neutral-600">{texto}</p>
         <Link
-          href="/perfil"
+          href="/perfil#convites"
           className="mt-2 inline-flex h-8 items-center rounded-md border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-900 hover:bg-neutral-50"
         >
-          Meu perfil
+          Ver convite em Meu perfil
         </Link>
       </div>
     </div>
@@ -214,7 +213,8 @@ export default function Mensagens() {
           vazio="Nenhuma notificação"
           iconeVazio={<Bell size={32} />}
           modo="alerta"
-          topo={<AvisoConvite pendentes={pendentes} />}
+          // Sem convite, nada: o painel só diz que está vazio quando não recebe um bloco aqui.
+          topo={pendentes.length > 0 ? <AvisoConvite pendentes={pendentes} /> : undefined}
           iconeItem={(tipo) => tipo === 'agenda'
             ? <Calendar size={18} className="text-neutral-700" />
             : tipo === 'alerta'

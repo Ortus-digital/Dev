@@ -4,6 +4,7 @@ import { moduleForPath } from '@/lib/permissionPresets';
 import { COOKIE_AUTH, COOKIE_MODULES, decodeModulesCookie } from '@/lib/authCookies';
 import { ehPaginaPublica, ehRotaDeExperimento, ehTelaSemCasca } from '@/lib/rotasPublicas';
 import { recusarForaDaJanela } from '@/lib/local/janela';
+import { repassarAoSite, soNoSite } from '@/lib/local/site';
 import { hostLocalValido } from '@/desktop/lib/origemLocal.cjs';
 
 const PUBLIC_PREFIXES = [
@@ -22,6 +23,7 @@ const PUBLIC_PREFIXES = [
   '/api/lembretes/processar',
   '/api/assinaturas/processar',
   '/api/rotinas/rapida',
+  '/api/backup/processar',
   // Volta do consentimento do Google Agenda: quem vale é o "state" de uso
   // único conferido na rota (no desktop o navegador do sistema não tem sessão).
   '/api/google/retorno',
@@ -51,7 +53,7 @@ function isPublicPath(pathname: string): boolean {
   return false;
 }
 
-export function proxy(request: NextRequest) {
+export function proxy(request: NextRequest): Response | Promise<Response> {
   const { pathname } = request.nextUrl;
 
   // No aplicativo desktop o servidor local só atende a janela do Ortus (segredo por execução, Host e Origin locais):
@@ -69,6 +71,8 @@ export function proxy(request: NextRequest) {
     } else {
       const fora = recusarForaDaJanela(request);
       if (fora) return fora;
+      // O aplicativo não tem a chave do servidor: estas rotas quem atende é o site publicado, com o login da pessoa.
+      if (soNoSite(pathname)) return repassarAoSite(request);
     }
   }
 
@@ -105,8 +109,12 @@ export function proxy(request: NextRequest) {
   const modulo = ehDashboard ? null : moduleForPath(pathname);
   if (modulo) {
     const modules = decodeModulesCookie(request.cookies.get(COOKIE_MODULES)?.value);
-    if (modules !== 'all' && !modules.has(modulo)) {
-      return NextResponse.redirect(new URL('/dashboard?acesso=negado', request.url));
+    // null = acabou de entrar e ninguém sabe ainda: a tela confere com o banco.
+    if (modules !== null && modules !== 'all' && !modules.has(modulo)) {
+      const volta = new URL('/dashboard?acesso=negado', request.url);
+      // O cookie guarda o acesso da última vez. Com a tela pedida, o Início confere no banco e, se já liberaram, leva até ela.
+      volta.searchParams.set('tela', `${pathname}${request.nextUrl.search}`);
+      return NextResponse.redirect(volta);
     }
   }
 

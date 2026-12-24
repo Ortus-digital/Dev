@@ -66,15 +66,12 @@ function Hamburguer({ aberto }: { aberto: boolean }) {
 
 export default function MobileAppChrome({
   children,
-  showTarefas = true,
-  showOrcamentos = false,
-  showConversas = false,
+  podeAbrir = () => true,
   conversasBadge,
-  showEquipe = true,
-  showTratamentosBase = true,
   showPainelSaas = false,
   showAssinatura = false,
   tarefasBadge,
+  suporteNovo = false,
   profilePhotoUrl = null,
   profileName = null,
 }: DashboardSidebarNavOptions & { children: ReactNode }) {
@@ -103,27 +100,29 @@ export default function MobileAppChrome({
     }, SAIDA_MS);
   }
 
+  // Só entra o que abre para a pessoa.
   const itens: Item[] = [
     { href: '/dashboard', label: 'Visão Geral', icon: LayoutDashboard },
     { href: '/agenda', label: 'Agenda', icon: Calendar },
     { href: '/pacientes', label: 'Pacientes', icon: Users },
-    ...(showOrcamentos ? [{ href: '/orcamentos', label: 'Orçamentos', icon: FileText }] : []),
+    { href: '/orcamentos', label: 'Orçamentos', icon: FileText },
     { href: '/proteses', label: 'Laboratório', icon: Smile },
     { href: '/financeiro', label: 'Financeiro', icon: DollarSign },
     { href: '/relatorios', label: 'Relatórios', icon: BarChart3 },
-    ...(showConversas ? [{ href: '/conversas', label: 'Conversas', icon: MessagesSquare, badge: conversasBadge }] : []),
-    ...(showTarefas ? [{ href: '/tarefas', label: 'Tarefas', icon: CheckSquare, badge: tarefasBadge }] : []),
-    ...(showEquipe ? [{ href: '/ajustes/equipe', label: 'Equipe', icon: ShieldCheck }] : []),
-    ...(showTratamentosBase ? [{ href: '/ajustes/tratamentos', label: 'Tratamentos', icon: ClipboardList }] : []),
+    { href: '/conversas', label: 'Conversas', icon: MessagesSquare, badge: conversasBadge },
+    { href: '/tarefas', label: 'Tarefas', icon: CheckSquare, badge: tarefasBadge },
+    { href: '/ajustes/equipe', label: 'Equipe', icon: ShieldCheck },
+    { href: '/ajustes/tratamentos', label: 'Tratamentos', icon: ClipboardList },
     ...(showAssinatura ? [{ href: '/assinatura', label: 'Assinatura', icon: CreditCard }] : []),
     ...(WHATSAPP_ATIVO ? [{ href: '/whatsapp', label: 'WhatsApp', icon: MessageCircle }] : []),
     { href: '/mensagens', label: 'Mensagens', icon: Mail },
     ...(showPainelSaas ? [{ href: '/super-admin', label: 'Painel SaaS', icon: ShieldAlert }] : []),
     { href: '/configuracoes', label: 'Configurações', icon: Settings },
-    { href: '/ajuda', label: 'Ajuda', icon: CircleHelp },
-  ];
+    { href: '/ajuda', label: 'Ajuda', icon: CircleHelp, badge: suporteNovo ? 1 : 0 },
+  ].filter((item) => podeAbrir(item.href));
+  const abas = ABAS.filter((item) => podeAbrir(item.href));
 
-  const menuAtivo = !ABAS.some((item) => ativo(pathname, item.href));
+  const menuAtivo = !abas.some((item) => ativo(pathname, item.href));
 
   useEffect(() => {
     setAberto(false);
@@ -158,8 +157,8 @@ export default function MobileAppChrome({
     return () => obs.disconnect();
   }, []);
 
-  const indiceAba = ABAS.findIndex((item) => ativo(pathname, item.href));
-  const indicePolegar = aberto || menuAtivo ? ABAS.length : Math.max(0, indiceAba);
+  const indiceAba = abas.findIndex((item) => ativo(pathname, item.href));
+  const indicePolegar = aberto || menuAtivo ? abas.length : Math.max(0, indiceAba);
   const vidro = 'border border-black/[0.04] bg-white/70 shadow-[0_4px_16px_rgba(0,0,0,0.08)] backdrop-blur-md';
 
   return (
@@ -270,7 +269,7 @@ export default function MobileAppChrome({
             className="pointer-events-none absolute left-1.5 top-1.5 h-10 w-10 rounded-full bg-neutral-900 transition-transform duration-200 ease-out"
             style={{ transform: `translateX(calc(${indicePolegar} * (2.5rem + 0.5rem)))` }}
           />
-          {ABAS.map((item) => {
+          {abas.map((item) => {
             const Icon = item.icon;
             const on = !aberto && ativo(pathname, item.href);
             return (

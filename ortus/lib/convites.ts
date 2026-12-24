@@ -90,18 +90,12 @@ function codigoDoErro(error: unknown): string | undefined {
 function normalizarErro(error: unknown): ErroConvite {
     if (error instanceof ErroConvite) return error;
 
-    const code = codigoDoErro(error);
     let mensagem = '';
     if (typeof error === 'object' && error !== null && 'message' in error) {
         const bruta = (error as { message?: unknown }).message;
         if (typeof bruta === 'string') mensagem = bruta.trim();
     }
-
-    if (!mensagem || /failed to fetch|networkerror|load failed/i.test(mensagem)) {
-        return new ErroConvite('Não foi possível conectar ao servidor. Tente novamente.', code);
-    }
-
-    return new ErroConvite(mensagem, code);
+    return new ErroConvite(mensagem, codigoDoErro(error));
 }
 
 async function chamarRpc<T>(nome: string, parametros: Record<string, unknown> = {}): Promise<T> {
@@ -120,15 +114,14 @@ export function conviteErroSemConta(error: unknown): boolean {
     return normalizado.code === 'P0002' || /Nenhuma conta Ortus usa este e-mail/i.test(normalizado.message);
 }
 
+/**
+ * A frase para a tela. As regras do convite chegam escritas para pessoas, com o código das regras do Ortus; o resto
+ * (rede, sessão, erro do banco) vira a frase de sempre ou a da tela, nunca o texto cru.
+ */
 export function mensagemErroConvite(error: unknown, fallback = 'Não foi possível concluir a operação com convites.'): string {
-    const normalizado = normalizarErro(error);
-    const mensagem = normalizado.message;
-    if (!mensagem || mensagem === 'Não foi possível conectar ao servidor. Tente novamente.') return fallback;
-    // As regras do convite chegam escritas para pessoas; texto técnico (sessão, rede, Postgres) não vai para a tela.
-    if (/jwt|token|fetch|network|load failed|violates|constraint|syntax|permission denied|row-level security|duplicate key|null value|does not exist/i.test(mensagem)) {
-        return fraseDeErro({ message: mensagem, code: normalizado.code }, fallback);
-    }
-    return mensagem;
+    const { message, code } = normalizarErro(error);
+    // P0002 é o "não encontrado" das funções de convite: também é regra.
+    return fraseDeErro({ message, code: code === 'P0002' ? 'P0001' : code }, fallback);
 }
 
 export async function enviarConviteEquipe(params: EnviarConviteParams): Promise<ConviteEnviado> {
@@ -144,8 +137,9 @@ export type AvisoPorEmail = { enviado: boolean; erro?: string };
 
 /**
  * Pede ao servidor o e-mail do convite ('convite') ou do aceite ('aceito').
- * Nunca lança: o convite já está gravado e vale em Mensagens mesmo sem e-mail.
- * `enviado: false` vem com o motivo (Resend recusou, não configurada, sem rede).
+ * Nunca lança: o convite já está gravado. Sem o e-mail a pessoa não tem o link
+ * que libera a resposta, então quem convidou precisa saber: `enviado: false`
+ * vem com o motivo (Resend recusou, não configurada, sem rede).
  */
 export async function avisarConvitePorEmail(conviteId: number, evento: 'convite' | 'aceito'): Promise<AvisoPorEmail> {
     try {

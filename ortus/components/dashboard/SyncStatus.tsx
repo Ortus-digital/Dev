@@ -2,14 +2,15 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Cloud, Database, Loader2, RefreshCw, WifiOff } from 'lucide-react';
-import { estadoSyncUI, sincronizarAgoraUI, type EstadoSyncUI } from '@/lib/local/cliente';
+import { estadoSyncUI, modoDados, sincronizarAgoraUI, type EstadoSyncUI } from '@/lib/local/cliente';
 
 /**
  * Indicador fixo de conexão/backup do Ortus Desktop.
  *
  * Mostra, sem atrapalhar o trabalho: local pronto, sincronizando, sem
- * internet — e a hora do último envio bem-sucedido. Clicar abre os detalhes
- * e permite forçar uma sincronização.
+ * internet — e a hora do último envio bem-sucedido. Só fica verde quando não
+ * há nada esperando a pessoa. Fechado, ainda diz que saiu uma versão nova.
+ * Clicar abre os detalhes e permite forçar uma sincronização.
  *
  * No site (modo nuvem) não renderiza nada.
  */
@@ -30,13 +31,18 @@ const ROTULO: Record<EstadoSyncUI['estado'], string> = {
   login: 'Entre para sincronizar',
 };
 
-function estilo(estado: EstadoSyncUI['estado']) {
-  switch (estado) {
+type Situacao = EstadoSyncUI['estado'] | 'conferir' | 'desatualizado';
+
+function estilo(situacao: Situacao) {
+  switch (situacao) {
     case 'sincronizado':
       return { cor: 'text-emerald-700', fundo: 'bg-emerald-50', borda: 'border-emerald-200', icone: Check };
+    case 'conferir':
+      return { cor: 'text-amber-800', fundo: 'bg-amber-50', borda: 'border-amber-200', icone: AlertTriangle };
     case 'offline':
       return { cor: 'text-amber-800', fundo: 'bg-amber-50', borda: 'border-amber-200', icone: WifiOff };
     case 'erro':
+    case 'desatualizado':
       return { cor: 'text-rose-700', fundo: 'bg-rose-50', borda: 'border-rose-200', icone: AlertTriangle };
     case 'login':
       return { cor: 'text-neutral-600', fundo: 'bg-neutral-100', borda: 'border-neutral-200', icone: Database };
@@ -55,12 +61,9 @@ export default function SyncStatus() {
 
   useEffect(() => {
     let vivo = true;
-    fetch('/api/local/status', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((dados: { desktop?: boolean } | null) => {
-        if (vivo) setDesktop(Boolean(dados?.desktop));
-      })
-      .catch(() => undefined);
+    void modoDados().then((modo) => {
+      if (vivo) setDesktop(modo === 'local');
+    });
     return () => {
       vivo = false;
     };
@@ -103,7 +106,20 @@ export default function SyncStatus() {
 
   const efetivo: EstadoSyncUI['estado'] =
     navegadorOffline && estado.estado !== 'login' ? 'offline' : estado.estado;
-  const visual = estilo(efetivo);
+  const conferir = estado.conflitos + estado.avisos + estado.arquivos.parados;
+  const esperando = estado.pendentes + estado.arquivos.esperando;
+  const { atualizacao } = estado;
+  let situacao: Situacao = efetivo;
+  let rotulo = ROTULO[efetivo];
+  if (efetivo === 'sincronizado' && atualizacao?.obrigatoria) {
+    situacao = 'desatualizado';
+    rotulo = 'Atualize o Ortus';
+  } else if (efetivo === 'sincronizado' && conferir) {
+    // Alteração recusada, disputa, aviso ou arquivo que não subiu: "Sincronizado" em verde esconderia isso.
+    situacao = 'conferir';
+    rotulo = `Sincronizado, ${conferir} para conferir`;
+  }
+  const visual = estilo(situacao);
   const Icone = visual.icone;
 
   async function forcar() {
@@ -127,14 +143,25 @@ export default function SyncStatus() {
             {efetivo === 'offline' && (
               <p className="mt-2 rounded-md bg-amber-50 px-2 py-1.5 text-[11px] leading-relaxed text-amber-900">
                 Agenda, pacientes, tarefas e o histórico do WhatsApp continuam funcionando.
-                Super-admin, convites, SMS e links de anamnese voltam quando a conexão voltar.
+                Conversas da equipe, convites, mudança de acesso e links de anamnese voltam quando a conexão voltar.
               </p>
+            )}
+            {estado.recado && (
+              <p className="mt-2 rounded-md bg-amber-50 px-2 py-1.5 text-[11px] leading-relaxed text-amber-900">{estado.recado}</p>
+            )}
+            {atualizacao && (
+              <a
+                href="/configuracoes/sincronizacao"
+                className={`mt-2 block rounded-md px-2 py-1.5 text-[11px] font-medium leading-relaxed hover:underline ${atualizacao.obrigatoria ? 'bg-rose-50 text-rose-800' : 'bg-neutral-100 text-neutral-800'}`}
+              >
+                {atualizacao.obrigatoria ? 'Esta versão está desatualizada. Atualize o Ortus.' : `Há uma versão nova do Ortus (${atualizacao.versao}).`}
+              </a>
             )}
 
             <dl className="mt-2.5 space-y-1.5 text-[11px]">
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-neutral-500">Situação</dt>
-                <dd className={`font-medium ${visual.cor}`}>{ROTULO[efetivo]}</dd>
+                <dd className={`font-medium ${visual.cor}`}>{rotulo}</dd>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-neutral-500">Último envio</dt>
@@ -142,14 +169,18 @@ export default function SyncStatus() {
               </div>
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-neutral-500">Aguardando envio</dt>
-                <dd className="font-medium tabular-nums text-neutral-800">{estado.pendentes}</dd>
+                <dd className="font-medium tabular-nums text-neutral-800">{esperando}</dd>
               </div>
-              {estado.conflitos > 0 && (
+              {conferir > 0 && (
                 <div className="flex items-center justify-between gap-2">
-                  <dt className="text-neutral-500">Conflitos</dt>
-                  <dd className="font-medium tabular-nums text-amber-700">{estado.conflitos}</dd>
+                  <dt className="text-neutral-500">Para conferir</dt>
+                  <dd className="font-medium tabular-nums text-amber-700">{conferir}</dd>
                 </div>
               )}
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-neutral-500">Versão</dt>
+                <dd className="font-medium tabular-nums text-neutral-800">{estado.versao}</dd>
+              </div>
             </dl>
 
             <button
@@ -162,12 +193,12 @@ export default function SyncStatus() {
               {forcando ? 'Sincronizando…' : 'Sincronizar agora'}
             </button>
 
-            {estado.conflitos > 0 && (
+            {conferir > 0 && (
               <a
                 href="/configuracoes/sincronizacao"
                 className="mt-2 block text-center text-[11px] font-medium text-amber-700 hover:underline"
               >
-                Ver conflitos em Configurações
+                Ver a lista
               </a>
             )}
           </div>
@@ -176,7 +207,7 @@ export default function SyncStatus() {
         <button
           type="button"
           onClick={() => setAberto((v) => !v)}
-          aria-label={`Backup: ${ROTULO[efetivo]}`}
+          aria-label={`Backup: ${rotulo}${atualizacao && !atualizacao.obrigatoria ? '. Há uma versão nova do Ortus' : ''}`}
           className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium shadow-sm backdrop-blur ${visual.fundo} ${visual.borda} ${visual.cor}`}
         >
           {efetivo === 'sincronizando' ? (
@@ -184,11 +215,14 @@ export default function SyncStatus() {
           ) : (
             <Icone size={13} />
           )}
-          <span className="whitespace-nowrap">{ROTULO[efetivo]}</span>
-          {estado.pendentes > 0 && (
+          <span className="whitespace-nowrap">{rotulo}</span>
+          {esperando > 0 && (
             <span className="rounded-full bg-white/70 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums">
-              {estado.pendentes}
+              {esperando}
             </span>
+          )}
+          {atualizacao && !atualizacao.obrigatoria && (
+            <span className="whitespace-nowrap rounded-full bg-neutral-900 px-1.5 py-0.5 text-[10px] font-semibold text-white">Versão nova</span>
           )}
         </button>
       </div>

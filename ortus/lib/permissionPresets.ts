@@ -11,7 +11,7 @@ export type PermissionPresetId =
   | 'restrito';
 
 // Os mesmos conjuntos valem no aceite de convite, no banco
-// (equipe_responder_convite, migration 20261129_orcamentos).
+// (equipe_responder_convite, migration 20261223_acesso).
 export const PERMISSION_PRESETS: {
   id: PermissionPresetId;
   label: string;
@@ -84,7 +84,9 @@ export function presetIdFromCargo(cargo?: string | null): PermissionPresetId {
   return 'recepcionista';
 }
 
-export const ROUTE_MODULE_MAP: { prefix: string; module: ModuleName }[] = [
+export const ROUTE_MODULE_MAP: { prefix: string; module: ModuleName | null }[] = [
+  // No aplicativo, é aqui que cada pessoa decide sobre o que ela fez e a nuvem não aceitou: não depende do módulo.
+  { prefix: '/configuracoes/sincronizacao', module: null },
   { prefix: '/dashboard', module: 'inteligencia' },
   { prefix: '/agenda', module: 'agenda' },
   { prefix: '/pacientes', module: 'ficha_paciente' },

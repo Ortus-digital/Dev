@@ -11,7 +11,7 @@ import { supabase } from '@/lib/supabase';
  *
  * Abrir o link já com a conta do Ortus confirma, para este convite, que a
  * pessoa lê a caixa de entrada do e-mail convidado. Só depois disso o aceite
- * em Mensagens passa (o banco confere). Sem sessão, o login devolve a pessoa
+ * em Meu perfil passa (o banco confere). Sem sessão, o login devolve a pessoa
  * para cá com o link inteiro.
  */
 
@@ -81,7 +81,7 @@ function Convite() {
         </h1>
         <p className="mt-2 text-sm leading-relaxed text-neutral-600">
           {estado === 'ok'
-            ? 'Pronto: este convite está liberado para a sua conta. Agora responda em Mensagens — aceitar não remove você das clínicas em que já trabalha.'
+            ? 'Pronto: este convite está liberado para a sua conta. Agora responda em Meu perfil. Aceitar não tira você das clínicas em que já trabalha.'
             : estado === 'erro'
               ? mensagem
               : 'Só um instante.'}
@@ -89,10 +89,10 @@ function Convite() {
         {estado !== 'confirmando' && (
           <div className="mt-5">
             <Link
-              href="/mensagens"
+              href="/perfil#convites"
               className="inline-flex h-11 w-full items-center justify-center rounded-md bg-neutral-900 px-4 text-sm font-medium text-white hover:bg-neutral-800"
             >
-              {estado === 'ok' ? 'Responder ao convite' : 'Abrir Mensagens'}
+              {estado === 'ok' ? 'Responder ao convite' : 'Abrir meu perfil'}
             </Link>
           </div>
         )}

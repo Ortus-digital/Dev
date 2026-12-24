@@ -1248,17 +1248,17 @@ export default function PlayerClinica({ className }: { className?: string }) {
     if (desktopRef.current && qual === 'youtube') {
       setAviso(AVISO_CONTA_GOOGLE);
       const resposta = await fetch('/api/musica/youtube/iniciar?formato=json');
-      const dados = await resposta.json().catch(() => null) as { url?: string } | null;
+      const dados = await resposta.json().catch(() => null) as { url?: string; mensagem?: string } | null;
       if (dados?.url) await chamarYtDesktop('entrar', { url: dados.url });
-      else setAviso('Não foi possível abrir a conexão.');
+      else setAviso(dados?.mensagem || 'Não foi possível abrir a conexão.');
       return;
     }
     if (desktopRef.current) {
       setAviso('A conexão abre no navegador. Quando autorizar, volte para esta janela.');
       const resposta = await fetch(`/api/musica/${qual}/iniciar?formato=json`);
-      const dados = await resposta.json().catch(() => null) as { url?: string } | null;
+      const dados = await resposta.json().catch(() => null) as { url?: string; mensagem?: string } | null;
       if (dados?.url) window.open(dados.url);
-      else setAviso('Não foi possível abrir a conexão.');
+      else setAviso(dados?.mensagem || 'Não foi possível abrir a conexão.');
       return;
     }
     window.location.assign(`/api/musica/${qual}/iniciar`);

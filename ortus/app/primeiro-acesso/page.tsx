@@ -45,8 +45,10 @@ export default function PrimeiroAcesso() {
         .eq('user_id', session.user.id)
         .maybeSingle();
       if (!vivo) return;
-      // Senha já escolhida: segue o fluxo normal.
+      // Senha já escolhida: segue o fluxo normal. A casca pode ter lido o perfil antes (a senha foi criada em outra
+      // aba): sem este aviso ela traria a pessoa de volta para cá, e esta tela a mandaria embora de novo.
       if (prof && !prof.precisa_trocar_senha) {
+        patchProfileSession({ precisa_trocar_senha: false });
         router.replace('/dashboard');
         return;
       }

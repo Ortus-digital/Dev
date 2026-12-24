@@ -1,26 +1,28 @@
 'use client';
-import { FormEvent, Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { clinicScope, readRouteCache, writeRouteCache } from '@/lib/routeListCache';
 import { readProfileSession } from '@/lib/profileSession';
 import { useSearchParams } from 'next/navigation';
-import { supabase } from '@/lib/supabase';
 import { dados as tabelas, usuarioDaSessao } from '@/lib/local/consulta';
+import { sincronizarAgoraUI } from '@/lib/local/cliente';
 import { useClinica, getClinicLabel } from '@/app/context/ClinicaContext';
+import { chamarApi } from '@/lib/apiAutenticada';
 import { buscarUsoDoPlano } from '@/lib/assinaturaCliente';
 import { textoDoLimite, type UsoDoPlano } from '@/lib/assinaturas';
 import { fetchUserEquipe } from '@/lib/clinicScoped';
+import { fraseDeErro } from '@/lib/fraseDeErro';
+import { useModulos } from '@/lib/useModulos';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
 import Modal from '@/components/ui/Modal';
 import Aviso from '@/components/ui/Aviso';
 import CustomSelect from '@/components/ui/CustomSelect';
-import CampoHora from '@/components/ui/CampoHora';
-import Switch from '@/components/ui/Switch';
+import { opcoesDeClinica } from '@/components/ui/opcoesDeClinica';
+import { useAoVoltar } from '@/components/ui/useAoVoltar';
 import { ConviteStatusBadge } from '@/components/forms/ConviteEquipeCard';
 import {
     Loader2, X, ShieldCheck, Copy, Check,
-    AlertTriangle,
-    Trash2, ArrowUpDown, Pencil, Plus, ChevronRight, ChevronDown,
+    AlertTriangle, ArrowUpDown, Pencil, Plus, ChevronRight, ChevronDown,
 } from 'lucide-react';
 import {
     cancelarConviteEquipe,
@@ -36,22 +38,14 @@ import {
     avisarConvitePorEmail,
 } from '@/lib/convites';
 import { CONVITES_EVENTO } from '@/lib/useConvitesRecebidos';
-import type { ComissaoRegra, ModuleName } from '@/lib/types/permissions';
-import { MODULES, buildModuleAccessMap } from '@/lib/modules';
-import { PERMISSION_PRESETS, buildPresetAccessMap, type PermissionPresetId } from '@/lib/permissionPresets';
-import { carregarHorarioProfissional, salvarHorarioProfissional, type HorarioAtendimento, type HorarioDia } from '@/lib/horarioProfissional';
-const cardShell = 'rounded-[1.35rem] bg-white sm:rounded-[1.5rem]';
+import type { ComissaoRegra } from '@/lib/types/permissions';
+import EditorDaPessoa, { type AbaDoEditor } from './EditorDaPessoa';
+import {
+    GATILHOS_COMISSAO, TIPOS_COMISSAO, administraNaEquipe, agendaDoCargo, formatarValorComissao, lerValorComissao, opcoesDeCargo,
+    papelNaEquipe, rotuloGatilho, situacaoNaEquipe, valorComissaoNoCampo, type PessoaDaEquipe as Profissional,
+} from './regrasEquipe';
 
-type Profissional = {
-    id: number | string;
-    nome: string;
-    cargo?: string | null;
-    nivel_acesso?: string | null;
-    user_id?: string | null;
-    precisa_trocar_senha?: boolean | null;
-    clinicas?: Array<{ id: string | number; nome: string }>;
-    foto_url?: string | null;
-};
+const cardShell = 'rounded-[1.35rem] bg-white sm:rounded-[1.5rem]';
 
 function iniciaisDe(nome: string) {
     const partes = nome.trim().split(/\s+/);
@@ -100,62 +94,7 @@ function AvatarEquipe({ nome, foto, tamanho = 'h-9 w-9' }: { nome: string; foto?
     );
 }
 
-const CARGOS = [
-    'Dentista', 'Auxiliar', 'Recepcionista', 'Comercial', 'Protético', 'Gestor', 'Outro',
-];
-
-type HorarioAtendimentoLocal = HorarioAtendimento;
-
-const HORARIO_PADRAO: HorarioAtendimentoLocal = {
-    inicio: '08:00',
-    fim: '18:00',
-    intervalo: 30,
-    limiteSimultaneo: 1,
-    dias: { seg: true, ter: true, qua: true, qui: true, sex: true, sab: false, dom: false },
-    observacoes: '',
-};
-
-const GATILHOS_COMISSAO = [
-    { value: 'debito_recebido', label: 'Débito Recebido' },
-    { value: 'tratamento_finalizado', label: 'Tratamento Finalizado' },
-];
-
-// Nada no sistema dispara estes gatilhos: não entram em regra nova, mas a regra antiga continua à vista.
-const GATILHOS_SEM_EFEITO: Record<string, string> = {
-    orcamento_aprovado: 'Orçamento Aprovado (sem efeito)',
-};
-
-const TIPOS_COMISSAO = [
-    { value: 'percentual', label: 'Percentual (%)' },
-    { value: 'valor_fixo', label: 'Valor Fixo (R$)' },
-];
-
-const DIAS_SEMANA: { id: HorarioDia; label: string }[] = [
-    { id: 'seg', label: 'Seg' },
-    { id: 'ter', label: 'Ter' },
-    { id: 'qua', label: 'Qua' },
-    { id: 'qui', label: 'Qui' },
-    { id: 'sex', label: 'Sex' },
-    { id: 'sab', label: 'Sáb' },
-    { id: 'dom', label: 'Dom' },
-];
-
-const cloneHorarioPadrao = (): HorarioAtendimentoLocal => ({
-    ...HORARIO_PADRAO,
-    dias: { ...HORARIO_PADRAO.dias },
-});
-
-const novaPermissaoMap = () => buildModuleAccessMap(false);
-
-const getGatilhoLabel = (valor: string) => GATILHOS_COMISSAO.find((g) => g.value === valor)?.label || GATILHOS_SEM_EFEITO[valor] || valor;
-
-const formatValorComissao = (tipo: string, valor: number) => (
-    tipo === 'percentual'
-        ? `${Number(valor).toFixed(2).replace('.', ',')}%`
-        : `R$ ${Number(valor).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-);
-
-const EQUIPE_CACHE_KEY = 'ortus:equipe:v1';
+const EQUIPE_CACHE_KEY = 'ortus:equipe:v2';
 const COMISSOES_CACHE_KEY = 'ortus:equipe:comissoes:v2';
 const CONVITES_CACHE_KEY = 'ortus:equipe:convites:v1';
 
@@ -166,9 +105,13 @@ function readEquipeBoot(): Profissional[] | null {
     return readRouteCache<Profissional[]>(EQUIPE_CACHE_KEY, clinicScope(clinicId));
 }
 
+type RegraNaLista = ComissaoRegra & { profissionais?: { nome: string; foto_url?: string | null } | null };
+type QuemSou = { id: number; is_super_admin?: boolean | null };
+
 export default function EquipePage() {
     const searchParams = useSearchParams();
-    const { clinics, loading: clinicLoading, activeClinicId, activeClinic, convidadoAqui, refreshClinics } = useClinica();
+    const { clinics, loading: clinicLoading, activeClinicId, activeClinic } = useClinica();
+    const { pronto, admin, administra } = useModulos();
     // Limite de profissionais do plano da rede (só o administrador da matriz recebe).
     const [usoPlano, setUsoPlano] = useState<UsoDoPlano | null>(null);
     useEffect(() => {
@@ -181,17 +124,21 @@ export default function EquipePage() {
     const equipeNoLimite = Boolean(usoPlano?.limite_profissionais && usoPlano.profissionais >= usoPlano.limite_profissionais);
     const { showAlert, showConfirm } = useCustomAlert();
 
+    // Convidado de outra rede não administra a equipe desta clínica (o banco também recusa). Em "Todas as clínicas"
+    // basta administrar uma: cada ação confere a unidade dela.
+    const administraAqui = activeClinicId === 'all' ? clinics.some((c) => administra(c.id)) : admin;
+    // Só diz que a pessoa não pode depois de o banco responder. Antes disso a tela mostra o que estava guardado.
+    const isAdmin = pronto && administraAqui;
+    const barrado = pronto && !administraAqui;
+    const minhasUnidades = clinics.filter((c) => administra(c.id));
+
     const bootEquipe = readEquipeBoot();
     const jaCarregou = useRef(!!bootEquipe?.length);
     const fetchGen = useRef(0);
     const [profissionais, setProfissionais] = useState<Profissional[]>(() => bootEquipe ?? []);
     const [loading, setLoading] = useState(() => !(bootEquipe?.length));
-    const [perfilCaller, setPerfilCaller] = useState<any>(() => {
-        const snap = readProfileSession();
-        if (!snap?.nivel_acesso && !snap?.is_super_admin) return null;
-        return { nivel_acesso: snap.nivel_acesso ?? null, is_super_admin: !!snap.is_super_admin, nome: snap.nome ?? '' };
-    });
-    const [perfilResolvido, setPerfilResolvido] = useState(false);
+    const [erroEquipe, setErroEquipe] = useState<string | null>(null);
+    const [quemSou, setQuemSou] = useState<QuemSou | null>(null);
     const [ordenacao, setOrdenacao] = useState<{ campo: 'nome' | 'cargo' | 'unidades' | 'status'; dir: 'asc' | 'desc' }>({ campo: 'nome', dir: 'asc' });
 
     // Modal de criação
@@ -199,11 +146,13 @@ export default function EquipePage() {
     const [salvando, setSalvando] = useState(false);
     const [erro, setErro] = useState<string | null>(null);
     const [form, setForm] = useState({
-        nome: '', email: '', cargo: 'Dentista', clinicas: [] as string[], mensagem: '',
+        nome: '', email: '', cargo: '', clinicas: [] as string[], mensagem: '',
     });
 
     // Modal final com credenciais
-    const [credenciais, setCredenciais] = useState<{ email: string; senha: string; nome: string; avisoEmail?: string; avisoFalhou?: boolean } | null>(null);
+    const [credenciais, setCredenciais] = useState<{
+        email: string; senha: string; nome: string; avisoEmail?: string; avisoFalhou?: boolean; avisoPermissoes?: string;
+    } | null>(null);
     const [copiado, setCopiado] = useState<'email' | 'senha' | 'tudo' | null>(null);
 
     // Convites de equipe enviados / recebidos
@@ -211,53 +160,22 @@ export default function EquipePage() {
     const [convitesLoading, setConvitesLoading] = useState(() => !readRouteCache<ConviteEquipe[]>(CONVITES_CACHE_KEY, 'equipe'));
     const [convitesErro, setConvitesErro] = useState<string | null>(null);
     const [conviteCancelandoId, setConviteCancelandoId] = useState<number | null>(null);
-    const [saidaPreparando, setSaidaPreparando] = useState<string | null>(null);
-    const [saindo, setSaindo] = useState(false);
-    const [nomeSaida, setNomeSaida] = useState('');
-    const [saida, setSaida] = useState<{
-        conviteId: number;
-        clinicaId: string;
-        nomeClinica: string;
-        profissionalId: string;
-        consultas: number;
-    } | null>(null);
     const [meusConvites, setMeusConvites] = useState<MeuConvite[]>([]);
 
-    // Modal edição avançada
+    // Editor de uma pessoa. `vez` faz ele nascer de novo a cada abertura; ao fechar, a pessoa fica até a janela sumir.
+    const [editor, setEditor] = useState<{ vez: number; pessoa: Profissional; aba: AbaDoEditor } | null>(null);
     const [editorAberto, setEditorAberto] = useState(false);
-    const [profissionalSelecionado, setProfissionalSelecionado] = useState<Profissional | null>(null);
-    const [abaEditor, setAbaEditor] = useState<'permissoes' | 'horarios' | 'comissao'>('permissoes');
+    const [editorSujo, setEditorSujo] = useState(false);
 
-    const [permissoesMapa, setPermissoesMapa] = useState<Record<ModuleName, boolean>>(novaPermissaoMap);
-    const [permissoesLoading, setPermissoesLoading] = useState(false);
-    const [permissoesLoaded, setPermissoesLoaded] = useState(false);
-    const [permissoesDirty, setPermissoesDirty] = useState(false);
-    const [permissoesSaving, setPermissoesSaving] = useState(false);
-
-    const [horarioState, setHorarioState] = useState<HorarioAtendimento>(cloneHorarioPadrao);
-    const [horarioLoaded, setHorarioLoaded] = useState(false);
-    const [horarioLoading, setHorarioLoading] = useState(false);
-    const [horarioDirty, setHorarioDirty] = useState(false);
-    const [horarioSaving, setHorarioSaving] = useState(false);
-
-    const [comissaoForm, setComissaoForm] = useState({ gatilho: GATILHOS_COMISSAO[0].value, tipo: TIPOS_COMISSAO[0].value, valor: '', ativo: true });
-    const [comissaoEditandoId, setComissaoEditandoId] = useState<string | null>(null);
-    const [comissoes, setComissoes] = useState<ComissaoRegra[]>([]);
-    const [comissoesLoaded, setComissoesLoaded] = useState(false);
-    const [comissoesLoading, setComissoesLoading] = useState(false);
-    const [comissaoSaving, setComissaoSaving] = useState(false);
-    const [comissaoExcluindo, setComissaoExcluindo] = useState<string | null>(null);
     const comissaoScope = activeClinicId && activeClinicId !== 'all' ? String(activeClinicId) : null;
-    const bootComissoes = comissaoScope
-        ? readRouteCache<(ComissaoRegra & { profissionais?: { nome: string; foto_url?: string | null } | null })[]>(COMISSOES_CACHE_KEY, comissaoScope)
-        : null;
-    const [comissoesConsolidadas, setComissoesConsolidadas] = useState<(ComissaoRegra & { profissionais?: { nome: string; foto_url?: string | null } | null })[]>(() => bootComissoes ?? []);
+    const bootComissoes = comissaoScope ? readRouteCache<RegraNaLista[]>(COMISSOES_CACHE_KEY, comissaoScope) : null;
+    const [comissoesConsolidadas, setComissoesConsolidadas] = useState<RegraNaLista[]>(() => bootComissoes ?? []);
     const [comissoesConsolidadasLoading, setComissoesConsolidadasLoading] = useState(() => !bootComissoes);
+    const [comissoesFalharam, setComissoesFalharam] = useState(false);
     const [comissaoAbertaId, setComissaoAbertaId] = useState<string | null>(null);
     const [linhaEditandoId, setLinhaEditandoId] = useState<string | null>(null);
-    const [linhaForm, setLinhaForm] = useState({ gatilho: GATILHOS_COMISSAO[0].value, tipo: TIPOS_COMISSAO[0].value, valor: '' });
+    const [linhaForm, setLinhaForm] = useState({ gatilho: GATILHOS_COMISSAO[0].value as string, tipo: TIPOS_COMISSAO[0].value, valor: '' });
     const [linhaSalvando, setLinhaSalvando] = useState(false);
-    const [nivelAcessoEdit, setNivelAcessoEdit] = useState<'comum' | 'admin'>('comum');
     const [aviso, setAviso] = useState<string | null>(null);
     const avisoTimer = useRef<number | null>(null);
 
@@ -268,11 +186,6 @@ export default function EquipePage() {
     }
 
     const clinicaIdNumerica = useMemo(() => (activeClinicId && activeClinicId !== 'all' ? Number(activeClinicId) : null), [activeClinicId]);
-    const clinicaNomeAtiva = useMemo(() => {
-        if (!activeClinicId || activeClinicId === 'all') return 'Todas as Clínicas';
-        const registro = clinics.find((c) => String(c.id) === String(activeClinicId));
-        return registro?.nome || 'Clínica selecionada';
-    }, [activeClinicId, clinics]);
 
     const clinicasPermitidasIds = useMemo(
         () => clinics
@@ -296,7 +209,8 @@ export default function EquipePage() {
             setProfissionais(cached);
             setLoading(false);
         }
-        carregar({ silent: !!cached?.length });
+        void carregar({ silent: !!cached?.length });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [clinicLoading, activeClinicId]);
 
     async function carregar(opts?: { silent?: boolean }) {
@@ -304,41 +218,37 @@ export default function EquipePage() {
         if (!opts?.silent) setLoading(true);
         try {
             const user = await usuarioDaSessao();
-            if (!user) {
-                if (gen === fetchGen.current) {
-                    setPerfilCaller(null);
-                    setPerfilResolvido(true);
-                    setLoading(false);
-                }
-                return;
-            }
+            // Login vencido com a internet fora: não ler não é o mesmo que não haver ninguém.
+            if (!user) throw new Error('sem login');
 
-            const { data: meu } = await tabelas.from('profissionais')
-                .select('id, nome, nivel_acesso, is_super_admin')
+            const { data: meu, error } = await tabelas.from('profissionais')
+                .select('id, is_super_admin')
                 .eq('user_id', user.id)
-                .single();
-            if (gen === fetchGen.current) {
-                setPerfilCaller(meu);
-                setPerfilResolvido(true);
-            }
+                .maybeSingle();
+            if (error) throw error;
+            if (gen === fetchGen.current && meu) setQuemSou({ id: Number(meu.id), is_super_admin: meu.is_super_admin });
 
-            const lista = (await fetchUserEquipe()) as Profissional[];
+            const lista = (await fetchUserEquipe({ exigir: true })) as Profissional[];
             if (gen !== fetchGen.current) return;
 
             setProfissionais(lista);
+            setErroEquipe(null);
             writeRouteCache(EQUIPE_CACHE_KEY, clinicScope(activeClinicId), lista);
-        } catch (e) {
-            console.error(e);
-        }
-        if (gen === fetchGen.current) {
             jaCarregou.current = true;
-            setLoading(false);
+        } catch (e) {
+            if (gen !== fetchGen.current) return;
+            console.error('[Equipe] lista:', e);
+            // Fica na tela o que já estava: lista vazia por falha de leitura diria que não há ninguém.
+            setErroEquipe(fraseDeErro(e, 'Não foi possível carregar a equipe. Confira a internet e tente de novo.'));
         }
+        if (gen === fetchGen.current) setLoading(false);
     }
 
     function abrirModal() {
         setErro(null);
-        setForm({ nome: '', email: '', cargo: 'Dentista', clinicas: [], mensagem: '' });
+        // Já marca a unidade do menu, ou a única que há para marcar.
+        const doMenu = minhasUnidades.find((c) => Number(c.id) === clinicaIdNumerica) ?? (minhasUnidades.length === 1 ? minhasUnidades[0] : null);
+        setForm({ nome: '', email: '', cargo: '', clinicas: doMenu ? [String(doMenu.id)] : [], mensagem: '' });
         setModalOpen(true);
     }
 
@@ -351,6 +261,7 @@ export default function EquipePage() {
 
     async function salvar(e: React.FormEvent) {
         e.preventDefault();
+        if (salvando) return;
         setErro(null);
 
         const nome = form.nome.trim();
@@ -361,6 +272,11 @@ export default function EquipePage() {
 
         if (!nome || !email) {
             setErro('Nome e e-mail são obrigatórios.');
+            return;
+        }
+        // Em branco de propósito: um cargo já escolhido passava sem ninguém ver, e é ele que diz qual agenda a pessoa vê.
+        if (!form.cargo) {
+            setErro('Escolha o cargo da pessoa.');
             return;
         }
         if (form.clinicas.length === 0) {
@@ -392,13 +308,13 @@ export default function EquipePage() {
             }
 
             if (conviteCriado) {
-                // O aceite em Mensagens só passa depois que a pessoa abre o link deste
+                // O aceite em Meu perfil só passa depois que a pessoa abre o link deste
                 // e-mail (o banco confere). Só dizemos que saiu quando a Resend confirmou.
                 const aviso = conviteId != null ? await avisarConvitePorEmail(conviteId, 'convite') : { enviado: false, erro: 'Convite sem identificador.' };
                 setModalOpen(false);
                 if (aviso.enviado) {
                     await showAlert(
-                        `Convite enviado para ${email}. Para aceitar, a pessoa abre o link do e-mail com a conta dela no Ortus e responde em Mensagens.`,
+                        `Convite enviado para ${email}. Para aceitar, a pessoa abre o link do e-mail com a conta dela no Ortus e responde em Meu perfil.`,
                         { title: 'Convite enviado', type: 'success' },
                     );
                 } else {
@@ -413,52 +329,35 @@ export default function EquipePage() {
             }
 
             // Fluxo antigo: e-mail sem conta, cria o usuário com senha temporária.
-            const { data: { session } } = await supabase.auth.getSession();
-            const token = session?.access_token;
-            if (!token) {
-                setErro('Sessão expirada. Faça login novamente.');
-                return;
-            }
-
-            const resp = await fetch('/api/admin/criar-usuario', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({
-                    nome,
-                    email,
-                    cargo: form.cargo,
-                    clinicas: form.clinicas,
-                }),
-            });
-            const json = await resp.json() as {
+            const { ok, dados } = await chamarApi<{
                 success?: boolean;
-                error?: string;
                 email?: string;
                 senha_temporaria?: string;
                 email_enviado?: boolean;
                 email_erro?: string;
-            };
-            if (!resp.ok || !json.success || !json.email || !json.senha_temporaria) {
-                setErro(json.error || 'Falha ao criar usuário.');
+                warning?: string;
+            }>('/api/admin/criar-usuario', { metodo: 'POST', corpo: { nome, email, cargo: form.cargo, clinicas: form.clinicas } });
+            if (!ok || !dados.success || !dados.email || !dados.senha_temporaria) {
+                setErro(dados.error || 'Não foi possível criar o acesso. Tente de novo em instantes.');
                 return;
             }
 
             setModalOpen(false);
             setCredenciais({
                 nome,
-                email: json.email,
-                senha: json.senha_temporaria,
-                avisoFalhou: json.email_enviado !== true,
-                avisoEmail: json.email_enviado === true
+                email: dados.email,
+                senha: dados.senha_temporaria,
+                avisoFalhou: dados.email_enviado !== true,
+                avisoEmail: dados.email_enviado === true
                     ? 'Avisamos a pessoa por e-mail que o acesso existe. A senha não vai no e-mail: é você quem entrega.'
-                    : `O e-mail de aviso não saiu${json.email_erro ? ` (${json.email_erro})` : ''}. Avise a pessoa você mesmo.`,
+                    : `O e-mail de aviso não saiu${dados.email_erro ? ` (${dados.email_erro})` : ''}. Avise a pessoa você mesmo.`,
+                avisoPermissoes: dados.warning,
             });
+            // No aplicativo a pessoa nasceu na nuvem: a cópia do computador busca antes de a lista ser lida.
+            await sincronizarAgoraUI();
             await carregar({ silent: true });
         } catch (e: unknown) {
-            setErro(e instanceof Error ? e.message : 'Erro inesperado.');
+            setErro(fraseDeErro(e, 'Não foi possível concluir. Confira a internet e tente de novo.'));
         } finally {
             setSalvando(false);
         }
@@ -468,9 +367,7 @@ export default function EquipePage() {
         if (!isAdmin) return;
         setConvitesErro(null);
         try {
-            const lista = await listarConvitesEquipe(clinicasPermitidasIds, {
-                todas: !!perfilCaller?.is_super_admin,
-            });
+            const lista = await listarConvitesEquipe(clinicasPermitidasIds, { todas: quemSou?.is_super_admin === true });
             setConvites(lista);
             writeRouteCache(CONVITES_CACHE_KEY, 'equipe', lista);
         } catch (error) {
@@ -520,141 +417,6 @@ export default function EquipePage() {
         }
     }
 
-    function chaveSaida(conviteId: number, clinicaId: string | number) {
-        return `${conviteId}:${clinicaId}`;
-    }
-
-    function pessoaNaClinica(profissionalId: number | string | null, clinicaId: string | number) {
-        if (profissionalId == null) return false;
-        const pessoa = profissionais.find((item) => String(item.id) === String(profissionalId));
-        if (!pessoa) return true;
-        return (pessoa.clinicas || []).some((clinica) => String(clinica.id) === String(clinicaId));
-    }
-
-    async function prepararSaida(convite: ConviteEquipe, clinicaId: string | number, nomeClinica: string) {
-        const profissionalId = convite.convidado_profissional_id;
-        const chave = chaveSaida(convite.id, clinicaId);
-        if (saidaPreparando || saindo) return;
-        if (profissionalId == null) {
-            await showAlert('Esta pessoa ainda não tem vínculo com a clínica.', { title: 'Saída da clínica', type: 'warning' });
-            return;
-        }
-        setSaidaPreparando(chave);
-        try {
-            const { data: vinculos, error } = await tabelas
-                .from('profissionais_clinicas')
-                .select('clinica_id, convidado')
-                .eq('profissional_id', profissionalId);
-            if (error) throw error;
-            const daPessoa = (vinculos || []) as Array<{ clinica_id: number | string; convidado?: boolean | null }>;
-            if (!daPessoa.some((vinculo) => String(vinculo.clinica_id) === String(clinicaId))) {
-                await showAlert('Esta pessoa já não faz parte desta clínica.', { title: 'Saída da clínica', type: 'warning' });
-                return;
-            }
-            if (daPessoa.length <= 1) {
-                await showAlert(
-                    'Esta pessoa só faz parte desta clínica. A saída a deixaria sem nenhuma unidade.',
-                    { title: 'Saída da clínica', type: 'warning' },
-                );
-                return;
-            }
-
-            const { data: daClinica, error: erroClinica } = await tabelas
-                .from('profissionais_clinicas')
-                .select('profissional_id, convidado')
-                .eq('clinica_id', clinicaId);
-            if (erroClinica) throw erroClinica;
-            const equipeDaClinica = (daClinica || []) as Array<{ profissional_id: number | string; convidado?: boolean | null }>;
-            const ids = equipeDaClinica.map((vinculo) => vinculo.profissional_id).filter((id) => id != null);
-            const { data: contas, error: erroContas } = ids.length
-                ? await tabelas.from('profissionais').select('id, nivel_acesso').in('id', ids)
-                : { data: [] as Array<{ id: number | string; nivel_acesso?: string | null }>, error: null };
-            if (erroContas) throw erroContas;
-            const contasDaClinica = (contas || []) as Array<{ id: number | string; nivel_acesso?: string | null }>;
-            const admins = contasDaClinica.filter((conta) => {
-                const vinculo = equipeDaClinica.find((item) => String(item.profissional_id) === String(conta.id));
-                return conta.nivel_acesso === 'admin' && vinculo?.convidado !== true;
-            });
-            const alvo = contasDaClinica.find((conta) => String(conta.id) === String(profissionalId));
-            const vinculoAlvo = equipeDaClinica.find((item) => String(item.profissional_id) === String(profissionalId));
-            if (alvo?.nivel_acesso === 'admin' && vinculoAlvo?.convidado !== true && admins.length <= 1) {
-                await showAlert(
-                    'Esta clínica ficaria sem administrador. Passe a gestão para outra pessoa antes da saída.',
-                    { title: 'Saída da clínica', type: 'warning' },
-                );
-                return;
-            }
-
-            const { count } = await tabelas
-                .from('agendamentos')
-                .select('id', { count: 'exact', head: true })
-                .eq('clinica_id', clinicaId)
-                .eq('profissional_id', profissionalId)
-                .eq('status', 'agendado')
-                .gte('data_hora', new Date().toISOString());
-
-            setNomeSaida('');
-            setSaida({
-                conviteId: convite.id,
-                clinicaId: String(clinicaId),
-                nomeClinica,
-                profissionalId: String(profissionalId),
-                consultas: count || 0,
-            });
-        } catch (error) {
-            await showAlert(
-                mensagemErroConvite(error, 'Não foi possível conferir a saída desta clínica.'),
-                { title: 'Saída da clínica', type: 'error' },
-            );
-        } finally {
-            setSaidaPreparando(null);
-        }
-    }
-
-    async function confirmarSaida() {
-        if (!saida || saindo) return;
-        const digitado = nomeSaida.trim().toLocaleLowerCase('pt-BR');
-        const esperado = saida.nomeClinica.trim().toLocaleLowerCase('pt-BR');
-        if (digitado !== esperado) {
-            await showAlert('O nome digitado não é o desta clínica.', { title: 'Saída da clínica', type: 'warning' });
-            return;
-        }
-        setSaindo(true);
-        const alvo = saida;
-        setProfissionais((prev) => prev.map((pessoa) => (
-            String(pessoa.id) === alvo.profissionalId
-                ? { ...pessoa, clinicas: (pessoa.clinicas || []).filter((clinica) => String(clinica.id) !== alvo.clinicaId) }
-                : pessoa
-        )));
-        setSaida(null);
-        setNomeSaida('');
-        try {
-            const { data, error } = await tabelas
-                .from('profissionais_clinicas')
-                .delete()
-                .eq('profissional_id', alvo.profissionalId)
-                .eq('clinica_id', alvo.clinicaId)
-                .select('profissional_id');
-            if (error || !data?.length) {
-                setProfissionais((prev) => prev.map((pessoa) => {
-                    if (String(pessoa.id) !== alvo.profissionalId) return pessoa;
-                    const jaTem = (pessoa.clinicas || []).some((clinica) => String(clinica.id) === alvo.clinicaId);
-                    return jaTem ? pessoa : { ...pessoa, clinicas: [...(pessoa.clinicas || []), { id: alvo.clinicaId, nome: alvo.nomeClinica }] };
-                }));
-                await showAlert(
-                    mensagemErroConvite(error, 'Não foi possível registrar a saída. Confira se você administra esta clínica.'),
-                    { title: 'Saída da clínica', type: 'error' },
-                );
-                return;
-            }
-            avisar(`Saída de ${alvo.nomeClinica} registrada.`);
-            void refreshClinics().catch(() => {});
-            void carregar({ silent: true });
-        } finally {
-            setSaindo(false);
-        }
-    }
-
     function nomeClinicasDoConvite(ids: Array<number | string>): string {
         if (ids.length === 0) return 'Unidade não informada';
         return ids
@@ -662,586 +424,110 @@ export default function EquipePage() {
             .join(', ');
     }
 
-    function copiar(tipo: 'email' | 'senha' | 'tudo') {
+    async function copiar(tipo: 'email' | 'senha' | 'tudo') {
         if (!credenciais) return;
         const texto =
             tipo === 'email' ? credenciais.email :
             tipo === 'senha' ? credenciais.senha :
             `E-mail: ${credenciais.email}\nSenha temporária: ${credenciais.senha}`;
         try {
-            navigator.clipboard.writeText(texto);
+            await navigator.clipboard.writeText(texto);
             setCopiado(tipo);
             setTimeout(() => setCopiado(null), 1800);
-        } catch {}
-    }
-
-    function abrirEditorAvancado(prof: Profissional, abaInicial?: 'permissoes' | 'horarios' | 'comissao') {
-        setProfissionalSelecionado(prof);
-        setEditorAberto(true);
-        setAbaEditor(abaInicial || 'permissoes');
-        setNivelAcessoEdit(prof.nivel_acesso === 'admin' ? 'admin' : 'comum');
-        setPermissoesMapa(novaPermissaoMap());
-        setPermissoesLoaded(false);
-        setPermissoesDirty(false);
-        setHorarioState(cloneHorarioPadrao());
-        setHorarioLoaded(false);
-        setHorarioDirty(false);
-        setComissoes([]);
-        setComissoesLoaded(false);
-        setComissaoForm({ gatilho: GATILHOS_COMISSAO[0].value, tipo: TIPOS_COMISSAO[0].value, valor: '', ativo: true });
-    }
-
-    function fecharEditorAvancado() {
-        setEditorAberto(false);
-        setProfissionalSelecionado(null);
-    }
-
-    useEffect(() => {
-        if (!editorAberto || !profissionalSelecionado) return;
-        carregarPermissoesProfissional();
-        carregarHorarioEditor();
-        carregarComissoesProfissional();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [editorAberto, profissionalSelecionado, activeClinicId]);
-
-    useEffect(() => {
-        const aba = searchParams.get('aba');
-        if (aba === 'comissao' || aba === 'horarios' || aba === 'permissoes') {
-            setAbaEditor(aba);
+        } catch {
+            avisar('O navegador não deixou copiar. Anote os dados.');
         }
-    }, [searchParams]);
+    }
+
+    function abrirEditor(pessoa: Profissional) {
+        const pedida = searchParams.get('aba');
+        const aba: AbaDoEditor = pedida === 'comissao' || pedida === 'horarios' ? pedida : 'permissoes';
+        setEditorSujo(false);
+        setEditor((antes) => ({ vez: (antes?.vez ?? 0) + 1, pessoa, aba }));
+        setEditorAberto(true);
+    }
+
+    const fecharEditor = useCallback(() => setEditorAberto(false), []);
+
+    function pessoaMudou(mudanca: Partial<Profissional>) {
+        const id = editor?.pessoa.id;
+        if (id === undefined) return;
+        const aplicar = (p: Profissional) => (Object.entries(mudanca).every(([campo, valor]) => p[campo as keyof Profissional] === valor) ? p : { ...p, ...mudanca });
+        setEditor((antes) => (antes && antes.pessoa.id === id ? { ...antes, pessoa: aplicar(antes.pessoa) } : antes));
+        setProfissionais((lista) => lista.map((p) => (p.id === id ? aplicar(p) : p)));
+    }
+
+    /** `mensagem` tem várias frases: não cabe no aviso que some sozinho. */
+    async function pessoaRetirada(mensagem: string) {
+        setEditorSujo(false);
+        setEditorAberto(false);
+        window.dispatchEvent(new CustomEvent('ortus:equipe-changed'));
+        void showAlert(mensagem, { title: 'Acesso retirado', type: 'success' });
+        await sincronizarAgoraUI();
+        await carregar({ silent: true });
+        await carregarConvites();
+    }
+
+    const lerRegrasAtivas = useCallback(async (clinica: number) => {
+        const { data, error } = await tabelas.from('comissoes_regras')
+            .select('*, profissionais(nome, foto_url)')
+            .eq('clinica_id', clinica)
+            .eq('ativo', true)
+            .order('profissional_id');
+        if (error) throw error;
+        const linhas = (data || []) as RegraNaLista[];
+        writeRouteCache(COMISSOES_CACHE_KEY, String(clinica), linhas);
+        return linhas;
+    }, []);
+
+    const recarregarRegras = useCallback(async () => {
+        if (!clinicaIdNumerica) return;
+        try {
+            const linhas = await lerRegrasAtivas(clinicaIdNumerica);
+            setComissoesConsolidadas(linhas);
+            setComissoesFalharam(false);
+        } catch {
+            setComissoesFalharam(true);
+        }
+    }, [clinicaIdNumerica, lerRegrasAtivas]);
 
     useEffect(() => {
+        setLinhaEditandoId(null);
         if (!clinicaIdNumerica) {
             setComissoesConsolidadas([]);
             setComissoesConsolidadasLoading(false);
             return;
         }
-        const scope = String(clinicaIdNumerica);
-        const cached = readRouteCache<(ComissaoRegra & { profissionais?: { nome: string; foto_url?: string | null } | null })[]>(COMISSOES_CACHE_KEY, scope);
-        if (cached) {
-            setComissoesConsolidadas(cached);
-            setComissoesConsolidadasLoading(false);
-        } else {
-            setComissoesConsolidadasLoading(true);
-        }
+        const cached = readRouteCache<RegraNaLista[]>(COMISSOES_CACHE_KEY, String(clinicaIdNumerica));
+        setComissoesConsolidadas(cached ?? []);
+        setComissoesConsolidadasLoading(!cached);
         let ativo = true;
-        tabelas.from('comissoes_regras')
-            .select('*, profissionais(nome, foto_url)')
-            .eq('clinica_id', clinicaIdNumerica)
-            .eq('ativo', true)
-            .order('profissional_id')
-            .then(({ data, error }) => {
+        lerRegrasAtivas(clinicaIdNumerica)
+            .then((linhas) => {
                 if (!ativo) return;
-                if (!error) {
-                    const rows = (data || []) as typeof comissoesConsolidadas;
-                    writeRouteCache(COMISSOES_CACHE_KEY, scope, rows);
-                    setComissoesConsolidadas(rows);
-                }
-                setComissoesConsolidadasLoading(false);
-            });
+                setComissoesConsolidadas(linhas);
+                setComissoesFalharam(false);
+            })
+            .catch((error) => {
+                console.error('[Equipe] regras de comissão:', error);
+                if (ativo) setComissoesFalharam(true);
+            })
+            .finally(() => { if (ativo) setComissoesConsolidadasLoading(false); });
         return () => { ativo = false; };
-    }, [clinicaIdNumerica]);
+    }, [clinicaIdNumerica, lerRegrasAtivas]);
 
-    function aplicarPresetPermissoes(presetId: PermissionPresetId) {
-        setPermissoesMapa(buildPresetAccessMap(presetId));
-        setPermissoesDirty(true);
-    }
-
-    async function salvarEditor() {
-        if (!profissionalSelecionado) return;
-        if (abaEditor === 'horarios') {
-            await salvarHorario();
-            return;
-        }
-        if (abaEditor !== 'permissoes') return;
-        if (!clinicaIdNumerica) {
-            showAlert('Selecione uma clínica específica no topo para editar permissões.', { type: 'warning' });
-            return;
-        }
-        const nivelAtual = profissionalSelecionado.nivel_acesso === 'admin' ? 'admin' : 'comum';
-        const nivelMudou = nivelAcessoEdit !== nivelAtual;
-        setPermissoesSaving(true);
-        try {
-            if (nivelMudou) {
-                const { error } = await tabelas.from('profissionais')
-                    .update({ nivel_acesso: nivelAcessoEdit })
-                    .eq('id', profissionalSelecionado.id);
-                if (error) throw error;
-                setProfissionalSelecionado((prev) => prev ? { ...prev, nivel_acesso: nivelAcessoEdit } : prev);
-                setProfissionais((prev) => prev.map((p) => p.id === profissionalSelecionado.id ? { ...p, nivel_acesso: nivelAcessoEdit } : p));
-            }
-            if (nivelAcessoEdit !== 'admin' && permissoesDirty) {
-                const payload = MODULES.map((modulo) => ({
-                    profissional_id: Number(profissionalSelecionado.id),
-                    clinica_id: clinicaIdNumerica,
-                    modulo: modulo.id,
-                    pode_acessar: permissoesMapa[modulo.id],
-                }));
-                const { error } = await tabelas.from('permissoes_modulos')
-                    .upsert(payload, { onConflict: 'profissional_id,clinica_id,modulo' });
-                if (error) throw error;
-                setPermissoesDirty(false);
-            }
-            avisar('Alterações salvas.');
-        } catch (err: any) {
-            console.error(err);
-            await showAlert('Erro ao salvar.', { type: 'error' });
-        } finally {
-            setPermissoesSaving(false);
-        }
-    }
-
-    async function carregarPermissoesProfissional() {
-        if (!profissionalSelecionado) return;
-        if (!clinicaIdNumerica) {
-            setPermissoesMapa(novaPermissaoMap());
-            setPermissoesLoaded(true);
-            return;
-        }
-        setPermissoesLoading(true);
-        try {
-            const { data, error } = await tabelas.from('permissoes_modulos')
-                .select('modulo, pode_acessar')
-                .eq('profissional_id', profissionalSelecionado.id)
-                .eq('clinica_id', clinicaIdNumerica);
-            if (error) throw error;
-            const mapa = novaPermissaoMap();
-            (data || []).forEach((row: any) => {
-                const modulo = row.modulo as ModuleName;
-                if (mapa[modulo] !== undefined) mapa[modulo] = !!row.pode_acessar;
-            });
-            setPermissoesMapa(mapa);
-            setPermissoesDirty(false);
-            setPermissoesLoaded(true);
-        } catch (err: any) {
-            console.error(err);
-            showAlert('Erro ao carregar permissões.', { type: 'error' });
-        } finally {
-            setPermissoesLoading(false);
-        }
-    }
-
-    function toggleModulo(modulo: ModuleName) {
-        setPermissoesMapa((prev) => {
-            const next = { ...prev, [modulo]: !prev[modulo] };
-            setPermissoesDirty(true);
-            return next;
-        });
-    }
-
-    async function carregarHorarioEditor() {
-        if (!profissionalSelecionado) return;
-        if (!clinicaIdNumerica) {
-            setHorarioState(cloneHorarioPadrao());
-            setHorarioLoaded(true);
-            return;
-        }
-        setHorarioLoading(true);
-        try {
-            const valor = await carregarHorarioProfissional(clinicaIdNumerica, profissionalSelecionado.id);
-            if (valor) {
-                setHorarioState({
-                    ...valor,
-                    dias: { ...HORARIO_PADRAO.dias, ...valor.dias },
-                });
-            } else {
-                setHorarioState(cloneHorarioPadrao());
-            }
-            setHorarioDirty(false);
-            setHorarioLoaded(true);
-        } catch (err: any) {
-            console.error(err);
-            await showAlert('Erro ao carregar horário.', { type: 'error' });
-        } finally {
-            setHorarioLoading(false);
-        }
-    }
-
-    function atualizarHorario<K extends keyof HorarioAtendimento>(campo: K, valor: HorarioAtendimento[K]) {
-        setHorarioState((prev) => ({ ...prev, [campo]: valor }));
-        setHorarioDirty(true);
-    }
-
-    function toggleDiaHorario(dia: HorarioDia) {
-        setHorarioState((prev) => ({
-            ...prev,
-            dias: { ...prev.dias, [dia]: !prev.dias[dia] },
-        }));
-        setHorarioDirty(true);
-    }
-
-    async function salvarHorario() {
-        if (!profissionalSelecionado) return;
-        if (!clinicaIdNumerica) {
-            showAlert('Selecione uma clínica específica no topo para salvar o horário.', { type: 'warning' });
-            return;
-        }
-        setHorarioSaving(true);
-        try {
-            await salvarHorarioProfissional(clinicaIdNumerica, profissionalSelecionado.id, horarioState);
-            setHorarioDirty(false);
-            avisar('Horário salvo.');
-        } catch (err: any) {
-            console.error(err);
-            await showAlert('Erro ao salvar horário.', { type: 'error' });
-        } finally {
-            setHorarioSaving(false);
-        }
-    }
-
-    async function carregarComissoesProfissional() {
-        if (!profissionalSelecionado) return;
-        if (!clinicaIdNumerica) {
-            setComissoes([]);
-            setComissoesLoaded(true);
-            return;
-        }
-        setComissoesLoading(true);
-        try {
-            const { data, error } = await tabelas.from('comissoes_regras')
-                .select('*')
-                .eq('profissional_id', profissionalSelecionado.id)
-                .eq('clinica_id', clinicaIdNumerica)
-                .order('created_at', { ascending: false });
-            if (error) throw error;
-            setComissoes((data || []) as ComissaoRegra[]);
-            setComissoesLoaded(true);
-        } catch (err: any) {
-            console.error(err);
-            await showAlert('Erro ao carregar regras de comissão.', { type: 'error' });
-        } finally {
-            setComissoesLoading(false);
-        }
-    }
-
-    async function salvarComissaoRapida(e: FormEvent<HTMLFormElement>) {
-        e.preventDefault();
-        if (!profissionalSelecionado) return;
-        if (!clinicaIdNumerica) {
-            showAlert('Selecione uma clínica específica para adicionar regras.', { type: 'warning' });
-            return;
-        }
-        const valorNumber = Number(comissaoForm.valor);
-        if (Number.isNaN(valorNumber) || valorNumber < 0) {
-            showAlert('Informe um valor válido para a comissão.', { type: 'warning' });
-            return;
-        }
-        setComissaoSaving(true);
-        try {
-            if (comissaoEditandoId) {
-                const { data, error } = await tabelas.from('comissoes_regras')
-                    .update({
-                        gatilho: comissaoForm.gatilho,
-                        tipo: comissaoForm.tipo,
-                        valor: valorNumber,
-                        ativo: comissaoForm.ativo,
-                    })
-                    .eq('id', comissaoEditandoId)
-                    .select()
-                    .single();
-                if (error) throw error;
-                setComissoes((prev) => prev.map((r) => (r.id === comissaoEditandoId ? (data as ComissaoRegra) : r)));
-                setComissoesConsolidadas((prev) => {
-                    const row = { ...(data as ComissaoRegra), profissionais: { nome: profissionalSelecionado.nome } };
-                    const next = row.ativo === false ? prev.filter((r) => r.id !== row.id) : [row, ...prev.filter((r) => r.id !== row.id)];
-                    if (clinicaIdNumerica) writeRouteCache(COMISSOES_CACHE_KEY, String(clinicaIdNumerica), next);
-                    return next;
-                });
-                setComissaoEditandoId(null);
-                setComissaoForm({ gatilho: GATILHOS_COMISSAO[0].value, tipo: TIPOS_COMISSAO[0].value, valor: '', ativo: true });
-                avisar('Regra atualizada.');
-            } else {
-                const { data, error } = await tabelas.from('comissoes_regras')
-                    .insert({
-                        profissional_id: Number(profissionalSelecionado.id),
-                        clinica_id: clinicaIdNumerica,
-                        gatilho: comissaoForm.gatilho,
-                        tipo: comissaoForm.tipo,
-                        valor: valorNumber,
-                        ativo: comissaoForm.ativo,
-                    })
-                    .select()
-                    .single();
-                if (error) throw error;
-                setComissoes((prev) => [data as ComissaoRegra, ...prev]);
-                if (comissaoForm.ativo) {
-                    const row = { ...(data as ComissaoRegra), profissionais: { nome: profissionalSelecionado.nome } };
-                    setComissoesConsolidadas((prev) => {
-                        const next = [row, ...prev];
-                        if (clinicaIdNumerica) writeRouteCache(COMISSOES_CACHE_KEY, String(clinicaIdNumerica), next);
-                        return next;
-                    });
-                }
-                setComissaoForm((prev) => ({ ...prev, valor: '' }));
-                avisar('Regra adicionada.');
-            }
-        } catch (err: any) {
-            console.error(err);
-            await showAlert('Erro ao salvar regra de comissão.', { type: 'error' });
-        } finally {
-            setComissaoSaving(false);
-        }
-    }
-
-    function editarComissaoRegra(regra: ComissaoRegra) {
-        setComissaoEditandoId(regra.id);
-        setComissaoForm({
-            gatilho: regra.gatilho,
-            tipo: regra.tipo,
-            valor: String(regra.valor),
-            ativo: regra.ativo !== false,
-        });
-    }
-
-    function cancelarEdicaoComissao() {
-        setComissaoEditandoId(null);
-        setComissaoForm({ gatilho: GATILHOS_COMISSAO[0].value, tipo: TIPOS_COMISSAO[0].value, valor: '', ativo: true });
-    }
-
-    async function toggleComissaoAtiva(regra: ComissaoRegra) {
-        try {
-            const { data, error } = await tabelas.from('comissoes_regras')
-                .update({ ativo: !regra.ativo })
-                .eq('id', regra.id)
-                .select()
-                .single();
-            if (error) throw error;
-            setComissoes((prev) => prev.map((r) => (r.id === regra.id ? (data as ComissaoRegra) : r)));
-            const row = data as ComissaoRegra;
-            setComissoesConsolidadas((prev) => {
-                const next = row.ativo === false
-                    ? prev.filter((r) => r.id !== row.id)
-                    : [{ ...row, profissionais: { nome: profissionalSelecionado?.nome || prev.find((r) => r.id === row.id)?.profissionais?.nome || '' } }, ...prev.filter((r) => r.id !== row.id)];
-                if (clinicaIdNumerica) writeRouteCache(COMISSOES_CACHE_KEY, String(clinicaIdNumerica), next);
-                return next;
-            });
-        } catch (err: any) {
-            console.error(err);
-            await showAlert('Erro ao alterar status da regra.', { type: 'error' });
-        }
-    }
-
-    async function excluirComissaoRegra(id: string) {
-        if (!(await showConfirm('Deseja remover esta regra de comissão?', { type: 'warning', confirmLabel: 'Excluir' }))) return;
-        setComissaoExcluindo(id);
-        try {
-            const { error } = await tabelas.from('comissoes_regras').delete().eq('id', id);
-            if (error) throw error;
-            setComissoes((prev) => prev.filter((regra) => regra.id !== id));
-            setComissoesConsolidadas((prev) => {
-                const next = prev.filter((regra) => regra.id !== id);
-                if (clinicaIdNumerica) writeRouteCache(COMISSOES_CACHE_KEY, String(clinicaIdNumerica), next);
-                return next;
-            });
-            avisar('Regra removida.');
-        } catch (err: any) {
-            console.error(err);
-            await showAlert('Erro ao excluir regra de comissão.', { type: 'error' });
-        } finally {
-            setComissaoExcluindo(null);
-        }
-    }
+    // A lista não acompanha sozinha o que outra pessoa mudou enquanto a aba estava parada.
+    useAoVoltar(() => {
+        void carregar({ silent: true });
+        void carregarConvites();
+        void recarregarRegras();
+    });
 
     const campoClasse = 'box-border h-10 w-full rounded-md border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none focus:border-neutral-900';
-    const rotuloClasse = 'mb-1.5 block text-xs font-medium text-neutral-500';
-    const acaoClasse = 'inline-flex h-9 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-40';
-
-    const renderClinicaObrigatoria = () => (
-        <p className="text-sm text-amber-800">Selecione uma clínica específica para gerenciar este recurso.</p>
-    );
-
-    const renderPermissoesTab = () => {
-        if (!profissionalSelecionado) return null;
-        if (!clinicaIdNumerica) return renderClinicaObrigatoria();
-        return (
-            <div className="space-y-2.5">
-                <div>
-                    <span className={rotuloClasse}>Nível de acesso</span>
-                    <div className="flex flex-wrap items-center gap-2">
-                        <button type="button" onClick={() => setNivelAcessoEdit('comum')} className={`h-10 rounded-md border px-3 text-sm font-medium ${nivelAcessoEdit === 'comum' ? 'border-neutral-900 bg-neutral-900 text-white' : 'border-neutral-200 text-neutral-700'}`}>Comum</button>
-                        <button type="button" onClick={() => setNivelAcessoEdit('admin')} className={`h-10 rounded-md border px-3 text-sm font-medium ${nivelAcessoEdit === 'admin' ? 'border-neutral-900 bg-neutral-900 text-white' : 'border-neutral-200 text-neutral-700'}`}>Admin</button>
-                    </div>
-                </div>
-                <div className={nivelAcessoEdit === 'admin' ? 'pointer-events-none opacity-40' : ''}>
-                    <span className={rotuloClasse}>Perfis rápidos</span>
-                    <div className="flex flex-wrap gap-1.5">
-                        {PERMISSION_PRESETS.map((preset) => (
-                            <button
-                                key={preset.id}
-                                type="button"
-                                disabled={nivelAcessoEdit === 'admin'}
-                                onClick={() => aplicarPresetPermissoes(preset.id)}
-                                className="h-9 rounded-md border border-neutral-200 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50"
-                                title={preset.description}
-                            >
-                                {preset.label}
-                            </button>
-                        ))}
-                    </div>
-                </div>
-            </div>
-        );
-    };
-
-    const renderModulos = () => (
-        <div className={`divide-y divide-black/5 ${nivelAcessoEdit === 'admin' ? 'pointer-events-none opacity-40' : ''}`}>
-            {MODULES.map((modulo) => (
-                <div key={modulo.id} className="flex items-center gap-3 py-2">
-                    <div className="min-w-0 flex-1">
-                        <p className="text-sm font-medium text-neutral-900">{modulo.label}</p>
-                        <p className="text-xs text-neutral-500">{modulo.description}</p>
-                    </div>
-                    <Switch
-                        checked={!!permissoesMapa[modulo.id]}
-                        onChange={() => toggleModulo(modulo.id)}
-                        disabled={permissoesLoading || nivelAcessoEdit === 'admin'}
-                    />
-                </div>
-            ))}
-        </div>
-    );
-
-    const renderHorariosTab = () => {
-        if (!profissionalSelecionado) return null;
-        if (!clinicaIdNumerica) return renderClinicaObrigatoria();
-        return (
-            <div className="space-y-2.5">
-                {horarioLoading && (
-                    <div className="flex items-center gap-2 text-sm text-neutral-500"><Loader2 size={16} className="animate-spin"/>Carregando horário...</div>
-                )}
-                <div className="grid grid-cols-2 gap-x-3 gap-y-2.5">
-                    <label>
-                        <span className={rotuloClasse}>Início</span>
-                        <CampoHora value={horarioState.inicio} onChange={(v) => atualizarHorario('inicio', v)} />
-                    </label>
-                    <label>
-                        <span className={rotuloClasse}>Término</span>
-                        <CampoHora value={horarioState.fim} onChange={(v) => atualizarHorario('fim', v)} />
-                    </label>
-                    <label>
-                        <span className={rotuloClasse}>Intervalo (min)</span>
-                        <input type="number" min={5} value={horarioState.intervalo} onChange={(e) => atualizarHorario('intervalo', Number(e.target.value))} className={campoClasse} />
-                    </label>
-                    <label>
-                        <span className={rotuloClasse}>Limite simultâneo</span>
-                        <input type="number" min={1} value={horarioState.limiteSimultaneo} onChange={(e) => atualizarHorario('limiteSimultaneo', Number(e.target.value) || 1)} className={campoClasse} />
-                    </label>
-                </div>
-                <div>
-                    <span className={rotuloClasse}>Dias de atendimento</span>
-                    <div className="flex flex-wrap gap-1.5">
-                        {DIAS_SEMANA.map((dia) => {
-                            const ativo = horarioState.dias[dia.id];
-                            return (
-                                <button
-                                    key={dia.id}
-                                    type="button"
-                                    onClick={() => toggleDiaHorario(dia.id)}
-                                    className={`h-9 rounded-md border px-3 text-sm font-medium ${ativo ? 'border-neutral-900 bg-neutral-900 text-white' : 'border-neutral-200 text-neutral-600 hover:bg-neutral-50'}`}
-                                >
-                                    {dia.label}
-                                </button>
-                            );
-                        })}
-                    </div>
-                </div>
-                <label className="block">
-                    <span className={rotuloClasse}>Observações</span>
-                    <textarea
-                        rows={2}
-                        value={horarioState.observacoes}
-                        onChange={(e) => atualizarHorario('observacoes', e.target.value)}
-                        className="w-full resize-none rounded-md border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-neutral-900"
-                        placeholder="Ex.: Pausa para almoço das 12h às 13h"
-                    />
-                </label>
-            </div>
-        );
-    };
-
-    const renderComissoesTab = () => {
-        if (!profissionalSelecionado) return null;
-        if (!clinicaIdNumerica) return renderClinicaObrigatoria();
-        return (
-            <div className="flex min-h-0 flex-1 flex-col gap-3">
-                <form onSubmit={salvarComissaoRapida} className="grid shrink-0 grid-cols-1 gap-x-3 gap-y-2.5 sm:grid-cols-2">
-                    <label className="sm:col-span-2">
-                        <span className={rotuloClasse}>Gatilho</span>
-                        <CustomSelect
-                            value={comissaoForm.gatilho}
-                            onChange={v => setComissaoForm(prev => ({ ...prev, gatilho: v }))}
-                            // Na edição de regra antiga, o gatilho sem efeito dela continua na lista; em regra nova, não.
-                            options={[
-                                ...GATILHOS_COMISSAO.map(g => ({ value: g.value, label: g.label })),
-                                ...(GATILHOS_SEM_EFEITO[comissaoForm.gatilho] ? [{ value: comissaoForm.gatilho, label: GATILHOS_SEM_EFEITO[comissaoForm.gatilho] }] : []),
-                            ]}
-                            size="md"
-                        />
-                    </label>
-                    <label>
-                        <span className={rotuloClasse}>Tipo</span>
-                        <CustomSelect value={comissaoForm.tipo} onChange={v => setComissaoForm(prev => ({ ...prev, tipo: v }))} options={TIPOS_COMISSAO.map(t => ({ value: t.value, label: t.label }))} size="md" />
-                    </label>
-                    <label>
-                        <span className={rotuloClasse}>Valor</span>
-                        <input type="number" step="1" min={0} value={comissaoForm.valor} onChange={(e) => setComissaoForm((prev) => ({ ...prev, valor: e.target.value }))} className={campoClasse} placeholder={comissaoForm.tipo === 'percentual' ? '0 a 100' : '0,00'} />
-                    </label>
-                    <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 sm:col-span-2">
-                        <Switch checked={comissaoForm.ativo} onChange={(ativo) => setComissaoForm((prev) => ({ ...prev, ativo }))}>
-                            <span className="text-sm text-neutral-700">Regra ativa</span>
-                        </Switch>
-                        <div className="flex items-center gap-2">
-                            <button type="button" onClick={cancelarEdicaoComissao} className="h-9 rounded-md px-3 text-sm font-medium text-neutral-500 hover:bg-neutral-50 hover:text-neutral-900">
-                                Cancelar
-                            </button>
-                            <button type="submit" disabled={comissaoSaving} className={acaoClasse}>
-                                {comissaoSaving ? <Loader2 size={15} className="animate-spin"/> : null}
-                                {comissaoEditandoId ? 'Salvar' : 'Adicionar'}
-                            </button>
-                        </div>
-                    </div>
-                </form>
-                <div className="min-h-0 flex-1 divide-y divide-black/5 overflow-y-auto border-t border-black/5">
-                    {comissoesLoading ? (
-                        <div className="flex items-center gap-2 py-3 text-sm text-neutral-500"><Loader2 size={16} className="animate-spin"/>Carregando regras...</div>
-                    ) : comissoes.length === 0 ? (
-                        <p className="py-4 text-sm text-neutral-400">Nenhuma regra cadastrada para esta clínica.</p>
-                    ) : (
-                        comissoes.map((regra) => (
-                            <div key={regra.id} className={`flex flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:justify-between ${regra.ativo === false ? 'opacity-60' : ''} ${comissaoEditandoId === regra.id && comissoes.length > 1 ? '-mx-2 rounded-md bg-neutral-50 px-2' : ''}`}>
-                                <div className="min-w-0">
-                                    <p className="text-sm font-medium text-neutral-900">{getGatilhoLabel(regra.gatilho)}</p>
-                                    <p className="text-xs text-neutral-500">{regra.tipo === 'percentual' ? 'Percentual' : 'Valor fixo'} · {formatValorComissao(regra.tipo, regra.valor)}{regra.ativo === false ? ' · Inativa' : ''}</p>
-                                </div>
-                                <div className="flex gap-1">
-                                    <button type="button" onClick={() => toggleComissaoAtiva(regra)} className="h-8 rounded-md px-2 text-xs font-medium text-neutral-500 hover:bg-neutral-50 hover:text-neutral-900">
-                                        {regra.ativo !== false ? 'Desativar' : 'Ativar'}
-                                    </button>
-                                    <button type="button" onClick={() => editarComissaoRegra(regra)} aria-label="Editar" className="inline-flex h-8 w-8 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-50 hover:text-neutral-900">
-                                        <Pencil size={14}/>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => excluirComissaoRegra(regra.id)}
-                                        disabled={comissaoExcluindo === regra.id}
-                                        className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs font-medium text-neutral-400 hover:text-rose-600 disabled:opacity-50"
-                                    >
-                                        {comissaoExcluindo === regra.id ? <Loader2 size={13} className="animate-spin"/> : <Trash2 size={13}/>}
-                                    </button>
-                                </div>
-                            </div>
-                        ))
-                    )}
-                </div>
-            </div>
-        );
-    };
-
-    // Convidado de outra rede não administra a equipe desta clínica (o banco também recusa).
-    const isAdmin = perfilCaller?.is_super_admin === true || (perfilCaller?.nivel_acesso === 'admin' && !convidadoAqui);
 
     useEffect(() => {
+        // Antes de saber quem administra, fica o que estava guardado.
+        if (!pronto) return;
         if (!isAdmin) {
             setConvites([]);
             setMeusConvites([]);
@@ -1250,7 +536,7 @@ export default function EquipePage() {
         void carregarConvites();
         void carregarMeusConvites();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isAdmin, clinicasPermitidasChave]);
+    }, [pronto, isAdmin, clinicasPermitidasChave, quemSou?.is_super_admin]);
 
     useEffect(() => {
         if (!isAdmin) return;
@@ -1269,44 +555,39 @@ export default function EquipePage() {
     const convitesPendentesEnviados = convites.filter((convite) => obterStatusConvite(convite) === 'pendente').length;
 
     const totalAtivos = profissionais.length;
-    const totalAdmins = profissionais.filter((p) => p.nivel_acesso === 'admin').length;
+    const totalAdmins = profissionais.filter(administraNaEquipe).length;
     const pendentesSenha = profissionais.filter((p) => p.precisa_trocar_senha).length;
+    /** A leitura falhou e não há nada guardado: contar aqui seria dizer zero. */
+    const semNumeros = erroEquipe !== null && profissionais.length === 0;
 
     function alternarOrdem(campo: 'nome' | 'cargo' | 'unidades' | 'status') {
         setOrdenacao((prev) => prev.campo === campo ? { campo, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { campo, dir: 'asc' });
     }
 
     async function salvarLinha(regra: ComissaoRegra) {
-        const valorNumber = Number(linhaForm.valor);
-        if (Number.isNaN(valorNumber) || valorNumber < 0) {
-            showAlert('Informe um valor válido para a comissão.', { type: 'warning' });
+        if (linhaSalvando) return;
+        const lido = lerValorComissao(linhaForm.tipo, linhaForm.valor);
+        if ('erro' in lido) {
+            void showAlert(lido.erro, { type: 'warning' });
             return;
         }
         setLinhaSalvando(true);
         try {
             const { data, error } = await tabelas.from('comissoes_regras')
-                .update({
-                    gatilho: linhaForm.gatilho,
-                    tipo: linhaForm.tipo,
-                    valor: valorNumber,
-                    ativo: regra.ativo !== false,
-                })
+                .update({ gatilho: linhaForm.gatilho, tipo: linhaForm.tipo, valor: lido.valor })
                 .eq('id', regra.id)
-                .select()
-                .single();
+                .select('id');
             if (error) throw error;
-            const row = data as ComissaoRegra;
-            setComissoes((prev) => prev.map((item) => (item.id === regra.id ? row : item)));
-            setComissoesConsolidadas((prev) => {
-                const next = prev.map((item) => item.id === regra.id ? { ...row, profissionais: item.profissionais } : item);
-                if (clinicaIdNumerica) writeRouteCache(COMISSOES_CACHE_KEY, String(clinicaIdNumerica), next);
-                return next;
-            });
+            if (!data?.length) {
+                await showAlert('A regra não mudou. Só o administrador desta unidade mexe na comissão.', { type: 'error' });
+                return;
+            }
             setLinhaEditandoId(null);
             avisar('Regra atualizada.');
+            await recarregarRegras();
         } catch (err) {
             console.error(err);
-            await showAlert('Erro ao salvar regra de comissão.', { type: 'error' });
+            await showAlert(fraseDeErro(err, 'Não foi possível salvar a regra de comissão. Confira a internet e tente de novo.'), { type: 'error' });
         } finally {
             setLinhaSalvando(false);
         }
@@ -1316,7 +597,7 @@ export default function EquipePage() {
         const valor = (p: Profissional) => {
             if (ordenacao.campo === 'cargo') return p.cargo || '';
             if (ordenacao.campo === 'unidades') return (p.clinicas || []).map((c) => c.nome).sort((x, y) => x.localeCompare(y, 'pt-BR'))[0] || '';
-            if (ordenacao.campo === 'status') return p.precisa_trocar_senha ? 'senha provisória' : 'ativo';
+            if (ordenacao.campo === 'status') return situacaoNaEquipe(p).rotulo;
             return p.nome || '';
         };
         const cmp = valor(a).localeCompare(valor(b), 'pt-BR', { sensitivity: 'base' });
@@ -1327,7 +608,7 @@ export default function EquipePage() {
 
     function abrirLinha(regra: ComissaoRegra) {
         setLinhaEditandoId(regra.id);
-        setLinhaForm({ gatilho: regra.gatilho, tipo: regra.tipo, valor: String(regra.valor) });
+        setLinhaForm({ gatilho: regra.gatilho, tipo: regra.tipo, valor: valorComissaoNoCampo(regra.valor) });
     }
 
     function renderRegras(profissionalId: string | number) {
@@ -1338,13 +619,18 @@ export default function EquipePage() {
         if (comissoesConsolidadasLoading && regras.length === 0) {
             return <div className="h-10 animate-pulse rounded-md bg-neutral-50" />;
         }
-        if (regras.length === 0) {
-            return <p className="px-1 py-2 text-sm text-neutral-400">Nenhuma regra de comissão.</p>;
-        }
+        const falhou = comissoesFalharam && (
+            <p className="px-1 py-2 text-sm text-neutral-500">
+                {regras.length ? 'Não foi possível atualizar as comissões.' : 'Não foi possível carregar as comissões.'}{' '}
+                <button type="button" onClick={() => void recarregarRegras()} className="font-medium text-neutral-900 underline underline-offset-2">Tentar de novo</button>
+            </p>
+        );
+        if (regras.length === 0) return falhou || <p className="px-1 py-2 text-sm text-neutral-400">Nenhuma regra de comissão.</p>;
         const opcoesGatilho = GATILHOS_COMISSAO.map((item) => ({ value: item.value, label: item.label }));
         const opcoesTipo = TIPOS_COMISSAO.map((item) => ({ value: item.value, label: item.label }));
         return (
             <div className="space-y-1.5">
+                {falhou}
                 <div className="hidden grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_6.5rem_4.5rem] gap-2 px-1 text-[11px] font-medium text-neutral-400 sm:grid">
                     <span>Gatilho</span>
                     <span>Tipo</span>
@@ -1353,9 +639,9 @@ export default function EquipePage() {
                 </div>
                 {regras.map((regra) => linhaEditandoId === regra.id ? (
                     <div key={regra.id} className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_6.5rem_4.5rem] sm:items-center">
-                        <CustomSelect size="sm" value={linhaForm.gatilho} onChange={(valor) => setLinhaForm((atual) => ({ ...atual, gatilho: valor }))} options={[...opcoesGatilho, ...(GATILHOS_SEM_EFEITO[linhaForm.gatilho] ? [{ value: linhaForm.gatilho, label: GATILHOS_SEM_EFEITO[linhaForm.gatilho] }] : [])]} />
+                        <CustomSelect size="sm" value={linhaForm.gatilho} onChange={(valor) => setLinhaForm((atual) => ({ ...atual, gatilho: valor }))} options={opcoesGatilho} />
                         <CustomSelect size="sm" value={linhaForm.tipo} onChange={(valor) => setLinhaForm((atual) => ({ ...atual, tipo: valor }))} options={opcoesTipo} />
-                        <input type="number" step="1" min={0} value={linhaForm.valor} onChange={(event) => setLinhaForm((atual) => ({ ...atual, valor: event.target.value }))} className={campoClasse} aria-label="Valor" />
+                        <input type="text" inputMode="decimal" value={linhaForm.valor} onChange={(event) => setLinhaForm((atual) => ({ ...atual, valor: event.target.value }))} className={campoClasse} aria-label="Valor" />
                         <div className="flex justify-end gap-1">
                             <button type="button" aria-label="Salvar" onClick={() => void salvarLinha(regra)} disabled={linhaSalvando} className="inline-flex h-10 w-10 items-center justify-center rounded-md bg-neutral-900 text-white hover:bg-neutral-800 disabled:opacity-40">
                                 {linhaSalvando ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
@@ -1367,9 +653,9 @@ export default function EquipePage() {
                     </div>
                 ) : (
                     <div key={regra.id} className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto_2.5rem] items-center gap-2 px-1 py-1 text-xs">
-                        <span className="truncate text-neutral-700">{getGatilhoLabel(regra.gatilho)}</span>
+                        <span className="truncate text-neutral-700">{rotuloGatilho(regra.gatilho)}</span>
                         <span className="truncate capitalize text-neutral-500">{regra.tipo?.replace('_', ' ')}</span>
-                        <span className="text-right tabular-nums text-neutral-800">{formatValorComissao(regra.tipo, Number(regra.valor))}</span>
+                        <span className="text-right tabular-nums text-neutral-800">{formatarValorComissao(regra.tipo, Number(regra.valor))}</span>
                         <button type="button" aria-label="Editar comissão" onClick={() => abrirLinha(regra)} className="inline-flex h-8 w-8 items-center justify-center justify-self-end rounded-md text-neutral-500 hover:bg-white hover:text-neutral-900">
                             <Pencil size={14} />
                         </button>
@@ -1379,7 +665,7 @@ export default function EquipePage() {
         );
     }
 
-    if (perfilResolvido && !isAdmin && !clinicLoading) {
+    if (barrado && !clinicLoading) {
         return (
             <div className="w-full px-4 py-10 font-poppins sm:px-6">
                 <div className={`${cardShell} mx-auto max-w-lg border border-amber-200/80 p-8 text-center`}>
@@ -1401,11 +687,11 @@ export default function EquipePage() {
                         <span className="hidden text-neutral-400 md:inline"> · {activeClinic ? getClinicLabel(activeClinic) : 'Todas as clínicas'}</span>
                     </h1>
                     <p className="mt-1 text-sm text-neutral-500 sm:text-base">
-                        <span className="tabular-nums text-neutral-900">{totalAtivos}</span> {totalAtivos === 1 ? 'profissional' : 'profissionais'}
+                        <span className="tabular-nums text-neutral-900">{semNumeros ? '—' : totalAtivos}</span> {totalAtivos === 1 ? 'profissional' : 'profissionais'}
                         {' · '}
-                        <span className="tabular-nums text-neutral-900">{totalAdmins}</span> {totalAdmins === 1 ? 'gestor' : 'gestores'}
+                        <span className="tabular-nums text-neutral-900">{semNumeros ? '—' : totalAdmins}</span> {totalAdmins === 1 ? 'gestor' : 'gestores'}
                         {' · '}
-                        <span className="tabular-nums text-neutral-900">{pendentesSenha}</span> com senha provisória
+                        <span className="tabular-nums text-neutral-900">{semNumeros ? '—' : pendentesSenha}</span> com senha provisória
                     </p>
                     {usoPlano?.limite_profissionais ? (
                         <p className={`mt-1 text-xs ${equipeNoLimite ? 'text-amber-700' : 'text-neutral-500'}`}>
@@ -1417,7 +703,8 @@ export default function EquipePage() {
                 <button
                     type="button"
                     onClick={abrirModal}
-                    className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-md bg-neutral-900 px-4 text-sm font-medium text-white hover:bg-neutral-800 sm:h-10"
+                    disabled={!isAdmin}
+                    className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-md bg-neutral-900 px-4 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-40 sm:h-10"
                 >
                     <Plus size={16} /> Adicionar
                 </button>
@@ -1425,7 +712,7 @@ export default function EquipePage() {
 
             {meusConvites.length > 0 && (
                 <Link
-                    href="/perfil"
+                    href="/perfil#convites"
                     className="flex shrink-0 items-center justify-between gap-3 rounded-md border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-800 shadow-sm hover:bg-neutral-50"
                 >
                     <span className="min-w-0 truncate">
@@ -1441,6 +728,12 @@ export default function EquipePage() {
             <section className="flex shrink-0 flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white lg:min-h-0 lg:flex-1 lg:shrink">
                 <div className="shrink-0 px-3 pt-3">
                     <h2 className="text-base font-semibold text-neutral-900">Colaboradores</h2>
+                    {erroEquipe && (
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                            <span className="min-w-0">{erroEquipe}{profissionais.length > 0 ? ' A lista abaixo é a última que chegou.' : ''}</span>
+                            <button type="button" onClick={() => void carregar({ silent: profissionais.length > 0 })} className="shrink-0 font-medium underline underline-offset-2">Tentar de novo</button>
+                        </div>
+                    )}
                 </div>
 
                 {kpiLoading ? (
@@ -1458,14 +751,14 @@ export default function EquipePage() {
                         return (
                         <li key={p.id}>
                             <div className="flex items-center">
-                                <button type="button" onClick={() => abrirEditorAvancado(p)} className="flex min-h-[64px] min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left active:bg-neutral-50">
+                                <button type="button" onClick={() => abrirEditor(p)} disabled={!isAdmin} className="flex min-h-[64px] min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left active:bg-neutral-50">
                                     <AvatarEquipe nome={p.nome} foto={p.foto_url} />
                                     <span className="min-w-0 flex-1">
                                         <span className="block truncate text-sm font-medium text-neutral-900">{p.nome}</span>
-                                        <span className="block truncate text-xs text-neutral-500">{[p.cargo, p.nivel_acesso === 'admin' ? 'Administrador' : null].filter(Boolean).join(' · ') || 'Sem cargo'}</span>
+                                        <span className="block truncate text-xs text-neutral-500">{[p.cargo, papelNaEquipe(p)].filter(Boolean).join(' · ') || 'Sem cargo'}</span>
                                         <span className="mt-0.5 inline-flex items-center gap-1.5 text-xs text-neutral-600">
-                                            <span className={`h-1.5 w-1.5 rounded-full ${p.precisa_trocar_senha ? 'bg-amber-500' : 'bg-emerald-500'}`} />
-                                            {p.precisa_trocar_senha ? 'Senha provisória' : 'Ativo'}
+                                            <span className={`h-1.5 w-1.5 rounded-full ${situacaoNaEquipe(p).ponto}`} />
+                                            {situacaoNaEquipe(p).rotulo}
                                         </span>
                                     </span>
                                     <ChevronRight size={18} className="shrink-0 text-neutral-300" aria-hidden />
@@ -1486,7 +779,7 @@ export default function EquipePage() {
                         </li>
                         );
                     })}
-                    {profissionais.length === 0 && (
+                    {profissionais.length === 0 && !erroEquipe && (
                         <li className="px-4 py-10 text-center text-sm text-neutral-400">Nenhum profissional cadastrado.</li>
                     )}
                 </ul>
@@ -1530,8 +823,8 @@ export default function EquipePage() {
                                         <AvatarEquipe nome={p.nome} foto={p.foto_url} />
                                         <div className="min-w-0">
                                             <p className="truncate text-sm font-medium text-neutral-900">{p.nome}</p>
-                                            {p.nivel_acesso === 'admin' && (
-                                                <p className="text-xs text-neutral-500">Administrador</p>
+                                            {papelNaEquipe(p) && (
+                                                <p className="text-xs text-neutral-500">{papelNaEquipe(p)}</p>
                                             )}
                                         </div>
                                     </div>
@@ -1545,15 +838,16 @@ export default function EquipePage() {
                                 </td>
                                 <td className="px-4 py-2.5 sm:px-5">
                                     <span className="inline-flex items-center gap-1.5 text-sm text-neutral-700">
-                                        <span className={`h-1.5 w-1.5 rounded-full ${p.precisa_trocar_senha ? 'bg-amber-500' : 'bg-emerald-500'}`} />
-                                        {p.precisa_trocar_senha ? 'Senha provisória' : 'Ativo'}
+                                        <span className={`h-1.5 w-1.5 rounded-full ${situacaoNaEquipe(p).ponto}`} />
+                                        {situacaoNaEquipe(p).rotulo}
                                     </span>
                                 </td>
                                 <td className="px-4 py-2.5 text-right sm:px-5">
                                     <button
                                         type="button"
-                                        onClick={() => abrirEditorAvancado(p)}
-                                        className="inline-flex h-8 items-center text-sm font-medium text-neutral-600 hover:text-neutral-900"
+                                        onClick={() => abrirEditor(p)}
+                                        disabled={!isAdmin}
+                                        className="inline-flex h-8 items-center text-sm font-medium text-neutral-600 hover:text-neutral-900 disabled:opacity-40"
                                     >
                                         Editar
                                     </button>
@@ -1569,7 +863,7 @@ export default function EquipePage() {
                             </Fragment>
                             );
                         })}
-                        {profissionais.length === 0 && (
+                        {profissionais.length === 0 && !erroEquipe && (
                             <tr><td colSpan={5} className="px-5 py-12 text-center text-sm text-neutral-400">Nenhum profissional cadastrado.</td></tr>
                         )}
                     </tbody>
@@ -1579,7 +873,7 @@ export default function EquipePage() {
                 )}
             </section>
 
-            {isAdmin && (
+            {!barrado && (
             <section className="flex max-h-64 min-h-0 shrink-0 flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white lg:max-h-72">
                 <div className="flex shrink-0 items-center justify-between gap-3 px-3 pt-3">
                     <h2 className="text-base font-semibold text-neutral-900">Convites de equipe</h2>
@@ -1590,13 +884,7 @@ export default function EquipePage() {
                     )}
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-                    {convitesLoading && convites.length === 0 ? (
-                        <div className="space-y-2 pt-2">
-                            {Array.from({ length: 2 }).map((_, i) => (
-                                <div key={i} className="h-10 animate-pulse rounded-md bg-neutral-50" />
-                            ))}
-                        </div>
-                    ) : convitesErro && convites.length === 0 ? (
+                    {convitesErro && (
                         <div className="flex items-center justify-between gap-2 py-2.5">
                             <p className="text-sm text-rose-600">{convitesErro}</p>
                             <button
@@ -1607,18 +895,19 @@ export default function EquipePage() {
                                 Tentar novamente
                             </button>
                         </div>
+                    )}
+                    {convitesLoading && convites.length === 0 ? (
+                        <div className="space-y-2 pt-2">
+                            {Array.from({ length: 2 }).map((_, i) => (
+                                <div key={i} className="h-10 animate-pulse rounded-md bg-neutral-50" />
+                            ))}
+                        </div>
                     ) : convites.length === 0 ? (
-                        <p className="py-3 text-sm text-neutral-400">Nenhum convite enviado ainda.</p>
+                        convitesErro ? null : <p className="py-3 text-sm text-neutral-400">Nenhum convite enviado ainda.</p>
                     ) : (
                         <ul className="divide-y divide-black/5">
                             {convitesOrdenados.map((convite) => {
                                 const status = obterStatusConvite(convite);
-                                const clinicasDaLinha = status === 'aceito'
-                                    ? convite.clinica_ids
-                                        .map((id) => ({ id: String(id), nome: clinicasPorId.get(String(id))?.nome || `Unidade #${id}` }))
-                                        .filter((clinica) => pessoaNaClinica(convite.convidado_profissional_id, clinica.id))
-                                    : [];
-                                const confirmando = saida?.conviteId === convite.id;
                                 return (
                                     <li key={convite.id} className="flex flex-col gap-2 py-2.5">
                                         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -1644,61 +933,7 @@ export default function EquipePage() {
                                                     Cancelar
                                                 </button>
                                             )}
-                                            {clinicasDaLinha.length > 0 && (
-                                                <div className="flex flex-wrap gap-1.5">
-                                                    {clinicasDaLinha.map((clinica) => {
-                                                        const chave = chaveSaida(convite.id, clinica.id);
-                                                        return (
-                                                            <button
-                                                                key={clinica.id}
-                                                                type="button"
-                                                                onClick={() => void prepararSaida(convite, clinica.id, clinica.nome)}
-                                                                disabled={saidaPreparando !== null || saindo}
-                                                                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
-                                                            >
-                                                                {saidaPreparando === chave ? <Loader2 size={13} className="animate-spin" /> : null}
-                                                                Sair de {clinica.nome}
-                                                            </button>
-                                                        );
-                                                    })}
-                                                </div>
-                                            )}
                                         </div>
-                                        {confirmando && saida && (
-                                            <div className="rounded-md border border-neutral-200 bg-neutral-50 p-2.5">
-                                                <p className="text-sm text-neutral-800">
-                                                    A pessoa deixa de atender em {saida.nomeClinica}. As consultas já marcadas continuam na agenda.
-                                                    {saida.consultas > 0 ? ` Há ${saida.consultas} ${saida.consultas === 1 ? 'consulta futura' : 'consultas futuras'} com ela nesta clínica.` : ''}
-                                                </p>
-                                                <label className="mb-1.5 mt-2 block text-xs font-medium text-neutral-500">
-                                                    Nome da clínica <span className="text-red-500">*</span>
-                                                </label>
-                                                <input
-                                                    value={nomeSaida}
-                                                    onChange={(evento) => setNomeSaida(evento.target.value)}
-                                                    autoFocus
-                                                    className="h-10 w-full rounded-md border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none focus:border-neutral-900"
-                                                />
-                                                <div className="mt-2 flex flex-wrap gap-2">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => void confirmarSaida()}
-                                                        disabled={saindo || nomeSaida.trim().toLocaleLowerCase('pt-BR') !== saida.nomeClinica.trim().toLocaleLowerCase('pt-BR')}
-                                                        className="inline-flex h-10 items-center rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-40"
-                                                    >
-                                                        {saindo ? <Loader2 size={14} className="animate-spin" /> : 'Confirmar saída'}
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => { setSaida(null); setNomeSaida(''); }}
-                                                        disabled={saindo}
-                                                        className="inline-flex h-10 items-center rounded-md border border-neutral-200 bg-white px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-40"
-                                                    >
-                                                        Cancelar
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        )}
                                     </li>
                                 );
                             })}
@@ -1709,75 +944,24 @@ export default function EquipePage() {
             )}
             </div>
 
-            {/* Editor avançado */}
-            <Modal open={!!(editorAberto && profissionalSelecionado)} onClose={fecharEditorAvancado} maxWidth="lg" hideCloseButton panelClassName="flex h-[min(85vh,640px)] max-h-[85vh] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white">
-                        {profissionalSelecionado && (<>
-                        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-black/5 px-5 py-4 sm:px-6">
-                            <div>
-                                <h2 className="text-lg font-semibold text-neutral-900">{profissionalSelecionado.nome}</h2>
-                                <p className="mt-0.5 text-xs font-medium text-neutral-400">{clinicaNomeAtiva}</p>
-                            </div>
-                            <button type="button" onClick={fecharEditorAvancado} className="rounded-full p-2 text-neutral-400 hover:bg-neutral-100" aria-label="Fechar">
-                                <X size={18}/>
-                            </button>
-                        </div>
-                        <div className="flex shrink-0 gap-4 border-b border-black/5 px-5 sm:px-6">
-                            {([
-                                ['permissoes', 'Permissões'],
-                                ['horarios', 'Horários'],
-                                ['comissao', 'Comissão'],
-                            ] as const).map(([id, label]) => (
-                                <button
-                                    key={id}
-                                    type="button"
-                                    onClick={() => setAbaEditor(id)}
-                                    className={`border-b-2 py-2.5 text-sm font-medium ${abaEditor === id ? 'border-neutral-900 text-neutral-900' : 'border-transparent text-neutral-500 hover:text-neutral-800'}`}
-                                >
-                                    {label}
-                                </button>
-                            ))}
-                        </div>
-                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                            {abaEditor === 'permissoes' && (
-                                permissoesLoading && clinicaIdNumerica ? (
-                                    <div className="flex items-center gap-2 px-5 py-4 text-sm text-neutral-500 sm:px-6"><Loader2 size={16} className="animate-spin"/>Carregando permissões...</div>
-                                ) : (
-                                    <>
-                                        <div className="shrink-0 px-5 pt-4 sm:px-6">{renderPermissoesTab()}</div>
-                                        {clinicaIdNumerica && (
-                                            <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-2 sm:px-6">{renderModulos()}</div>
-                                        )}
-                                    </>
-                                )
-                            )}
-                            {abaEditor === 'horarios' && (
-                                <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 sm:px-6">
-                                    {horarioLoading && clinicaIdNumerica ? <div className="flex items-center gap-2 text-sm text-neutral-500"><Loader2 size={16} className="animate-spin"/>Carregando horários...</div> : renderHorariosTab()}
-                                </div>
-                            )}
-                            {abaEditor === 'comissao' && (
-                                <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-5 py-4 sm:px-6">{renderComissoesTab()}</div>
-                            )}
-                        </div>
-                        {abaEditor !== 'comissao' && profissionalSelecionado && clinicaIdNumerica && (
-                            <div className="flex shrink-0 justify-end gap-2 border-t border-black/5 px-5 py-4 sm:px-6">
-                                <button type="button" onClick={fecharEditorAvancado} className="h-9 rounded-md px-3 text-sm font-medium text-neutral-500 hover:bg-neutral-50 hover:text-neutral-900">Cancelar</button>
-                                <button
-                                    type="button"
-                                    onClick={salvarEditor}
-                                    disabled={
-                                        permissoesSaving || horarioSaving ||
-                                        (abaEditor === 'horarios' ? !horarioDirty : (
-                                            nivelAcessoEdit === (profissionalSelecionado.nivel_acesso === 'admin' ? 'admin' : 'comum') && !permissoesDirty
-                                        ))
-                                    }
-                                    className={acaoClasse}
-                                >
-                                    {(permissoesSaving || horarioSaving) ? <Loader2 size={15} className="animate-spin"/> : <Check size={15}/>} Salvar
-                                </button>
-                            </div>
-                        )}
-                        </>)}
+            {/* A janela do editor sabe se há algo digitado: depois de salvar ela continua aberta e não pergunta à toa. */}
+            <Modal open={editorAberto && editor !== null} onClose={fecharEditor} perguntarAoFechar={editorSujo} maxWidth="lg" hideCloseButton panelClassName="flex h-[min(85vh,640px)] max-h-[85vh] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white">
+                {editor && (
+                    <EditorDaPessoa
+                        key={editor.vez}
+                        pessoa={editor.pessoa}
+                        abaInicial={editor.aba}
+                        clinicaDoMenu={clinicaIdNumerica}
+                        meuId={quemSou?.id ?? null}
+                        equipe={profissionais}
+                        onFechar={fecharEditor}
+                        onSujo={setEditorSujo}
+                        onAviso={avisar}
+                        onMudou={pessoaMudou}
+                        onRegrasMudaram={() => void recarregarRegras()}
+                        onRetirado={(mensagem) => void pessoaRetirada(mensagem)}
+                    />
+                )}
             </Modal>
 
             <Modal open={modalOpen} onClose={() => setModalOpen(false)} maxWidth="lg" hideCloseButton panelClassName="overflow-visible rounded-xl border border-neutral-200 bg-white">
@@ -1818,21 +1002,21 @@ export default function EquipePage() {
                         </label>
                         <label>
                             <span className="mb-1.5 block text-xs font-medium text-neutral-500">Cargo</span>
-                            <CustomSelect value={form.cargo} onChange={v => setForm({ ...form, cargo: v })} options={CARGOS.map(c => ({ value: c, label: c }))} size="md" />
+                            <CustomSelect value={form.cargo} onChange={v => setForm({ ...form, cargo: v })} options={opcoesDeCargo()} placeholder="Escolha o cargo" size="md" />
+                            <span className="mt-1 block text-xs text-neutral-500">{agendaDoCargo(form.cargo)}</span>
                         </label>
                         <div className="sm:col-span-2">
                             <span className="mb-1.5 block text-xs font-medium text-neutral-500">Unidades de acesso</span>
                             <div className="grid max-h-36 grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2">
-                                {clinics.length === 0 && (
-                                    <p className="text-sm text-neutral-400">Nenhuma unidade disponível na sua rede.</p>
+                                {minhasUnidades.length === 0 && (
+                                    <p className="text-sm text-neutral-400">Nenhuma unidade que você administra.</p>
                                 )}
-                                {clinics.map((c) => {
-                                    const id = String(c.id);
+                                {opcoesDeClinica(minhasUnidades).map(({ value: id, label, detalhe }) => {
                                     const checked = form.clinicas.includes(id);
                                     return (
                                         <label
                                             key={id}
-                                            className={`flex h-10 cursor-pointer items-center gap-2 rounded-md border px-3 text-sm ${checked ? 'border-neutral-900 bg-neutral-900 text-white' : 'border-neutral-200 text-neutral-700 hover:bg-neutral-50'}`}
+                                            className={`flex min-h-10 cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm ${checked ? 'border-neutral-900 bg-neutral-900 text-white' : 'border-neutral-200 text-neutral-700 hover:bg-neutral-50'}`}
                                         >
                                             <input
                                                 type="checkbox"
@@ -1840,7 +1024,10 @@ export default function EquipePage() {
                                                 onChange={() => toggleClinica(id)}
                                                 className="sr-only"
                                             />
-                                            <span className="truncate">{getClinicLabel(c)}</span>
+                                            <span className="min-w-0">
+                                                <span className="block break-words leading-tight">{label}</span>
+                                                {detalhe && <span className={`block truncate text-xs ${checked ? 'text-neutral-300' : 'text-neutral-400'}`}>{detalhe}</span>}
+                                            </span>
                                         </label>
                                     );
                                 })}
@@ -1867,7 +1054,8 @@ export default function EquipePage() {
                 </form>
             </Modal>
 
-            <Modal open={!!credenciais} onClose={() => setCredenciais(null)} maxWidth="md" hideCloseButton panelClassName="bg-white rounded-2xl shadow-2xl border border-neutral-100 overflow-hidden">
+            {/* A senha só aparece esta vez: clicar fora ou apertar ESC não pode levar a única cópia embora. */}
+            <Modal open={!!credenciais} onClose={() => setCredenciais(null)} closeOnBackdrop={false} closeOnEscape={false} maxWidth="md" hideCloseButton panelClassName="bg-white rounded-2xl shadow-2xl border border-neutral-100 overflow-hidden">
                         {credenciais && (<>
                         <div className="bg-neutral-900 px-6 py-5 text-white">
                             <div className="w-12 h-12 bg-white/20 rounded-full flex items-center justify-center mb-2">
@@ -1883,7 +1071,7 @@ export default function EquipePage() {
                                         <p className="text-[9px] font-black uppercase tracking-wider text-neutral-400 mb-0.5">E-mail</p>
                                         <p className="text-sm font-bold text-neutral-700 font-mono break-all">{credenciais.email}</p>
                                     </div>
-                                    <button onClick={() => copiar('email')} className="ml-2 p-2 rounded-lg hover:bg-white text-neutral-400 hover:text-neutral-900 transition-all">
+                                    <button onClick={() => void copiar('email')} className="ml-2 p-2 rounded-lg hover:bg-white text-neutral-400 hover:text-neutral-900 transition-all">
                                         {copiado === 'email' ? <Check size={16} className="text-emerald-600"/> : <Copy size={16}/>}
                                     </button>
                                 </div>
@@ -1894,7 +1082,7 @@ export default function EquipePage() {
                                         <p className="text-[9px] font-black uppercase tracking-wider text-amber-700 mb-0.5">Senha temporária</p>
                                         <p className="text-xl font-bold text-amber-900 font-mono tracking-widest">{credenciais.senha}</p>
                                     </div>
-                                    <button onClick={() => copiar('senha')} className="ml-2 p-2 rounded-lg hover:bg-white text-amber-600 hover:text-amber-700 transition-all">
+                                    <button onClick={() => void copiar('senha')} className="ml-2 p-2 rounded-lg hover:bg-white text-amber-600 hover:text-amber-700 transition-all">
                                         {copiado === 'senha' ? <Check size={16} className="text-emerald-600"/> : <Copy size={16}/>}
                                     </button>
                                 </div>
@@ -1907,8 +1095,11 @@ export default function EquipePage() {
                                     {credenciais.avisoEmail}
                                 </p>
                             )}
+                            {credenciais.avisoPermissoes && (
+                                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">{credenciais.avisoPermissoes}</p>
+                            )}
                             <button
-                                onClick={() => copiar('tudo')}
+                                onClick={() => void copiar('tudo')}
                                 className="touch-target w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-sm font-bold rounded-lg"
                             >
                                 {copiado === 'tudo' ? <><Check size={14} className="text-emerald-600"/> Copiado!</> : <><Copy size={14}/> Copiar tudo</>}

@@ -3,6 +3,13 @@
 export const PROFILE_SESSION_KEY = 'ortus:profile:v1';
 export const PROFILE_PATCH_EVENT = 'ortus:profile-patch';
 
+/**
+ * O que as telas leem do próprio cadastro em `profissionais`. Sempre por nome, nunca `*`: as colunas pessoais (CPF,
+ * telefone, endereço, e-mail) não interessam à casca nem precisam ficar guardadas no computador.
+ */
+export const COLUNAS_DO_PERFIL =
+  'id, user_id, nome, cargo, foto_url, nivel_acesso, ativo, is_super_admin, precisa_trocar_senha, conselho, cro, created_at, updated_at';
+
 export type ProfileSessionSnapshot = {
   foto_url?: string | null;
   nome?: string;

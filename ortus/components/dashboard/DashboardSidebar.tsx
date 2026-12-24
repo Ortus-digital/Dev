@@ -32,18 +32,15 @@ import BentoSidebarTooltip from '@/components/bento/BentoSidebarTooltip';
 import { useConvitesRecebidos } from '@/lib/useConvitesRecebidos';
 
 export type DashboardSidebarNavOptions = {
-  showTarefas?: boolean;
-  /** Orçamentos e funil comercial: módulo orcamentos. */
-  showOrcamentos?: boolean;
-  /** Chat da equipe: módulo conversas. */
-  showConversas?: boolean;
+  /** A tela entra no menu? Só entra o que abre para a pessoa (regra em lib/acessoModulos.ts). */
+  podeAbrir?: (href: string) => boolean;
   conversasBadge?: number;
-  showEquipe?: boolean;
-  showTratamentosBase?: boolean;
   showPainelSaas?: boolean;
   /** Assinatura do Ortus: só para quem administra a clínica. */
   showAssinatura?: boolean;
   tarefasBadge?: number;
+  /** O suporte respondeu e ninguém da clínica leu ainda. */
+  suporteNovo?: boolean;
   profilePhotoUrl?: string | null;
   profileName?: string | null;
 };
@@ -160,15 +157,12 @@ function NavItem({
 }
 
 export default function DashboardSidebar({
-  showTarefas = true,
-  showOrcamentos = false,
-  showConversas = false,
+  podeAbrir = () => true,
   conversasBadge = 0,
-  showEquipe = true,
-  showTratamentosBase = true,
   showPainelSaas = false,
   showAssinatura = false,
   tarefasBadge = 0,
+  suporteNovo = false,
   profilePhotoUrl: profilePhotoUrlProp = null,
   profileName: profileNameProp = null,
 }: DashboardSidebarNavOptions = {}) {
@@ -250,19 +244,19 @@ export default function DashboardSidebar({
       <nav
         className={`flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${collapsed ? 'items-center gap-1 px-2' : 'gap-0.5 px-2.5'}`}
       >
-        {LINKS_TOPO.map((item) => (
+        {LINKS_TOPO.filter((item) => podeAbrir(item.href)).map((item) => (
           <NavItem key={item.href} href={item.href} label={item.label} Icon={item.icon} collapsed={collapsed} />
         ))}
-        {showOrcamentos && (
+        {podeAbrir('/orcamentos') && (
           <NavItem href="/orcamentos" label="Orçamentos" Icon={FileText} collapsed={collapsed} />
         )}
-        {LINKS.map((item) => (
+        {LINKS.filter((item) => podeAbrir(item.href)).map((item) => (
           <NavItem key={item.href} href={item.href} label={item.label} Icon={item.icon} collapsed={collapsed} />
         ))}
-        {showConversas && (
+        {podeAbrir('/conversas') && (
           <NavItem href="/conversas" label="Conversas" Icon={MessagesSquare} collapsed={collapsed} badge={conversasBadge} />
         )}
-        {showTarefas && (
+        {podeAbrir('/tarefas') && (
           <NavItem
             href="/tarefas"
             label="Tarefas"
@@ -271,10 +265,10 @@ export default function DashboardSidebar({
             badge={tarefasBadge}
           />
         )}
-        {showEquipe && (
+        {podeAbrir('/ajustes/equipe') && (
           <NavItem href="/ajustes/equipe" label="Equipe" Icon={ShieldCheck} collapsed={collapsed} />
         )}
-        {showTratamentosBase && (
+        {podeAbrir('/ajustes/tratamentos') && (
           <NavItem href="/ajustes/tratamentos" label="Tratamentos" Icon={ClipboardList} collapsed={collapsed} />
         )}
         {showAssinatura && (
@@ -289,26 +283,31 @@ export default function DashboardSidebar({
         {showPainelSaas && (
           <NavItem href="/super-admin" label="Painel SaaS" Icon={ShieldAlert} collapsed={collapsed} />
         )}
-        <BentoSidebarTooltip label="Configurações" show={collapsed}>
-          <Link
-            href="/configuracoes"
-            className={`flex items-center text-white/45 hover:bg-white/10 hover:text-white/90 ${
-              collapsed ? 'h-10 w-10 justify-center rounded-2xl' : 'h-10 w-full gap-3 rounded-2xl px-3'
-            }`}
-          >
-            <Settings size={18} strokeWidth={1.65} className="shrink-0" />
-            {!collapsed && <span className="text-sm font-medium">Configurações</span>}
-          </Link>
-        </BentoSidebarTooltip>
+        {podeAbrir('/configuracoes') && (
+          <BentoSidebarTooltip label="Configurações" show={collapsed}>
+            <Link
+              href="/configuracoes"
+              className={`flex items-center text-white/45 hover:bg-white/10 hover:text-white/90 ${
+                collapsed ? 'h-10 w-10 justify-center rounded-2xl' : 'h-10 w-full gap-3 rounded-2xl px-3'
+              }`}
+            >
+              <Settings size={18} strokeWidth={1.65} className="shrink-0" />
+              {!collapsed && <span className="text-sm font-medium">Configurações</span>}
+            </Link>
+          </BentoSidebarTooltip>
+        )}
         <BentoSidebarTooltip label="Ajuda" show={collapsed}>
           <Link
             href="/ajuda"
-            className={`flex items-center text-white/45 hover:bg-white/10 hover:text-white/90 ${
+            className={`relative flex items-center text-white/45 hover:bg-white/10 hover:text-white/90 ${
               collapsed ? 'h-10 w-10 justify-center rounded-2xl' : 'h-10 w-full gap-3 rounded-2xl px-3'
             }`}
           >
             <CircleHelp size={18} strokeWidth={1.65} className="shrink-0" />
             {!collapsed && <span className="text-sm font-medium">Ajuda</span>}
+            {suporteNovo && (
+              <span className={`shrink-0 rounded-full bg-red-500 ${collapsed ? 'absolute right-1 top-1 h-2 w-2' : 'ml-auto h-2.5 w-2.5'}`} role="img" aria-label="Resposta do suporte" />
+            )}
           </Link>
         </BentoSidebarTooltip>
         <BentoSidebarTooltip label={collapsed ? 'Expandir menu' : 'Recolher menu'} show={collapsed}>
