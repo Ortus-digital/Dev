@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreHorizontal } from 'lucide-react';
+import { andarComSetas, useFecharComEsc, useLista } from '@/components/ui/popup';
 
 type Item = {
   id: string;
@@ -43,6 +44,9 @@ export default function MenuPontos({ itens, className, tamanho = 16 }: Props) {
       : { bottom: window.innerHeight - rect.top + 4, left, maxAltura: Math.max(0, acima) });
   }
 
+  useFecharComEsc(aberto, () => setAberto(false));
+  const peloTeclado = useLista(aberto, menu, botao);
+
   useEffect(() => {
     if (!aberto) return;
     function fechar() { setAberto(false); }
@@ -64,8 +68,10 @@ export default function MenuPontos({ itens, className, tamanho = 16 }: Props) {
         ref={botao}
         type="button"
         aria-label="Mais opções"
+        aria-expanded={aberto}
         onClick={(event) => {
           event.stopPropagation();
+          peloTeclado.current = event.detail === 0;
           if (aberto) setAberto(false);
           else { posicionar(); setAberto(true); }
         }}
@@ -76,8 +82,8 @@ export default function MenuPontos({ itens, className, tamanho = 16 }: Props) {
       {aberto && typeof document !== 'undefined' && createPortal(
         <>
           {/* Acima da barra flutuante do celular (z-[110]) e dos modais (até 100). */}
-          <button type="button" aria-label="Fechar menu" className="fixed inset-0 z-[120]" onClick={() => setAberto(false)} />
-          <div ref={menu} className="fixed z-[121] w-44 overflow-y-auto overscroll-contain rounded-md border border-neutral-200 bg-white py-1 shadow-sm" style={{ top: pos.top, bottom: pos.bottom, left: pos.left, maxHeight: pos.maxAltura }}>
+          <button type="button" tabIndex={-1} aria-label="Fechar menu" className="fixed inset-0 z-[120]" onClick={() => setAberto(false)} />
+          <div ref={menu} onKeyDown={andarComSetas} className="fixed z-[121] w-44 overflow-y-auto overscroll-contain rounded-md border border-neutral-200 bg-white py-1 shadow-sm" style={{ top: pos.top, bottom: pos.bottom, left: pos.left, maxHeight: pos.maxAltura }}>
             {itens.map((item) => (
               <button
                 key={item.id}

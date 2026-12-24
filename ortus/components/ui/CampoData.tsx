@@ -3,6 +3,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Calendar, ChevronLeft, ChevronRight } from 'lucide-react';
+import { avisarMudanca, useFecharComEsc, useLista } from '@/components/ui/popup';
+import { dataPorExtenso, formatarDataDigitada, lerData } from '@/lib/dataDigitada';
 
 const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 const SEMANA = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'];
@@ -19,54 +21,71 @@ function paraIso(data: Date) {
   return `${data.getFullYear()}-${mes}-${dia}`;
 }
 
-function rotulo(iso: string) {
-  const data = isoParaData(iso);
-  if (!data) return '';
-  const dia = String(data.getDate()).padStart(2, '0');
-  const mes = String(data.getMonth() + 1).padStart(2, '0');
-  return `${dia}/${mes}/${data.getFullYear()}`;
-}
-
-/** dd/mm/aaaa com as barras entrando sozinhas a cada par de números. */
-function mascararData(valor: string) {
-  const digitos = valor.replace(/\D/g, '').slice(0, 8);
-  if (digitos.length <= 2) return digitos;
-  if (digitos.length <= 4) return `${digitos.slice(0, 2)}/${digitos.slice(2)}`;
-  return `${digitos.slice(0, 2)}/${digitos.slice(2, 4)}/${digitos.slice(4)}`;
-}
-
-function mascaraParaIso(mascara: string) {
-  const partes = mascara.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-  if (!partes) return null;
-  const dia = Number(partes[1]);
-  const mes = Number(partes[2]);
-  const ano = Number(partes[3]);
-  const data = new Date(ano, mes - 1, dia);
-  if (data.getFullYear() !== ano || data.getMonth() !== mes - 1 || data.getDate() !== dia) return null;
-  return paraIso(data);
-}
-
 type Props = {
+  /** AAAA-MM-DD, ou '' sem data. */
   value: string;
+  /**
+   * Recebe a data assim que ela está inteira e certa. Campo limpo, data pela metade ou que não existe chegam como
+   * '' quando a pessoa sai do campo: a tela nunca salva a data antiga no lugar do que foi digitado.
+   */
   onChange: (iso: string) => void;
   disabled?: boolean;
   className?: string;
+  /** Data que já aconteceu (nascimento): 85 é 1985, 30 é 1930, e depois de hoje não vale. */
+  passado?: boolean;
+  /**
+   * O que há de errado no texto, ou null. Quem aceita ficar sem data precisa disto para não salvar em branco uma
+   * data que a pessoa digitou errado.
+   */
+  onErro?: (erro: string | null) => void;
 };
 
-export default function CampoData({ value, onChange, disabled, className = '' }: Props) {
+export default function CampoData({ value, onChange, disabled, className = '', passado = false, onErro }: Props) {
   const [aberto, setAberto] = useState(false);
-  const [texto, setTexto] = useState(() => rotulo(value));
+  const [texto, setTexto] = useState(() => dataPorExtenso(value));
+  const [erro, setErroNaTela] = useState<string | null>(null);
+  // O último valor que saiu daqui ou chegou: só a mudança que vem de fora reescreve o que está digitado.
+  const conhecido = useRef(value);
   const selecionada = isoParaData(value);
   const [cursor, setCursor] = useState(() => selecionada || new Date());
   const campoRef = useRef<HTMLDivElement>(null);
   const painelRef = useRef<HTMLDivElement>(null);
+  const botaoRef = useRef<HTMLButtonElement>(null);
   const [posicao, setPosicao] = useState<{ top?: number; bottom?: number; left: number; width: number; maxHeight?: number }>({ left: 0, width: 220 });
+
+  useFecharComEsc(aberto, () => setAberto(false));
+  const peloTeclado = useLista(aberto, painelRef, botaoRef);
+
+  const avisarErro = useRef(onErro);
+  useEffect(() => { avisarErro.current = onErro; });
+
+  function setErro(novo: string | null) {
+    setErroNaTela(novo);
+    avisarErro.current?.(novo);
+  }
 
   useEffect(() => {
     const data = isoParaData(value);
     if (data) setCursor(data);
-    setTexto(rotulo(value));
+    if (value === conhecido.current) return;
+    conhecido.current = value;
+    setTexto(dataPorExtenso(value));
+    setErroNaTela(null);
+    avisarErro.current?.(null);
   }, [value]);
+
+  function enviar(iso: string) {
+    conhecido.current = iso;
+    if (iso !== value) onChange(iso);
+  }
+
+  function escolher(iso: string) {
+    setTexto(dataPorExtenso(iso));
+    setErro(null);
+    enviar(iso);
+    avisarMudanca(campoRef.current);
+    setAberto(false);
+  }
 
   useLayoutEffect(() => {
     if (!aberto || !campoRef.current) return;
@@ -144,7 +163,8 @@ export default function CampoData({ value, onChange, disabled, className = '' }:
             <button
               key={iso}
               type="button"
-              onClick={() => { onChange(iso); setAberto(false); }}
+              aria-current={ativo || (ehHoje && !value) ? 'date' : undefined}
+              onClick={() => escolher(iso)}
               className={`h-10 rounded-md text-xs font-medium sm:h-8 ${ativo ? 'bg-neutral-900 text-white' : ehHoje ? 'text-neutral-900 ring-1 ring-neutral-300' : 'text-neutral-700 hover:bg-neutral-100'}`}
             >
               {dia}
@@ -153,34 +173,38 @@ export default function CampoData({ value, onChange, disabled, className = '' }:
         })}
       </div>
       <div className="mt-2 flex justify-between border-t border-neutral-100 pt-2">
-        <button type="button" onClick={() => { onChange(''); setAberto(false); }} className="h-10 min-w-10 text-xs font-medium text-neutral-500 hover:text-neutral-900 sm:h-auto sm:min-w-0">Limpar</button>
-        <button type="button" onClick={() => { onChange(hoje); setAberto(false); }} className="h-10 min-w-10 text-xs font-medium text-neutral-900 sm:h-auto sm:min-w-0">Hoje</button>
+        <button type="button" onClick={() => escolher('')} className="h-10 min-w-10 text-xs font-medium text-neutral-500 hover:text-neutral-900 sm:h-auto sm:min-w-0">Limpar</button>
+        <button type="button" onClick={() => escolher(hoje)} className="h-10 min-w-10 text-xs font-medium text-neutral-900 sm:h-auto sm:min-w-0">Hoje</button>
       </div>
     </div>
   );
 
   function aoDigitar(bruto: string) {
-    const mascara = mascararData(bruto);
-    setTexto(mascara);
-    if (mascara === '') {
-      onChange('');
+    const novo = formatarDataDigitada(bruto, texto);
+    setTexto(novo);
+    setErro(null);
+    if (!novo) {
+      enviar('');
       return;
     }
-    const iso = mascaraParaIso(mascara);
-    if (iso) onChange(iso);
+    // Só a data inteira vale na hora. O resto (ano com dois números, sem zero à esquerda) espera a pessoa sair do campo.
+    if (!/^\d{2}\/\d{2}\/\d{4}$/.test(novo)) return;
+    const lida = lerData(novo, { passado });
+    if (lida.iso) enviar(lida.iso);
+    else setErro(lida.erro);
   }
 
   function aoSair() {
-    if (texto.trim() === '') {
-      onChange('');
-      return;
-    }
-    if (!mascaraParaIso(texto)) setTexto(rotulo(value));
+    if (texto === dataPorExtenso(value)) return;
+    const lida = lerData(texto, { passado });
+    setErro(lida.erro);
+    if (lida.iso !== null) setTexto(dataPorExtenso(lida.iso));
+    enviar(lida.iso ?? '');
   }
 
   return (
-    <>
-      <div ref={campoRef} className={`relative ${className}`}>
+    <div className={className}>
+      <div ref={campoRef} className="relative">
         <input
           type="text"
           inputMode="numeric"
@@ -191,20 +215,29 @@ export default function CampoData({ value, onChange, disabled, className = '' }:
           aria-label="Data"
           onChange={(evento) => aoDigitar(evento.target.value)}
           onBlur={aoSair}
-          className="box-border h-10 w-full rounded-md border border-neutral-200 bg-white px-3 pr-10 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-neutral-900 disabled:cursor-default disabled:bg-neutral-100 disabled:text-neutral-500"
+          onKeyDown={(evento) => { if (evento.key === 'Enter') aoSair(); }}
+          aria-invalid={erro ? true : undefined}
+          className={`box-border h-10 w-full rounded-md border bg-white px-3 pr-10 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 disabled:cursor-default disabled:bg-neutral-100 disabled:text-neutral-500 ${erro ? 'border-red-500 focus:border-red-500' : 'border-neutral-200 focus:border-neutral-900'}`}
         />
         <button
+          ref={botaoRef}
           type="button"
           disabled={disabled}
           onMouseDown={(evento) => evento.preventDefault()}
-          onClick={() => !disabled && setAberto((v) => !v)}
+          onClick={(evento) => {
+            if (disabled) return;
+            peloTeclado.current = evento.detail === 0;
+            setAberto((v) => !v);
+          }}
+          aria-expanded={aberto}
           className="absolute inset-y-0 right-0 flex w-10 items-center justify-center text-neutral-400 hover:text-neutral-900 disabled:cursor-default"
           aria-label="Abrir calendário"
         >
           <Calendar size={16} />
         </button>
       </div>
+      {erro && <p role="alert" className="mt-1 text-xs text-red-600">{erro}</p>}
       {aberto && typeof document !== 'undefined' && createPortal(painel, document.body)}
-    </>
+    </div>
   );
 }
