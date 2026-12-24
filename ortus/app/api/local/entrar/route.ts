@@ -42,6 +42,13 @@ export async function POST(req: Request) {
   if (sessao.verificador && !conferirVerificadorSenha(sessao.verificador, email, senha)) {
     return NextResponse.json({ erro: 'Acesso negado. Verifique e-mail e senha.' }, { status: 401 });
   }
+  // A nuvem já disse que este login não vale mais: a senha guardada aqui não o traz de volta.
+  if (sessao.precisa_entrar) {
+    return NextResponse.json(
+      { erro: 'Seu acesso foi encerrado ou a senha mudou. Conecte-se à internet e entre de novo.' },
+      { status: 401 },
+    );
+  }
 
   return NextResponse.json({
     access_token: sessao.access_token,

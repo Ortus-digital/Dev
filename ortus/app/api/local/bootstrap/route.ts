@@ -13,7 +13,7 @@ export const maxDuration = 300;
  * a tela.
  */
 export async function POST(req: Request) {
-  const sessao = await exigirSessaoLocal(req);
+  const sessao = await exigirSessaoLocal(req, { semDados: true });
   if ('resposta' in sessao) return sessao.resposta;
 
   try {

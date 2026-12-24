@@ -4,13 +4,17 @@
  *
  * Valida o que o motor de sincronização depende: schema espelho, geração de
  * id que não colide com o Postgres, outbox em toda escrita, consolidação de
- * alterações repetidas, conflito e cursor. Confere também as peças de
- * segurança que não precisam de janela: prova de origem, verificador de
- * segredos do instalador, ambiente do build e plano de assinatura.
+ * alterações repetidas, conflito e posição de leitura. Confere que as colunas
+ * pedidas pelas telas existem no computador e, das peças de segurança, as que
+ * não precisam de janela: prova de origem, verificador de segredos do
+ * instalador, ambiente do build e plano de assinatura.
  *
- * No fim roda os outros dois testes do desktop:
- *   scripts/desktop-sync-teste.mjs   motor de sincronização contra uma nuvem de mentira
- *   scripts/desktop-rotas-teste.mjs  rotas /api/local/* com o código de verdade
+ * No fim roda os outros testes do desktop:
+ *   scripts/desktop-sync-teste.mjs      motor de sincronização contra uma nuvem de mentira
+ *   scripts/desktop-perdas-teste.mjs    os caminhos em que um texto ou uma exclusão poderia se perder
+ *   scripts/desktop-arquivos-teste.mjs  documentos, fotos e logo entre o computador e o site
+ *   scripts/desktop-rotas-teste.mjs     rotas locais com o código de verdade
+ *   scripts/desktop-programa-teste.mjs  o programa principal montado, com um Electron de mentira
  *
  * Uso: npm run desktop:teste
  */
@@ -26,7 +30,7 @@ const require = createRequire(import.meta.url);
 const raiz = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const CAMINHO_SQLITE = path.join(raiz, 'desktop', 'lib', 'sqlite.cjs');
 const { criarBanco } = require(CAMINHO_SQLITE);
-const { ORDEM_SYNC } = require(path.join(raiz, 'desktop', 'lib', 'esquema.cjs'));
+const { ORDEM_SYNC, TABELAS } = require(path.join(raiz, 'desktop', 'lib', 'esquema.cjs'));
 
 const resultados = [];
 const check = (nome, ok, detalhe = '') => resultados.push({ nome, ok, detalhe });
@@ -45,7 +49,7 @@ try {
   check('schema espelhado criado', faltando.length === 0, faltando.join(','));
   check(
     'tabelas de controle criadas',
-    ['sync_outbox', 'sync_conflitos', 'sync_cursor', 'sync_meta'].every((t) => tabelas.includes(t)),
+    ['sync_outbox', 'sync_conflitos', 'sync_posicoes', 'sync_meta', 'arquivos_fila', 'arquivos_versao'].every((t) => tabelas.includes(t)),
   );
 
   // 2. escrita de paciente gera outbox
@@ -92,6 +96,17 @@ try {
   check('outbox guarda o estado mais recente', payload.telefone === '82977776666', payload.telefone);
   check('o que vai para a nuvem leva o id e os demais campos', payload.id === paciente.id && payload.nome === 'Paciente Teste', JSON.stringify({ id: payload.id, nome: payload.nome }));
   check('todas as escritas entram na fila', linhas.length === 3, String(linhas.length));
+  check('a fila guarda o que mudou, de quanto para quanto', ultima.mudancas === JSON.stringify({ telefone: { de: '82988887777', para: '82977776666' } }), ultima.mudancas);
+  const naFila = banco.contarOutbox();
+  const igualAoQueEsta = banco.gravar('pacientes', 'update', { telefone: '82977776666', ficha_medica: { alergias: 'dipirona' } }, paciente.id);
+  check('salvar sem mudar nada não enfileira', banco.contarOutbox() === naFila && igualAoQueEsta.telefone === '82977776666');
+  let mensagemRepetida = '';
+  try {
+    banco.gravar('pacientes', 'insert', { id: paciente.id, nome: 'Outro', clinica_id: 17 });
+  } catch (err) {
+    mensagemRepetida = `${err.status} ${err.codigo}`;
+  }
+  check('incluir um id que já existe é erro, não outra gravação', mensagemRepetida === '409 23505' && banco.obter('pacientes', paciente.id).nome === 'Paciente Teste', mensagemRepetida);
 
   // 5. consulta com filtros e ordem
   banco.gravar('pacientes', 'insert', { nome: 'Ana', clinica_id: 17 });
@@ -101,6 +116,20 @@ try {
   });
   check('filtro + ordem', lista.length === 2 && lista[0].nome === 'Ana', lista.map((l) => l.nome).join(','));
   check('contar respeita filtro', banco.contar('pacientes', { filtros: [{ col: 'clinica_id', op: 'eq', valor: 99 }] }) === 0);
+  const muitos = [...Array.from({ length: 1_200 }, (_, i) => `id-que-nao-existe-${i}`), paciente.id];
+  check('lista de 1.201 ids num filtro só', banco.consultar('pacientes', { filtros: [{ col: 'id', op: 'in', valor: muitos }] }).length === 1);
+  const erroDe = (fazer) => {
+    try {
+      fazer();
+      return '';
+    } catch (err) {
+      return `${err.status} ${err.codigo}`;
+    }
+  };
+  check('filtro que não se entende é erro (não traz linhas a mais)', erroDe(() => banco.consultar('pacientes', { filtros: [{ col: 'nome', op: 'fts', valor: 'x' }] })) === '400 42601');
+  check('coluna que não existe é erro', erroDe(() => banco.consultar('pacientes', { filtros: [{ col: 'cor', op: 'eq', valor: 'x' }] })) === '400 42703');
+  check('tabela que não fica no computador tem código próprio', erroDe(() => banco.consultar('redes')) === '404 fora_do_computador');
+  check('apagar sem filtro é erro', erroDe(() => banco.gravarPedido({ tabela: 'pacientes', op: 'delete' })) === '400 21000');
 
   // 6. exclusão
   const antes = banco.contarOutbox();
@@ -125,9 +154,9 @@ try {
     banco.obter('pacientes', '11111111-1111-4111-8111-111111111111')?.nome === 'Vindo da Nuvem',
   );
 
-  // 8. cursor e meta
-  banco.definirCursor('pacientes', '2026-11-16T10:00:00.000Z');
-  check('cursor persiste', banco.obterCursor('pacientes') === '2026-11-16T10:00:00.000Z');
+  // 8. posição de leitura e meta
+  banco.definirPosicao('pacientes', { t: '2026-11-16T10:00:00.123456+00:00', id: 'x' });
+  check('posição persiste, com o carimbo inteiro', JSON.stringify(banco.obterPosicao('pacientes')) === JSON.stringify({ t: '2026-11-16T10:00:00.123456+00:00', id: 'x' }));
   banco.definirMeta('ultimo_envio_ok', '2026-11-16T10:05:00.000Z');
   check('meta persiste', banco.obterMeta('ultimo_envio_ok') === '2026-11-16T10:05:00.000Z');
 
@@ -179,10 +208,23 @@ try {
     banco.aplicarTumulo('pacientes', compartilhado.id, new Date(Date.now() + 1000).toISOString());
     check('túmulo de B apaga em A', banco.obter('pacientes', compartilhado.id) === null);
 
-    // se A editou DEPOIS do túmulo, a edição prevalece
-    const editado = banco.gravar('pacientes', 'insert', { nome: 'Editado', clinica_id: 17 });
-    bancoB.aplicarTumulo('pacientes', editado.id, '2000-01-01T00:00:00Z');
-    check('edição mais nova vence o túmulo antigo', Boolean(banco.obter('pacientes', editado.id)));
+    // se B editou DEPOIS do túmulo, a edição prevalece
+    const daNuvem = { ...banco.gravar('tarefas', 'insert', { clinica_id: 17, titulo: 'editada' }), updated_at: '2026-01-01T00:00:00Z' };
+    bancoB.aplicarRemoto('tarefas', daNuvem);
+    bancoB.gravar('tarefas', 'update', { titulo: 'editada em B' }, daNuvem.id);
+    bancoB.aplicarTumulo('tarefas', daNuvem.id, '2026-01-02T00:00:00Z');
+    check('edição mais nova vence o túmulo antigo', bancoB.obter('tarefas', daNuvem.id)?.titulo === 'editada em B');
+    check('e volta a nascer na nuvem, com aviso na lista', bancoB.juntarFila('tarefas', daNuvem.id)[0]?.op === 'insert' && bancoB.contarConflitosPendentes() === 1);
+
+    // A exclusão chega com outra pessoa no computador: a edição continua sendo de quem a escreveu.
+    let quem = 'ana';
+    const dividido = criarBanco(':memory:', { usuarioAtual: () => quem });
+    dividido.aplicarRemoto('tarefas', daNuvem);
+    dividido.gravar('tarefas', 'update', { titulo: 'editada pela Ana' }, daNuvem.id);
+    quem = 'caio';
+    dividido.aplicarTumulo('tarefas', daNuvem.id, '2026-01-02T00:00:00Z');
+    check('…e continua sendo de quem escreveu', dividido.juntarFila('tarefas', daNuvem.id)[0]?.usuario_id === 'ana', dividido.juntarFila('tarefas', daNuvem.id)[0]?.usuario_id);
+    dividido.fechar();
   } finally {
     bancoB.fechar();
     fs.rmSync(pastaB, { recursive: true, force: true });
@@ -210,11 +252,44 @@ try {
   });
   check('despesa local', despesa.descricao === 'Material' && Number(despesa.id) < 0, String(despesa.id));
 
-  // 13. reabrir o banco (durabilidade)
+  // 13. reabrir o banco (durabilidade). Agora com alguém logado: a fila guarda quem escreveu.
+  const pacientesAntes = banco.contar('pacientes');
   banco.fechar();
-  const reaberto = criarBanco(arquivo);
-  check('dados sobrevivem ao fechar', reaberto.contar('pacientes') === 4, String(reaberto.contar('pacientes')));
+  const reaberto = criarBanco(arquivo, { usuarioAtual: () => 'ana', conferir: true });
+  check('dados sobrevivem ao fechar', reaberto.contar('pacientes') === pacientesAntes && pacientesAntes === 3, String(reaberto.contar('pacientes')));
+  reaberto.gravar('tarefas', 'insert', { clinica_id: 17, titulo: 'da Ana' });
+  check('a fila guarda quem escreveu', reaberto.bruto.prepare('SELECT usuario_id FROM sync_outbox ORDER BY seq DESC LIMIT 1').get().usuario_id === 'ana');
+  check('gravação só responde depois de chegar ao disco', reaberto.bruto.pragma('synchronous', { simple: true }) === 2);
   reaberto.fechar();
+
+  // As telas pedem colunas pelo nome. Uma que falte no espelho viria vazia, sem erro nenhum.
+  {
+    const semColuna = [];
+    let conferidos = 0;
+    const andar = (daqui) => fs.readdirSync(daqui, { withFileTypes: true }).flatMap((e) => (
+      e.isDirectory() ? andar(path.join(daqui, e.name)) : /\.tsx?$/.test(e.name) ? [path.join(daqui, e.name)] : []
+    ));
+    for (const arquivoDaTela of ['app', 'components', 'lib', 'hooks'].flatMap((p) => andar(path.join(raiz, p)))) {
+      const texto = fs.readFileSync(arquivoDaTela, 'utf8');
+      for (const [, tabela, resto] of texto.matchAll(/\btabelas\s*\.from\(\s*['"](\w+)['"]\s*\)([^;]{0,1500})/g)) {
+        const cadeia = resto.split(/\.from\(/)[0];
+        const colunas = [...cadeia.matchAll(/\.(?:eq|neq|in|is|gte|lte|gt|lt|like|ilike|not|order)\(\s*['"](\w+)['"]/g)].map((m) => m[1]);
+        const selecao = /\.select\(\s*(['"`])([^'"`$]*)\1/.exec(cadeia)?.[2] ?? '';
+        let nivel = 0;
+        const doTopo = [...selecao].filter((c) => {
+          if (c === '(') nivel += 1;
+          const fica = nivel === 0;
+          if (c === ')') nivel -= 1;
+          return fica;
+        }).join('');
+        colunas.push(...doTopo.split(',').map((c) => c.trim()).filter((c) => /^\w+$/.test(c) && !selecao.includes(`${c}(`) && !selecao.includes(`${c} (`)));
+        if (!TABELAS[tabela]) continue;
+        conferidos += colunas.length;
+        for (const c of colunas) if (!(c in TABELAS[tabela].colunas)) semColuna.push(`${path.relative(raiz, arquivoDaTela)}: ${tabela}.${c}`);
+      }
+    }
+    check('toda coluna pedida pelas telas existe no computador', conferidos > 100 && !semColuna.length, semColuna.length ? [...new Set(semColuna)].join(' | ') : `${conferidos} pedidos`);
+  }
 
   const { criarVerificadorSenha, conferirVerificadorSenha } = require(path.join(raiz, 'desktop', 'lib', 'verificadorSenha.cjs'));
   const verificador = criarVerificadorSenha('A@Clinica.com', 'senha123');
@@ -340,6 +415,7 @@ try {
       check('build: variável proibida do ambiente não passa', env.DATABASE_URL === undefined && env.TWILIO_AUTH_TOKEN === undefined && env.QUALQUER === undefined);
       check('build: segredo do .env.local é neutralizado (o Next não carrega)', env.SUPABASE_SERVICE_ROLE_KEY === '' && neutralizadas.includes('SUPABASE_SERVICE_ROLE_KEY'));
       check('build: variável pública passa', env.NEXT_PUBLIC_SUPABASE_URL === 'https://x.supabase.co' && !neutralizadas.includes('NEXT_PUBLIC_SUPABASE_URL'));
+      check('build: as telas saem sabendo que estão no aplicativo', env.NEXT_PUBLIC_ORTUS_APLICATIVO === '1');
     } finally {
       fs.rmSync(pastaPacote, { recursive: true, force: true });
     }
@@ -396,12 +472,12 @@ for (const r of resultados) {
 }
 console.log(`\n${resultados.length - falhas}/${resultados.length} verificações OK`);
 
-// Os outros dois testes do desktop, cada um no seu processo.
+// Os outros testes do desktop, cada um no seu processo.
 const semAvisos = ['MODULE_TYPELESS_PACKAGE_JSON', 'ExperimentalWarning']
   .filter(() => process.allowedNodeEnvironmentFlags.has('--disable-warning'))
   .map((aviso) => `--disable-warning=${aviso}`);
 let outrosFalharam = 0;
-for (const script of ['desktop-sync-teste.mjs', 'desktop-rotas-teste.mjs']) {
+for (const script of ['desktop-sync-teste.mjs', 'desktop-perdas-teste.mjs', 'desktop-arquivos-teste.mjs', 'desktop-rotas-teste.mjs', 'desktop-programa-teste.mjs']) {
   const execucao = spawnSync(process.execPath, [...semAvisos, path.join(raiz, 'scripts', script)], { stdio: 'inherit', cwd: raiz });
   if (execucao.status !== 0) outrosFalharam += 1;
 }

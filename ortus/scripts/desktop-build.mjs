@@ -2,7 +2,7 @@
 /**
  * Build do desktop.
  *
- * 1. gera `desktop/config.json` (URL + chave anônima do Supabase);
+ * 1. gera `desktop/config.json` (Supabase, chave anônima e endereço do site);
  * 2. roda `next build` com `output: 'standalone'`, num ambiente que só tem
  *    o que o aplicativo precisa (nenhum segredo do servidor do site);
  * 3. copia `public/` e `.next/static/` para dentro do standalone, como o

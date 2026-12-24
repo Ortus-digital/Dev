@@ -1,6 +1,6 @@
 {
   "name": "ortus",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -10,6 +10,7 @@
     "lint": "eslint",
     "db:audit": "node scripts/audit-db.mjs",
     "db:migrate": "node scripts/apply-migration.mjs",
+    "db:conferir": "node scripts/conferir-antes.mjs",
     "db:pendentes": "node scripts/migrations-pendentes.mjs",
     "storage:r2": "node scripts/migrar-r2.mjs",
     "db:types": "node scripts/gen-types.mjs",
@@ -18,7 +19,8 @@
     "db:orfaos": "node scripts/limpar-orfaos.mjs",
     "icons:generate": "node scripts/generate-square-icon.mjs",
     "test:rls": "node scripts/testar-rls.mjs",
-    "test": "node scripts/testar-rls.mjs",
+    "test:banco": "node scripts/testar-regras-banco.mjs",
+    "test": "npm run test:rls && npm run test:banco",
     "test:regras": "node --import ./testes/gancho.mjs --test \"testes/*.test.mjs\"",
     "desktop": "electron desktop/main.cjs",
     "desktop:config": "node scripts/desktop-config.mjs",

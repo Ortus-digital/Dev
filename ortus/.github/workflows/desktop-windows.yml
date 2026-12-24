@@ -1,20 +1,29 @@
 name: Ortus Desktop (Windows)
 
 # Gera o instalador .exe (NSIS, Windows x64).
-# Rodar no Windows evita depender de wine no macOS.
 #
-# Assinatura digital (detalhes em desktop/README.md, "Assinatura digital"):
+# Fica na raiz do repositório porque é só dela que o GitHub lê workflows; o
+# aplicativo mora na pasta ortus/.
+#
+#   - Tag `desktop-v1.2.3`: gera o instalador 1.2.3 e abre o rascunho da versão
+#     em Releases, com o .exe. O aviso dentro do aplicativo só aparece quando
+#     alguém publica o rascunho e atualiza ortus/public/assets/aplicativo.json
+#     (passo a passo em ortus/desktop/README.md, "Lançar uma versão").
+#   - Rodar à mão: gera o instalador com a versão informada e guarda no artefato.
+#
+# Assinatura digital (ortus/desktop/README.md, "Assinatura digital"):
 #   - Variável do repositório ORTUS_ASSINATURA = certificado | azure | nenhuma.
-#     Com "certificado" ou "azure" o build FALHA se faltar algum segredo: nenhum
-#     instalador sai sem assinatura por esquecimento.
-#   - Sem a variável, o build assina se os segredos de uma das opções estiverem
-#     todos presentes; com só parte deles, FALHA dizendo o que falta; sem
-#     nenhum, gera o instalador sem assinatura e avisa no resumo.
-#   - Os segredos de assinatura só existem no passo que monta o instalador.
+#     Com "certificado" ou "azure" o build FALHA se faltar algum segredo.
+#   - Sem a variável, assina se os segredos de uma das opções estiverem todos
+#     presentes; com só parte deles, FALHA; sem nenhum, sai sem assinatura.
 
 on:
   workflow_dispatch:
     inputs:
+      versao:
+        description: 'Versão do instalador (ex.: 0.2.0)'
+        required: true
+        default: '0.2.0'
       assinatura:
         description: 'Assinatura digital (padrao = variável ORTUS_ASSINATURA do repositório)'
         type: choice
@@ -35,21 +44,44 @@ jobs:
   instalador:
     runs-on: windows-latest
     timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: ortus
+    outputs:
+      versao: ${{ steps.versao.outputs.versao }}
 
     env:
-      # Chave PÚBLICA (vai no bundle). Nunca use a service role aqui: o
-      # scripts/desktop-config.mjs recusa e o build para.
-      NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+      # Valores PÚBLICOS (vão no bundle). A chave de servidor é recusada por
+      # scripts/desktop-config.mjs e o build para.
+      NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL || secrets.NEXT_PUBLIC_SUPABASE_URL }}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY || secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+      # Endereço do site publicado: arquivos, link de anamnese e aviso de versão passam por ele.
+      NEXT_PUBLIC_APP_URL: ${{ vars.NEXT_PUBLIC_APP_URL }}
+      NEXT_PUBLIC_SUPORTE_WHATSAPP_1: ${{ vars.NEXT_PUBLIC_SUPORTE_WHATSAPP_1 }}
+      NEXT_PUBLIC_SUPORTE_WHATSAPP_2: ${{ vars.NEXT_PUBLIC_SUPORTE_WHATSAPP_2 }}
 
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          # 22: o teste das rotas locais roda os arquivos .ts direto no Node.
-          node-version: '22'
-          cache: 'npm'
+          # 24: o teste das rotas locais roda os arquivos .ts direto no Node.
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            ortus/package-lock.json
+            ortus/services/whatsapp/package-lock.json
+
+      - name: Versão do instalador
+        id: versao
+        shell: pwsh
+        env:
+          PEDIDA: ${{ inputs.versao }}
+        run: |
+          $versao = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME -replace '^desktop-v', '' } else { $env:PEDIDA }
+          if ($versao -notmatch '^\d+\.\d+\.\d+$') { throw "Versão inválida: $versao. Use três números, como 0.2.0 (tag desktop-v0.2.0)." }
+          npm version $versao --no-git-tag-version --allow-same-version | Out-Null
+          "versao=$versao" >> $env:GITHUB_OUTPUT
 
       - name: Dependências do app
         run: npm ci
@@ -99,9 +131,29 @@ jobs:
             "### Instalador SEM assinatura digital`n`n$($exe.Name) (estado: $($assinatura.Status)). O SmartScreen vai avisar na instalação. Serve para teste; para distribuir, configure a assinatura (desktop/README.md)." >> $env:GITHUB_STEP_SUMMARY
           }
 
-      - name: Publicar artefato
+      # Passo com `uses` parte da raiz do repositório, não de ortus/.
+      - name: Guardar o instalador
         uses: actions/upload-artifact@v4
         with:
           name: ortus-desktop-windows${{ steps.assinatura.outputs.sufixo }}
-          path: dist-desktop/*.exe
+          path: ortus/dist-desktop/*.exe
           if-no-files-found: error
+
+  # Só na tag. Rascunho: ninguém baixa antes de alguém testar e publicar.
+  rascunho:
+    needs: instalador
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ortus-desktop-windows*
+          merge-multiple: true
+      - name: Abrir o rascunho da versão
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSAO: ${{ needs.instalador.outputs.versao }}
+        run: gh release create "$GITHUB_REF_NAME" ./*.exe --draft --title "Ortus para Windows $VERSAO" --notes "Instalador do aplicativo de Windows."

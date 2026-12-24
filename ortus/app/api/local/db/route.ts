@@ -2,8 +2,10 @@ import { NextResponse } from 'next/server';
 import {
   consultarLocal,
   contarLocal,
-  gravarLocal,
+  gravarLoteLocal,
+  gravarVariasLocal,
   type FiltroLocal,
+  type OperacaoLocal,
   type OrdemLocal,
 } from '@/lib/local/ponte';
 import { exigirJanelaLocal, exigirSessaoLocal, falhaLocal } from '@/lib/local/rota';
@@ -13,7 +15,7 @@ export const dynamic = 'force-dynamic';
 
 type Corpo = {
   tabela?: string;
-  op?: 'select' | 'count' | 'insert' | 'update' | 'upsert' | 'delete';
+  op?: 'select' | 'count' | 'insert' | 'update' | 'upsert' | 'delete' | 'lote';
   filtros?: FiltroLocal[];
   ordem?: OrdemLocal[];
   limite?: number;
@@ -21,106 +23,34 @@ type Corpo = {
   dados?: Record<string, unknown> | Record<string, unknown>[];
   id?: string | number | null;
   chaves?: string[];
+  ignorarRepetidos?: boolean;
+  operacoes?: (OperacaoLocal & { esperado?: Record<string, unknown> })[];
 };
-
-function idDa(linha: Record<string, unknown> | null | undefined) {
-  const id = linha?.id;
-  return typeof id === 'string' || typeof id === 'number' ? id : null;
-}
-
-/**
- * Uma escrita pode ser uma linha, uma lista, ou todas as linhas que batem
- * com o filtro (update/delete sem id). Cada linha passa pelo gravar, então
- * entra na fila de sincronização.
- */
-async function gravarVarias(
-  tabela: string,
-  op: 'insert' | 'update' | 'upsert' | 'delete',
-  dados: Record<string, unknown> | Record<string, unknown>[] | undefined,
-  filtros: FiltroLocal[],
-  chaves: string[],
-  id?: string | number | null,
-) {
-  if (op === 'delete') {
-    if (id != null) return gravarLocal({ tabela, op, id });
-    const linhas = await consultarLocal<Record<string, unknown>>(tabela, { filtros });
-    const apagadas = [];
-    for (const linha of linhas) {
-      const linhaId = idDa(linha);
-      if (linhaId == null) continue;
-      apagadas.push(await gravarLocal({ tabela, op: 'delete', id: linhaId }));
-    }
-    return apagadas;
-  }
-
-  const lista = Array.isArray(dados) ? dados : [dados || {}];
-
-  if (op === 'update' && id == null) {
-    const linhas = await consultarLocal<Record<string, unknown>>(tabela, { filtros });
-    const atualizadas = [];
-    for (const linha of linhas) {
-      const linhaId = idDa(linha);
-      if (linhaId == null) continue;
-      atualizadas.push(await gravarLocal({ tabela, op: 'update', id: linhaId, dados: lista[0] || {} }));
-    }
-    return atualizadas;
-  }
-
-  if (op === 'upsert' && chaves.length) {
-    const salvas = [];
-    for (const item of lista) {
-      const busca = chaves.map((col) => ({ col, op: 'eq' as const, valor: item[col] }));
-      const existentes = await consultarLocal<Record<string, unknown>>(tabela, { filtros: busca, limite: 1 });
-      const existente = idDa(existentes[0]);
-      salvas.push(await gravarLocal({
-        tabela,
-        op: existente == null ? 'insert' : 'update',
-        id: existente,
-        dados: item,
-      }));
-    }
-    return Array.isArray(dados) ? salvas : salvas[0] ?? null;
-  }
-
-  if (op === 'update' && id != null) {
-    return gravarLocal({ tabela, op: 'update', id, dados: lista[0] || {} });
-  }
-
-  if (op === 'upsert') {
-    const salvas = [];
-    for (const item of lista) {
-      salvas.push(await gravarLocal({ tabela, op: 'upsert', id: idDa(item), dados: item }));
-    }
-    return Array.isArray(dados) ? salvas : salvas[0] ?? null;
-  }
-
-  const inseridas = [];
-  for (const item of lista) {
-    inseridas.push(await gravarLocal({ tabela, op: 'insert', dados: item }));
-  }
-  return Array.isArray(dados) ? inseridas : inseridas[0] ?? null;
-}
 
 /**
  * Porta de dados do renderer para o SQLite.
  *
  * É o mesmo contrato para todas as telas migradas: select/count/insert/
- * update/delete. O processo principal cuida de carimbar `updated_at` e de
- * enfileirar a escrita para a nuvem.
+ * update/delete, e `lote` para várias gravações que valem juntas ou não valem.
+ * O processo principal cuida de carimbar `updated_at`, de enfileirar a escrita
+ * para a nuvem, de fazer cada pedido inteiro numa transação e de mostrar só o
+ * que a pessoa que está no computador veria no site (`daPessoa`).
  */
 export async function POST(req: Request) {
   const sessao = await exigirSessaoLocal(req, { json: true });
   if ('resposta' in sessao) return sessao.resposta;
 
   const corpo = (await req.json().catch(() => ({}))) as Corpo;
-  if (!corpo.tabela) {
-    return NextResponse.json({ erro: 'Informe a tabela.' }, { status: 400 });
-  }
-
   try {
+    if (corpo.op === 'lote') {
+      if (!Array.isArray(corpo.operacoes)) return NextResponse.json({ erro: 'Informe as operações.' }, { status: 400 });
+      return NextResponse.json({ dados: await gravarLoteLocal(corpo.operacoes) });
+    }
+    if (!corpo.tabela) return NextResponse.json({ erro: 'Informe a tabela.' }, { status: 400 });
+
     switch (corpo.op || 'select') {
       case 'count': {
-        const total = await contarLocal(corpo.tabela, corpo.filtros || []);
+        const total = await contarLocal(corpo.tabela, { filtros: corpo.filtros || [], daPessoa: true });
         return NextResponse.json({ total });
       }
       case 'select': {
@@ -129,6 +59,7 @@ export async function POST(req: Request) {
           ordem: corpo.ordem || [],
           limite: corpo.limite,
           offset: corpo.offset,
+          daPessoa: true,
         });
         return NextResponse.json({ dados });
       }
@@ -136,14 +67,16 @@ export async function POST(req: Request) {
       case 'update':
       case 'upsert':
       case 'delete': {
-        const dados = await gravarVarias(
-          corpo.tabela,
-          corpo.op as 'insert' | 'update' | 'upsert' | 'delete',
-          corpo.dados,
-          corpo.filtros || [],
-          corpo.chaves || [],
-          corpo.id,
-        );
+        const dados = await gravarVariasLocal({
+          tabela: corpo.tabela,
+          op: corpo.op as 'insert' | 'update' | 'upsert' | 'delete',
+          dados: corpo.dados,
+          id: corpo.id,
+          filtros: corpo.filtros || [],
+          chaves: corpo.chaves || [],
+          ignorarRepetidos: corpo.ignorarRepetidos === true,
+          daPessoa: true,
+        });
         return NextResponse.json({ dados });
       }
       default:

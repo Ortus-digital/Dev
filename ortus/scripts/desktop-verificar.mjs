@@ -208,9 +208,10 @@ export function ambienteDoBuild({ raiz = RAIZ, env: origem = process.env } = {})
 
   Object.assign(env, {
     ORTUS_DESKTOP_BUILD: '1',
-    // As páginas estáticas são renderizadas durante o build: com isto o HTML
-    // já sai com o script de sessão offline do aplicativo (app/layout.tsx).
     ORTUS_DESKTOP: '1',
+    // Entra no lugar da variável em cada tela: elas já nascem sabendo que estão no
+    // aplicativo (lib/local/renovacao.ts), sem depender de uma resposta do servidor.
+    NEXT_PUBLIC_ORTUS_APLICATIVO: '1',
     NEXT_PUBLIC_WHATSAPP_ATIVO: '1',
     NEXT_TELEMETRY_DISABLED: '1',
   });

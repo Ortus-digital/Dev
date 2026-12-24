@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabase';
-import { modoDados } from '@/lib/local/cliente';
+import { chamarLocal, modoDados } from '@/lib/local/cliente';
 
 /**
  * Mesma cara do `supabase.from()`, com dois destinos.
@@ -10,8 +10,9 @@ import { modoDados } from '@/lib/local/cliente';
  */
 
 type Filtro = { col: string; op: string; valor?: unknown };
-type Ordem = { col: string; asc?: boolean };
+type Ordem = { col: string; asc?: boolean; nulosPrimeiro?: boolean };
 type Chamada = { metodo: string; args: unknown[] };
+type Linha = Record<string, unknown>;
 
 type Resultado = {
   data: any;
@@ -67,7 +68,9 @@ function parseOr(texto: string): Filtro[] {
       continue;
     }
     const simples = parte.match(/^([a-z_][a-z0-9_]*)\.(eq|neq|gt|gte|lt|lte|like|ilike)\.(.*)$/i);
-    if (simples) filtros.push({ col: simples[1], op: simples[2].toLowerCase(), valor: simples[3] });
+    // Pular o que não se entende mudaria a pergunta sem ninguém saber.
+    if (!simples) throw new Error(`Filtro que o banco do computador não conhece: ${parte}`);
+    filtros.push({ col: simples[1], op: simples[2].toLowerCase(), valor: simples[3] });
   }
   return filtros;
 }
@@ -127,29 +130,8 @@ function alertaData(dataLimite: unknown, status: unknown): string {
   return 'normal';
 }
 
-async function token(): Promise<string> {
-  const { data } = await supabase.auth.getSession();
-  return data.session?.access_token || '';
-}
-
-async function postLocal(corpo: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const resposta = await fetch('/api/local/db', {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      Authorization: `Bearer ${await token()}`,
-    },
-    body: JSON.stringify(corpo),
-    cache: 'no-store',
-  });
-  const dados = (await resposta.json().catch(() => ({}))) as { erro?: string; dados?: unknown; total?: number };
-  if (!resposta.ok) throw new Error(dados.erro || 'Falha no banco local.');
-  return dados;
-}
-
-async function consultar(tabela: string, filtros: Filtro[], ordem: Ordem[] = [], limite?: number, offset?: number) {
-  const dados = await postLocal({ tabela, op: 'select', filtros, ordem, limite, offset });
-  return (dados.dados || []) as Record<string, unknown>[];
+async function consultar(tabela: string, filtros: Filtro[], ordem: Ordem[] = [], limite?: number, offset?: number): Promise<Linha[]> {
+  return (await chamarLocal<{ dados?: Linha[] }>({ tabela, op: 'select', filtros, ordem, limite, offset })).dados || [];
 }
 
 function projetarCampos(linha: Record<string, unknown>, campos: Campo[]): Record<string, unknown> {
@@ -161,46 +143,46 @@ function projetarCampos(linha: Record<string, unknown>, campos: Campo[]): Record
   return base;
 }
 
-async function hidratar(tabela: string, linhas: Record<string, unknown>[], campos: Campo[]) {
+/** A tabela não é guardada neste computador (redes, centros de custo): o embutido vem vazio, como sempre veio. */
+const foraDoComputador = (err: unknown) => (err as { code?: string } | null)?.code === 'fora_do_computador';
+
+/**
+ * Preenche as tabelas embutidas (`pacientes(nome)`). Leitura que falha aqui derruba a consulta: vazio no
+ * lugar de erro faria a ficha dizer "nenhuma evolução" de quem tem evolução.
+ */
+async function hidratar(tabela: string, linhas: Linha[], campos: Campo[]) {
   if (tabela === 'v_tarefas_completo' || !linhas.length) return linhas;
   const embeds = campos.filter((campo): campo is { tipo: 'embed'; tabela: string; campos: Campo[] } => campo.tipo === 'embed');
   for (const embed of embeds) {
     const fkDireto = fkDaTabela(embed.tabela);
     const direto = linhas.some((linha) => Object.prototype.hasOwnProperty.call(linha, fkDireto));
+    // Um registro aponta para o embutido, ou o embutido aponta para ele.
+    const fk = direto ? 'id' : fkDaTabela(tabela);
+    const ids = [...new Set(linhas.map((linha) => linha[direto ? fkDireto : 'id']).filter((valor) => valor != null))];
+    let achadas: Linha[] = [];
     try {
-      if (direto) {
-        const ids = [...new Set(linhas.map((linha) => linha[fkDireto]).filter((valor) => valor != null))];
-        let relacionados = ids.length
-          ? await consultar(embed.tabela, [{ col: 'id', op: 'in', valor: ids }])
-          : [];
-        relacionados = await hidratar(embed.tabela, relacionados, embed.campos);
-        const mapa = new Map(relacionados.map((linha) => [String(linha.id), linha]));
-        for (const linha of linhas) {
-          const alvo = mapa.get(String(linha[fkDireto] ?? ''));
-          linha[embed.tabela] = alvo ? projetarCampos(alvo, embed.campos) : null;
-        }
-        continue;
-      }
-      const fkFilho = fkDaTabela(tabela);
-      const ids = [...new Set(linhas.map((linha) => linha.id).filter((valor) => valor != null))];
-      let filhos = ids.length
-        ? await consultar(embed.tabela, [{ col: fkFilho, op: 'in', valor: ids }])
-        : [];
-      filhos = await hidratar(embed.tabela, filhos, embed.campos);
-      for (const linha of linhas) {
-        linha[embed.tabela] = filhos
-          .filter((filho) => String(filho[fkFilho]) === String(linha.id))
-          .map((filho) => projetarCampos(filho, embed.campos));
-      }
-    } catch {
-      for (const linha of linhas) linha[embed.tabela] = direto ? null : [];
+      if (ids.length) achadas = await hidratar(embed.tabela, await consultar(embed.tabela, [{ col: fk, op: 'in', valor: ids }]), embed.campos);
+    } catch (err) {
+      if (!foraDoComputador(err)) throw err;
+    }
+    const porChave = new Map<string, Linha[]>();
+    for (const linha of achadas) {
+      const chave = String(linha[fk] ?? '');
+      const grupo = porChave.get(chave);
+      if (grupo) grupo.push(linha);
+      else porChave.set(chave, [linha]);
+    }
+    for (const linha of linhas) {
+      const grupo = porChave.get(String(linha[direto ? fkDireto : 'id'] ?? '')) || [];
+      const prontas = grupo.map((item) => projetarCampos(item, embed.campos));
+      linha[embed.tabela] = direto ? prontas[0] ?? null : prontas;
     }
   }
   return linhas;
 }
 
-async function tarefasCompletas(filtros: Filtro[], ordem: Ordem[], limite?: number) {
-  const tarefas = await consultar('tarefas', filtros, ordem, limite);
+async function tarefasCompletas(filtros: Filtro[], ordem: Ordem[], limite?: number, offset?: number) {
+  const tarefas = await consultar('tarefas', filtros, ordem, limite, offset);
   const responsaveis = [...new Set(tarefas.map((t) => t.responsavel_id).filter((id) => id != null))];
   const pacientes = [...new Set(tarefas.map((t) => t.paciente_id).filter((id) => id != null))];
   const [profs, pacs] = await Promise.all([
@@ -227,13 +209,17 @@ function finalizar(linhas: Record<string, unknown>[], cardinalidade: 'many' | 'o
   if (cardinalidade === 'many') return { data: linhas, error: null };
   if (linhas.length === 1) return { data: linhas[0], error: null };
   if (cardinalidade === 'maybe' && linhas.length === 0) return { data: null, error: null };
-  return { data: null, error: { message: 'A consulta não devolveu uma única linha.' } };
+  return { data: null, error: { message: 'A consulta não devolveu uma única linha.', code: 'PGRST116' } };
 }
 
 class Consulta implements PromiseLike<Resultado> {
   private chamadas: Chamada[] = [];
 
-  constructor(private tabela: string) {}
+  private tabela: string;
+
+  constructor(tabela: string) {
+    this.tabela = tabela;
+  }
 
   select(...args: unknown[]) { this.chamadas.push({ metodo: 'select', args }); return this; }
   insert(...args: unknown[]) { this.chamadas.push({ metodo: 'insert', args }); return this; }
@@ -272,7 +258,7 @@ class Consulta implements PromiseLike<Resultado> {
     try {
       return await this.noLocal();
     } catch (err) {
-      return { data: null, error: { message: err instanceof Error ? err.message : 'Falha no banco local.' } };
+      return { data: null, error: { message: err instanceof Error ? err.message : 'Falha no banco local.', code: (err as { code?: string }).code } };
     }
   }
 
@@ -289,9 +275,11 @@ class Consulta implements PromiseLike<Resultado> {
     let acao: 'select' | 'insert' | 'update' | 'delete' | 'upsert' = 'select';
     let payload: unknown = null;
     let conflito: string | null = null;
+    let ignorarRepetidos = false;
     let select = '*';
     let pediuSelect = false;
     let soContagem = false;
+    let comContagem = false;
     const filtros: Filtro[] = [];
     const ordem: Ordem[] = [];
     let limite: number | undefined;
@@ -306,6 +294,7 @@ class Consulta implements PromiseLike<Resultado> {
           pediuSelect = true;
           select = typeof a === 'string' && a.trim() ? a : '*';
           soContagem = Boolean((b as { head?: boolean } | undefined)?.head);
+          comContagem = Boolean((b as { count?: string } | undefined)?.count);
           break;
         case 'insert':
           acao = 'insert';
@@ -319,6 +308,7 @@ class Consulta implements PromiseLike<Resultado> {
           acao = 'upsert';
           payload = a;
           conflito = (b as { onConflict?: string } | undefined)?.onConflict || null;
+          ignorarRepetidos = Boolean((b as { ignoreDuplicates?: boolean } | undefined)?.ignoreDuplicates);
           break;
         case 'delete':
           acao = 'delete';
@@ -337,7 +327,8 @@ class Consulta implements PromiseLike<Resultado> {
           break;
         case 'not':
           if (b === 'is' && (chamada.args[2] == null)) filtros.push({ col: String(a), op: 'notnull' });
-          else filtros.push({ col: String(a), op: 'neq', valor: chamada.args[2] });
+          else if (b === 'eq') filtros.push({ col: String(a), op: 'neq', valor: chamada.args[2] });
+          else throw new Error(`Filtro que o banco do computador não conhece: not.${String(b)}`);
           break;
         case 'or':
           filtros.push({ col: 'or', op: 'or', valor: parseOr(String(a || '')) });
@@ -346,7 +337,11 @@ class Consulta implements PromiseLike<Resultado> {
           sobreposicoes.push({ col: String(a), valor: Array.isArray(b) ? b : [] });
           break;
         case 'order':
-          ordem.push({ col: String(a), asc: (b as { ascending?: boolean } | undefined)?.ascending !== false });
+          ordem.push({
+            col: String(a),
+            asc: (b as { ascending?: boolean } | undefined)?.ascending !== false,
+            nulosPrimeiro: (b as { nullsFirst?: boolean } | undefined)?.nullsFirst,
+          });
           break;
         case 'limit':
           limite = Number(a);
@@ -366,42 +361,36 @@ class Consulta implements PromiseLike<Resultado> {
       }
     }
 
-    if (soContagem) {
-      const dados = await postLocal({ tabela: this.tabela === 'v_tarefas_completo' ? 'tarefas' : this.tabela, op: 'count', filtros });
-      return { data: null, error: null, count: Number(dados.total || 0) };
-    }
+    const contar = async () => Number((await chamarLocal<{ total?: number }>({
+      tabela: this.tabela === 'v_tarefas_completo' ? 'tarefas' : this.tabela, op: 'count', filtros,
+    })).total || 0);
+    if (soContagem) return { data: null, error: null, count: await contar() };
 
+    const campos = parseCampos(select);
     if (acao === 'select') {
       const bruto = this.tabela === 'v_tarefas_completo'
-        ? await tarefasCompletas(filtros, ordem, limite)
+        ? await tarefasCompletas(filtros, ordem, limite, offset)
         : await consultar(this.tabela, filtros, ordem, limite, offset);
-      const campos = parseCampos(select);
-      const hidratadas = await hidratar(this.tabela, bruto, campos);
-      const linhas = hidratadas.map((linha) => projetarCampos(linha, campos)).filter((linha) => sobreposicoes.every((filtro) => {
+      const linhas = (await hidratar(this.tabela, bruto, campos)).filter((linha) => sobreposicoes.every((filtro) => {
         const valor = linha[filtro.col];
         const lista = Array.isArray(valor) ? valor.map((item) => String(item)) : [];
         return filtro.valor.some((item) => lista.includes(String(item)));
-      }));
+      })).map((linha) => projetarCampos(linha, campos));
       const resultado = finalizar(linhas, cardinalidade);
-      return resultado;
+      return comContagem ? { ...resultado, count: await contar() } : resultado;
     }
 
-    const resposta = await postLocal({
+    const resposta = await chamarLocal<{ dados?: Linha | Linha[] | null }>({
       tabela: this.tabela,
       op: acao,
       dados: payload && typeof payload === 'object' ? payload : {},
       filtros,
       chaves: conflito ? conflito.split(',').map((item) => item.trim()).filter(Boolean) : undefined,
+      ignorarRepetidos: ignorarRepetidos || undefined,
     });
-    let linhas = Array.isArray(resposta.dados)
-      ? (resposta.dados as Record<string, unknown>[])
-      : resposta.dados
-        ? [resposta.dados as Record<string, unknown>]
-        : [];
+    let linhas = Array.isArray(resposta.dados) ? resposta.dados : resposta.dados ? [resposta.dados] : [];
     if (pediuSelect) {
-      const campos = parseCampos(select);
-      linhas = await hidratar(this.tabela, linhas, campos);
-      linhas = linhas.map((linha) => projetarCampos(linha, campos));
+      linhas = (await hidratar(this.tabela, linhas, campos)).map((linha) => projetarCampos(linha, campos));
     }
     if (!pediuSelect && acao === 'delete') return { data: null, error: null };
     return finalizar(linhas, cardinalidade);

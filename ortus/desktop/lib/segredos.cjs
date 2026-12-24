@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const caminhos = require('./caminhos.cjs');
+const { gravarInteiro } = require('./gravarInteiro.cjs');
 const log = require('./log.cjs');
 
 /**
@@ -65,9 +66,7 @@ function ler(app) {
 
 function gravar(app, dados) {
   const arquivo = caminhos.segredos(app);
-  const temporario = `${arquivo}.tmp`;
-  fs.writeFileSync(temporario, JSON.stringify(dados, null, 2), { mode: 0o600 });
-  fs.renameSync(temporario, arquivo);
+  gravarInteiro(arquivo, JSON.stringify(dados, null, 2));
   try {
     fs.chmodSync(arquivo, 0o600);
   } catch {

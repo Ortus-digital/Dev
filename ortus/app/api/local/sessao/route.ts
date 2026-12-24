@@ -35,7 +35,7 @@ export async function GET(req: Request) {
   if (fora) return fora;
 
   const sessao = await lerSessaoLocal();
-  if (!sessao?.access_token) return NextResponse.json({ autenticado: false });
+  if (!sessao?.access_token || sessao.precisa_entrar) return NextResponse.json({ autenticado: false });
 
   return NextResponse.json({
     autenticado: true,
@@ -65,6 +65,7 @@ export async function POST(req: Request) {
   if (senha && email) verificador = criarVerificadorSenha(email, senha);
   const expiraReal = expiraDoToken(dados.access_token);
 
+  // Quem guarda é o programa: um token mais velho que o dele, da mesma pessoa, não passa por cima.
   await salvarSessaoLocal({
     ...(mesmoUsuario && atual ? atual : {}),
     ...dados,

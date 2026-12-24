@@ -2,322 +2,34 @@
 /**
  * Teste do motor de sincronização contra uma nuvem de mentira.
  *
- * Sobe, em 127.0.0.1, um servidor que responde como o PostgREST do Supabase
- * no que o sincronizador usa (leitura paginada com filtro e ordem, upsert
- * pela chave primária devolvendo a linha, exclusão que deixa túmulo, carimbo
- * `updated_at` dado pelo servidor) e roda o motor de verdade
- * (desktop/lib/sync.cjs) sobre bancos SQLite de verdade, um por "máquina".
+ * A nuvem e os computadores estão em scripts/desktop-nuvem.mjs: o motor e o
+ * SQLite são os de verdade.
  *
  * Cobre o que não dá para conferir só lendo o código: cópia inicial com
  * muitas linhas de mesmo carimbo, reenvio depois de queda de rede sem
  * duplicar, conflito entre dois computadores com as duas versões guardadas,
- * exclusão compartilhada, coluna que a nuvem tem e o espelho não, e banco
- * local antigo ganhando coluna nova.
+ * exclusão compartilhada, coluna que a nuvem tem e o espelho não, banco local
+ * de versão anterior com a fila cheia, banco danificado, nuvem que ainda não
+ * recebeu a atualização, relógio errado, várias pessoas no mesmo computador e
+ * acesso retirado.
  *
  * Não fala com a internet nem com o Supabase real.
  *
  * Uso: node scripts/desktop-sync-teste.mjs   (roda junto do npm run desktop:teste)
  */
 import fs from 'node:fs';
-import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import {
+  CLINICA, PESSOA, RECUSA_CONSULTA, check, conflitos, criarMaquina, esperar, micros, novaPasta, paciente, pendentes, rodar, textoDeMicros, uuid,
+} from './desktop-nuvem.mjs';
 
 const require = createRequire(import.meta.url);
 const raiz = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const Database = require('better-sqlite3');
 const { criarBanco } = require(path.join(raiz, 'desktop', 'lib', 'sqlite.cjs'));
-const { criarSync } = require(path.join(raiz, 'desktop', 'lib', 'sync.cjs'));
 const { TABELAS, ORDEM_SYNC, sqlCriacao } = require(path.join(raiz, 'desktop', 'lib', 'esquema.cjs'));
-
-const CHAVE_PUBLICA = 'chave-publica-de-teste';
-const JWT_USUARIO = 'jwt-do-usuario-de-teste';
-const CLINICA = 17;
-// O que o gatilho de modo de consulta responde (migration 20261124_assinaturas).
-const RECUSA_CONSULTA = {
-  status: 402,
-  code: 'PT402',
-  hint: 'assinatura_bloqueada',
-  message: 'Assinatura suspensa: o sistema está em modo de consulta. Os dados continuam disponíveis para leitura; para voltar a gravar, regularize o pagamento em Assinatura.',
-};
-
-const resultados = [];
-const check = (nome, ok, detalhe = '') => resultados.push({ nome, ok: Boolean(ok), detalhe: String(detalhe ?? '') });
-const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-// O motor escreve no log a cada falha esperada (rede caída, item recusado).
-// Guardamos para mostrar só se algum teste falhar.
-const logCapturado = [];
-const consoleOriginal = { log: console.log, error: console.error };
-console.log = (...args) => logCapturado.push(args.join(' '));
-console.error = (...args) => logCapturado.push(args.join(' '));
-
-// --------------------------------------------------------------------- nuvem
-/** Carimbo em microssegundos, nos dois formatos que circulam (…Z e …+00:00). */
-function micros(texto) {
-  const m = String(texto).match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2})$/);
-  if (!m) return NaN;
-  return Date.parse(`${m[1]}${m[3]}`) * 1000 + Number((m[2] || '').padEnd(6, '0'));
-}
-
-/** Como o Postgres escreve um timestamptz em UTC: sem zeros à direita na fração. */
-function textoDeMicros(us) {
-  const base = new Date(Math.floor(us / 1000)).toISOString().slice(0, 19);
-  const fracao = String(us % 1_000_000).padStart(6, '0').replace(/0+$/, '');
-  return `${base}${fracao ? `.${fracao}` : ''}+00:00`;
-}
-
-const COLUNAS_DE_TEMPO = new Set(['updated_at', 'excluido_em', 'created_at']);
-
-function criarNuvem() {
-  /** @type {Map<string, Map<string, Record<string, unknown>>>} */
-  const tabelas = new Map([...ORDEM_SYNC, 'sync_exclusoes'].map((nome) => [nome, new Map()]));
-  /** Colunas que cada tabela tem na nuvem (o espelho, mais o que o teste acrescentar). */
-  const colunas = new Map(ORDEM_SYNC.map((nome) => [nome, new Set(Object.keys(TABELAS[nome].colunas))]));
-  let relogio = 0;
-  let seqExclusao = 0;
-
-  const nuvem = {
-    tabelas,
-    colunas,
-    foraDoAr: false,
-    perderRespostaDoProximoEnvio: false,
-    /**
-     * (tabela, linha, metodo) => recusa da escrita: `true` é a RLS (403,
-     * 42501); um objeto `{ status, code, message }` responde exatamente isso.
-     */
-    recusar: () => false,
-    pedidos: [],
-    credenciaisErradas: 0,
-    url: '',
-
-    agora() {
-      relogio = Math.max(relogio + 1, Date.now() * 1000);
-      return textoDeMicros(relogio);
-    },
-    linhas(tabela) {
-      return [...tabelas.get(tabela).values()];
-    },
-    obter(tabela, id) {
-      return tabelas.get(tabela).get(String(id)) || null;
-    },
-    /** Grava direto, como outro sistema gravaria (site, outra máquina). */
-    semear(tabela, linha, carimbo) {
-      const completa = { ...linha, updated_at: carimbo || nuvem.agora() };
-      tabelas.get(tabela).set(String(completa.id), completa);
-      return completa;
-    },
-    pedidosDe(tabela) {
-      return nuvem.pedidos.filter((p) => p.tabela === tabela);
-    },
-  };
-
-  function comparar(coluna, a, b) {
-    if (COLUNAS_DE_TEMPO.has(coluna)) return micros(a) - micros(b);
-    const [x, y] = [Number(a), Number(b)];
-    if (Number.isFinite(x) && Number.isFinite(y) && String(a).trim() !== '' && String(b).trim() !== '') return x - y;
-    return String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0;
-  }
-
-  function condicao(coluna, expressao) {
-    const ponto = expressao.indexOf('.');
-    const op = expressao.slice(0, ponto);
-    const valor = expressao.slice(ponto + 1);
-    return (linha) => {
-      if (linha[coluna] === null || linha[coluna] === undefined) return false;
-      const c = comparar(coluna, linha[coluna], valor);
-      if (op === 'eq') return c === 0;
-      if (op === 'gt') return c > 0;
-      if (op === 'gte') return c >= 0;
-      if (op === 'lt') return c < 0;
-      if (op === 'lte') return c <= 0;
-      throw Object.assign(new Error(`operador ${op} fora do teste`), { status: 400 });
-    };
-  }
-
-  function separar(texto) {
-    const partes = [];
-    let atual = '';
-    let nivel = 0;
-    for (const ch of texto) {
-      if (ch === '(') nivel += 1;
-      if (ch === ')') nivel -= 1;
-      if (ch === ',' && nivel === 0) {
-        partes.push(atual);
-        atual = '';
-      } else {
-        atual += ch;
-      }
-    }
-    if (atual) partes.push(atual);
-    return partes;
-  }
-
-  /** `(a.gt.X,and(a.eq.X,b.gt.Y))` — a mesma gramática do PostgREST. */
-  function grupo(texto, juncao) {
-    const itens = separar(texto.replace(/^\(/, '').replace(/\)$/, '')).map((item) => {
-      const m = item.match(/^(and|or)(\(.*\))$/s);
-      if (m) return grupo(m[2], m[1]);
-      const ponto = item.indexOf('.');
-      return condicao(item.slice(0, ponto), item.slice(ponto + 1));
-    });
-    return (linha) => (juncao === 'and' ? itens.every((f) => f(linha)) : itens.some((f) => f(linha)));
-  }
-
-  function responder(res, status, corpo) {
-    const texto = corpo === undefined ? '' : JSON.stringify(corpo);
-    res.writeHead(status, { 'content-type': 'application/json', date: new Date().toUTCString() });
-    res.end(texto);
-  }
-
-  /** Responde a recusa configurada pelo teste, no formato de erro do PostgREST. */
-  function recusou(res, tabela, linha, metodo) {
-    const recusa = nuvem.recusar(tabela, linha, metodo);
-    if (!recusa) return false;
-    const { status, ...corpo } = recusa === true ? { status: 403, code: '42501', message: 'recusado pela RLS' } : recusa;
-    responder(res, status, { details: null, hint: null, ...corpo });
-    return true;
-  }
-
-  const servidor = http.createServer((req, res) => {
-    const partes = [];
-    req.on('data', (p) => partes.push(p));
-    req.on('end', () => {
-      try {
-        if (nuvem.foraDoAr) {
-          req.socket.destroy();
-          return;
-        }
-        const url = new URL(req.url, nuvem.url);
-        const tabela = decodeURIComponent(url.pathname.replace(/^\/rest\/v1\//, ''));
-        nuvem.pedidos.push({ metodo: req.method, tabela, busca: url.search });
-
-        // Só a chave pública e o JWT do usuário chegam aqui.
-        if (req.headers.apikey !== CHAVE_PUBLICA || req.headers.authorization !== `Bearer ${JWT_USUARIO}`) {
-          nuvem.credenciaisErradas += 1;
-          return responder(res, 401, { message: 'credencial inesperada' });
-        }
-        const dados = tabelas.get(tabela);
-        if (!dados) return responder(res, 404, { code: 'PGRST205', message: `tabela ${tabela} não existe` });
-
-        if (req.method === 'GET') {
-          const filtros = [];
-          for (const [chave, valor] of url.searchParams) {
-            if (['select', 'order', 'limit', 'offset'].includes(chave)) continue;
-            filtros.push(chave === 'or' ? grupo(valor, 'or') : condicao(chave, valor));
-          }
-          const ordem = (url.searchParams.get('order') || '').split(',').filter(Boolean).map((item) => item.split('.')[0]);
-          const limite = Number(url.searchParams.get('limit') || 1000);
-          const linhas = [...dados.values()]
-            .filter((linha) => filtros.every((f) => f(linha)))
-            .sort((a, b) => {
-              for (const coluna of ordem) {
-                const c = comparar(coluna, a[coluna], b[coluna]);
-                if (c !== 0) return c;
-              }
-              return 0;
-            })
-            .slice(0, limite);
-          return responder(res, 200, linhas);
-        }
-
-        if (req.method === 'POST') {
-          const corpo = JSON.parse(Buffer.concat(partes).toString('utf8') || '[]');
-          const devolvidas = [];
-          for (const linha of Array.isArray(corpo) ? corpo : [corpo]) {
-            const conhecidas = colunas.get(tabela);
-            const estranha = Object.keys(linha).find((coluna) => !conhecidas.has(coluna));
-            if (estranha) return responder(res, 400, { code: 'PGRST204', message: `coluna ${estranha} não existe em ${tabela}` });
-            if (recusou(res, tabela, linha, 'POST')) return undefined;
-            // merge-duplicates: só as colunas enviadas mudam; o gatilho carimba.
-            const gravada = { ...(dados.get(String(linha.id)) || {}), ...linha, updated_at: nuvem.agora() };
-            dados.set(String(linha.id), gravada);
-            devolvidas.push(gravada);
-          }
-          if (nuvem.perderRespostaDoProximoEnvio) {
-            nuvem.perderRespostaDoProximoEnvio = false;
-            req.socket.destroy();
-            return;
-          }
-          return responder(res, 201, devolvidas);
-        }
-
-        if (req.method === 'DELETE') {
-          const id = (url.searchParams.get('id') || '').replace(/^eq\./, '');
-          if (recusou(res, tabela, dados.get(String(id)) || { id }, 'DELETE')) return undefined;
-          if (dados.delete(String(id))) {
-            seqExclusao += 1;
-            tabelas.get('sync_exclusoes').set(String(seqExclusao), {
-              id: seqExclusao,
-              tabela,
-              linha_id: String(id),
-              clinica_id: CLINICA,
-              excluido_em: nuvem.agora(),
-            });
-          }
-          res.writeHead(204);
-          res.end();
-          return;
-        }
-        responder(res, 405, { message: 'método fora do teste' });
-      } catch (err) {
-        responder(res, Number(err.status) || 500, { message: err instanceof Error ? err.message : String(err) });
-      }
-    });
-  });
-
-  return new Promise((resolve) => {
-    servidor.listen(0, '127.0.0.1', () => {
-      nuvem.url = `http://127.0.0.1:${servidor.address().port}`;
-      nuvem.fechar = () => new Promise((fim) => {
-        servidor.closeAllConnections?.();
-        servidor.close(() => fim());
-      });
-      resolve(nuvem);
-    });
-  });
-}
-
-// ------------------------------------------------------------------ máquinas
-const pastas = [];
-function novaPasta(nome) {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), `ortus-sync-${nome}-`));
-  pastas.push(pasta);
-  return pasta;
-}
-
-function criarMaquina(nuvem, nome, arquivo) {
-  const banco = criarBanco(arquivo || path.join(novaPasta(nome), 'ortus.db'), { instalacaoId: `maquina-${nome}` });
-  let sessao = {
-    access_token: JWT_USUARIO,
-    refresh_token: 'renovacao-de-teste',
-    expires_at: Math.floor(Date.now() / 1000) + 3600,
-    user: { id: '00000000-0000-4000-8000-000000000001', email: 'teste@clinica.test' },
-  };
-  const sync = criarSync({
-    banco,
-    obterConfig: () => ({ url: nuvem.url, anonKey: CHAVE_PUBLICA }),
-    obterSessao: () => sessao,
-    definirSessao: (nova) => {
-      sessao = nova;
-    },
-    aoMudarEstado: () => {},
-  });
-  return { nome, banco, sync, ciclo: () => sync.sincronizarAgora() };
-}
-
-function uuid(n) {
-  return `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-}
-
-function paciente(n, extra = {}) {
-  return { id: uuid(n), nome: `Paciente ${n}`, telefone: '82900000000', clinica_id: CLINICA, ficha_medica: {}, ...extra };
-}
-
-const pendentes = (maquina) => maquina.banco.contarOutbox();
-const conflitos = (maquina) => maquina.banco.listarConflitos();
 
 // ------------------------------------------------------------------- cenários
 async function cenarioCopiaInicial(nuvem) {
@@ -340,12 +52,19 @@ async function cenarioCopiaInicial(nuvem) {
   check('ciclo sem novidade pede a tabela uma vez só', ocioso.length === 1, `${ocioso.length} pedidos`);
   check('ciclo sem novidade não baixa de novo o que já tem', decodeURIComponent(ocioso[0]?.busca || '').includes('and(updated_at.eq.'), ocioso[0]?.busca);
 
-  // Banco vindo de uma versão anterior: só o carimbo guardado, sem a chave.
+  // Internet lenta: 500 fichas de uma vez não chegam no tempo limite.
+  nuvem.paginaQueCabe = 150;
+  const lenta = criarMaquina(nuvem, 'lenta', null, PESSOA, { tempoLimiteMs: 1_500 });
+  const devagar = await lenta.ciclo();
+  nuvem.paginaQueCabe = Infinity;
+  check('internet lenta: a página diminui sozinha e a clínica desce inteira', devagar.estado === 'sincronizado' && lenta.banco.contar('pacientes') === 1213, `${devagar.estado} ${lenta.banco.contar('pacientes')}`);
+
+  // Posição guardada só com o carimbo, sem a chave.
   const b = criarMaquina(nuvem, 'b');
   b.banco.definirMeta('bootstrap_completo', '1');
-  b.banco.definirCursor('pacientes', mesmoCarimbo);
+  b.banco.definirPosicao('pacientes', { t: mesmoCarimbo, id: null });
   await b.ciclo();
-  check('cursor antigo (só o carimbo) não perde linha de mesmo carimbo', b.banco.contar('pacientes') === 1213, b.banco.contar('pacientes'));
+  check('posição só com o carimbo não perde linha de mesmo carimbo', b.banco.contar('pacientes') === 1213, b.banco.contar('pacientes'));
   return { a, b };
 }
 
@@ -368,6 +87,11 @@ async function cenarioSemInternet(nuvem, a) {
   nuvem.foraDoAr = false;
   const online = await a.ciclo();
   check('com a rede de volta a fila esvazia', pendentes(a) === 0 && online.estado === 'sincronizado', `${pendentes(a)} ${online.estado}`);
+  // O WhatsApp só dá por olhado o mês do recesso com a agenda em dia: a nuvem responder não basta.
+  nuvem.paginaDaRede = { status: 503 };
+  const comErro = await a.ciclo();
+  nuvem.paginaDaRede = null;
+  check('a agenda só conta como lida quando a nuvem a mandou', !offline.agendaLida && online.agendaLida && comErro.online && !comErro.agendaLida, JSON.stringify([offline, online, comErro].map((e) => e.agendaLida)));
   check('paciente criado offline chega uma vez só', nuvem.linhas('pacientes').filter((l) => l.nome === 'Criado sem internet').length === 1);
   check('a nuvem recebe o último estado', nuvem.obter('pacientes', novo.id)?.telefone === '82933330000', nuvem.obter('pacientes', novo.id)?.telefone);
   check('agendamento sobe com o id criado aqui (negativo)', Number(agendamento.id) < 0 && Boolean(nuvem.obter('agendamentos', agendamento.id)), agendamento.id);
@@ -391,52 +115,54 @@ async function cenarioSemInternet(nuvem, a) {
 
 async function cenarioConflito(nuvem, a, b) {
   await b.ciclo();
-  const alvo = uuid(2001);
+  const antes = conflitos(a).length;
 
-  // 1) A edita primeiro (sem rede); B edita depois e envia: a nuvem é mais nova.
+  // 1) Campos diferentes, ao mesmo tempo: os dois ficam, sem pergunta.
+  const alvo = uuid(2001);
   a.banco.gravar('pacientes', 'update', { nome: 'Nome dado em A' }, alvo);
   await esperar(25);
   b.banco.gravar('pacientes', 'update', { telefone: '82955550000' }, alvo);
   await b.ciclo();
-  check('B envia a edição dele', nuvem.obter('pacientes', alvo)?.telefone === '82955550000');
-
-  const antes = conflitos(a).length;
+  nuvem.pedidos.length = 0;
   await a.ciclo();
-  const [conflito] = conflitos(a).filter((c) => c.linha_id === alvo);
-  check('conflito aparece no computador que volta à rede', conflitos(a).length === antes + 1 && Boolean(conflito), conflitos(a).length);
-  check('conflito guarda a versão daqui', conflito?.versao_local?.nome === 'Nome dado em A', conflito?.versao_local?.nome);
-  check('conflito guarda a versão da nuvem', conflito?.versao_remota?.telefone === '82955550000', conflito?.versao_remota?.telefone);
-  check('vence o carimbo mais novo (a nuvem)', conflito?.escolhido === 'remoto', conflito?.escolhido);
-  check('a nuvem não foi sobrescrita em silêncio', nuvem.obter('pacientes', alvo)?.nome === 'Paciente 2001' && nuvem.obter('pacientes', alvo)?.telefone === '82955550000');
-  check('a edição que perdeu sai da fila (está guardada no conflito)', pendentes(a) === 0, pendentes(a));
+  const juntos = nuvem.obter('pacientes', alvo);
+  check('campos diferentes: a nuvem fica com os dois', juntos.nome === 'Nome dado em A' && juntos.telefone === '82955550000', JSON.stringify(juntos));
+  check('campos diferentes: este computador também', a.banco.obter('pacientes', alvo).telefone === '82955550000');
+  check('campos diferentes: nenhum conflito', conflitos(a).length === antes, conflitos(a).length);
+  await b.ciclo();
+  check('o nome chega ao outro computador', b.banco.obter('pacientes', alvo).nome === 'Nome dado em A');
 
-  // A pessoa decide ficar com a versão do próprio computador.
+  // 2) O mesmo campo: fica o editado por último, e a outra versão espera a pessoa.
+  const mesmo = uuid(2002);
+  a.banco.gravar('pacientes', 'update', { nome: 'Nome dado em A', email: 'a@clinica.test' }, mesmo);
+  await esperar(1200);
+  b.banco.gravar('pacientes', 'update', { nome: 'Nome dado em B' }, mesmo);
+  await b.ciclo();
+  await a.ciclo();
+  const [conflito] = conflitos(a).filter((c) => c.linha_id === mesmo);
+  check('mesmo campo: vence o editado por último', nuvem.obter('pacientes', mesmo).nome === 'Nome dado em B' && conflito?.escolhido === 'remoto', conflito?.escolhido);
+  check('mesmo campo: o resto da edição não se perde', nuvem.obter('pacientes', mesmo).email === 'a@clinica.test');
+  check('a disputa guarda só o campo em questão', JSON.stringify(conflito?.campos) === JSON.stringify([{ coluna: 'nome', nosso: 'Nome dado em A', deles: 'Nome dado em B' }]), JSON.stringify(conflito?.campos));
+  check('nada fica preso na fila', pendentes(a) === 0, pendentes(a));
   a.banco.resolverConflito(conflito.id, 'local');
   await a.ciclo();
-  check('"manter este computador" sobe para a nuvem', nuvem.obter('pacientes', alvo)?.nome === 'Nome dado em A', nuvem.obter('pacientes', alvo)?.nome);
+  check('"manter este computador" sobe para a nuvem', nuvem.obter('pacientes', mesmo).nome === 'Nome dado em A', nuvem.obter('pacientes', mesmo).nome);
   check('resolver não gera conflito novo', conflitos(a).length === antes, conflitos(a).length);
   await b.ciclo();
-  check('a decisão chega ao outro computador', b.banco.obter('pacientes', alvo)?.nome === 'Nome dado em A', b.banco.obter('pacientes', alvo)?.nome);
+  check('a decisão chega ao outro computador', b.banco.obter('pacientes', mesmo).nome === 'Nome dado em A');
 
-  // 2) B envia primeiro; A edita depois, sem ter recebido: a edição daqui é mais nova.
-  const outro = uuid(2002);
-  b.banco.gravar('pacientes', 'update', { telefone: '82966660000' }, outro);
-  await b.ciclo();
-  await esperar(25);
-  a.banco.gravar('pacientes', 'update', { nome: 'Editado depois em A' }, outro);
+  // 3) Edição que vale junta (recebimento): a disputa decide a edição inteira.
+  const debito = nuvem.semear('paciente_debitos', { id: 901, clinica_id: CLINICA, paciente_id: uuid(2007), descricao: 'Canal', valor: 300, status: 'pendente', data_pagamento: null });
   await a.ciclo();
-  const [segundo] = conflitos(a).filter((c) => c.linha_id === outro);
-  check('edição local mais nova vence, mas o conflito aparece', segundo?.escolhido === 'local', segundo?.escolhido);
-  check('a versão da nuvem que perdeu fica guardada', segundo?.versao_remota?.telefone === '82966660000', segundo?.versao_remota?.telefone);
-  check('a versão daqui sobe', nuvem.obter('pacientes', outro)?.nome === 'Editado depois em A');
-
-  // A pessoa decide ficar com a versão da nuvem, que já tinha sido sobrescrita.
-  a.banco.resolverConflito(segundo.id, 'remoto');
+  a.banco.gravar('paciente_debitos', 'update', { status: 'pago', data_pagamento: '2026-12-01T10:00:00.000Z' }, debito.id);
+  await esperar(1200);
+  nuvem.semear('paciente_debitos', { ...debito, status: 'cancelado' });
   await a.ciclo();
-  check('"manter a nuvem" devolve a versão dela à nuvem', nuvem.obter('pacientes', outro)?.telefone === '82966660000' && nuvem.obter('pacientes', outro)?.nome === 'Paciente 2002', JSON.stringify(nuvem.obter('pacientes', outro)));
-  check('depois de resolver não sobra conflito nem fila', conflitos(a).length === antes && pendentes(a) === 0, `${conflitos(a).length} ${pendentes(a)}`);
+  const final = nuvem.obter('paciente_debitos', debito.id);
+  check('débito: não fica cancelado com data de pagamento', final.status === 'cancelado' && final.data_pagamento === null, JSON.stringify(final));
+  a.banco.resolverConflito(conflitos(a).find((c) => c.tabela === 'paciente_debitos').id, 'remoto');
 
-  // 3) Editar a mesma linha duas vezes seguidas não é conflito consigo mesmo.
+  // 4) Editar a mesma linha duas vezes seguidas não é conflito consigo mesmo.
   const terceiro = uuid(2003);
   a.banco.gravar('pacientes', 'update', { telefone: '82977770001' }, terceiro);
   await a.ciclo();
@@ -482,7 +208,7 @@ async function cenarioExclusao(nuvem, a, b) {
 
 async function cenarioRecusa(nuvem, a) {
   const antes = conflitos(a).length;
-  const escritas = () => nuvem.pedidos.filter((p) => p.metodo !== 'GET').length;
+  const escritas = () => nuvem.pedidos.filter((p) => p.metodo !== 'GET' && !p.tabela.startsWith('rpc/')).length;
 
   // 1) RLS ou gatilho da nuvem (403, 42501): recusa definitiva já na primeira resposta.
   nuvem.recusar = (tabela, linha) => tabela === 'tarefas' && linha.titulo === 'recusada pela nuvem';
@@ -541,6 +267,34 @@ async function cenarioRecusa(nuvem, a) {
   check('regularizado: "tentar enviar de novo" sobe a edição', nuvem.obter('pacientes', alvo)?.telefone === '82988880000', nuvem.obter('pacientes', alvo)?.telefone);
   check('regularizado: "descartar" a exclusão recusada traz o registro de volta da nuvem', a.banco.obter('tarefas', aceita.id)?.titulo === 'atrás do item recusado');
   check('regularizado: nenhum conflito novo', conflitos(a).length === antes, conflitos(a).length);
+
+  // A internet cai entre a recusa da exclusão e a leitura do registro que volta.
+  const doMeio = nuvem.semear('pacientes', paciente(3002));
+  await a.ciclo();
+  nuvem.recusar = (tabela, linha, metodo) => {
+    if (metodo !== 'DELETE') return false;
+    nuvem.foraDoAr = true;
+    return true;
+  };
+  a.banco.gravar('pacientes', 'delete', null, doMeio.id);
+  await a.ciclo();
+  const noMeio = [a.banco.obter('pacientes', doMeio.id), pendentes(a)];
+  nuvem.foraDoAr = false;
+  nuvem.recusar = (tabela, linha, metodo) => metodo === 'DELETE';
+  await a.ciclo();
+  check('exclusão recusada com a internet caindo no meio: nada se perde, e o registro volta', noMeio[0] === null && noMeio[1] === 1 && a.banco.obter('pacientes', doMeio.id)?.nome === doMeio.nome && pendentes(a) === 0, JSON.stringify(noMeio));
+  a.banco.resolverConflito(conflitos(a).find((c) => c.motivo === 'exclusao_recusada').id, 'local');
+
+  // Um registro que derruba o servidor toda vez não segura os outros.
+  nuvem.recusar = (tabela, linha) => (linha.titulo === 'derruba' ? { status: 500, code: 'XX000', message: 'erro interno' } : false);
+  const derruba = a.banco.gravar('tarefas', 'insert', { clinica_id: CLINICA, titulo: 'derruba' });
+  const normal = a.banco.gravar('tarefas', 'insert', { clinica_id: CLINICA, titulo: 'normal' });
+  let comDefeito = null;
+  for (let i = 0; i < 4; i += 1) comDefeito = await a.ciclo();
+  check('registro que derruba o servidor espera, e os outros passam na frente', Boolean(nuvem.obter('tarefas', normal.id)) && pendentes(a) === 1 && comDefeito.estado === 'erro' && conflitos(a).length === antes, JSON.stringify([pendentes(a), comDefeito.estado]));
+  nuvem.recusar = () => false;
+  comDefeito = await a.sync.sincronizarAgora({ semEsperar: true });
+  check('…e sobe quando o servidor é consertado', Boolean(nuvem.obter('tarefas', derruba.id)) && comDefeito.estado === 'sincronizado', comDefeito.estado);
 
   // 3) Constraint, coluna ou tabela que a nuvem não tem: 12 ciclos antes de virar conflito.
   nuvem.recusar = (tabela, linha) => (tabela === 'tarefas' && linha.titulo === 'duplicada' ? { status: 409, code: '23505', message: 'duplicate key' } : false);
@@ -604,55 +358,393 @@ async function cenarioColunas(nuvem) {
   return c;
 }
 
+/** Banco deixado pela versão 0.1.0, com trabalho que ainda não tinha subido. */
+async function cenarioVersaoAnterior(nuvem) {
+  const intacto = nuvem.semear('pacientes', paciente(4001, { telefone: '1', email: 'site@x.test', cidade: 'Natal' }));
+  const mexido = nuvem.semear('pacientes', paciente(4002, { telefone: '1' }));
+  const iso = (linha) => new Date(micros(linha.updated_at) / 1000).toISOString();
+  const [baseIntacto, baseMexido] = [iso(intacto), iso(mexido)];
+
+  const arquivo = path.join(novaPasta('v010'), 'ortus.db');
+  const antigo = new Database(arquivo);
+  for (const tabela of ORDEM_SYNC) antigo.exec(sqlCriacao(tabela).replaceAll(/, "(cancelado_por_nome|estornado_por_nome|encaixe|valor_original|autor_user_id|exige_provas|criado_por|rg)" \w+/g, ''));
+  antigo.exec(`
+    CREATE TABLE sync_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, tabela TEXT NOT NULL, linha_id TEXT NOT NULL, clinica_id TEXT, op TEXT NOT NULL,
+      payload TEXT, updated_at TEXT NOT NULL, criado_em TEXT NOT NULL, tentativas INTEGER NOT NULL DEFAULT 0, ultimo_erro TEXT, base TEXT);
+    CREATE TABLE sync_conflitos (id INTEGER PRIMARY KEY AUTOINCREMENT, tabela TEXT NOT NULL, linha_id TEXT NOT NULL, clinica_id TEXT, versao_local TEXT,
+      versao_remota TEXT, escolhido TEXT NOT NULL, resolucao TEXT NOT NULL DEFAULT 'auto', motivo TEXT, detectado_em TEXT NOT NULL, resolvido_em TEXT);
+    CREATE TABLE sync_cursor (tabela TEXT PRIMARY KEY, cursor TEXT, posicao TEXT);
+    CREATE TABLE sync_tombstones (tabela TEXT NOT NULL, linha_id TEXT NOT NULL, excluido_em TEXT NOT NULL, PRIMARY KEY (tabela, linha_id));
+    CREATE TABLE sync_meta (chave TEXT PRIMARY KEY, valor TEXT);
+    INSERT INTO sync_meta VALUES ('bootstrap_completo', '1');
+  `);
+  const agora = new Date().toISOString();
+  const porNaTabela = (tabela, linha) => {
+    const colunas = Object.keys(linha);
+    antigo.prepare(`INSERT INTO "${tabela}" (${colunas.join(', ')}) VALUES (${colunas.map(() => '?').join(', ')})`).run(...Object.values(linha).map((v) => (v && typeof v === 'object' ? JSON.stringify(v) : v)));
+  };
+  // A versão anterior mandava a linha inteira, com vazio em tudo o que a pessoa não preencheu, e não dizia o que mudou.
+  const inteira = (tabela, linha) => ({ ...Object.fromEntries(Object.keys(TABELAS[tabela].colunas).map((c) => [c, null])), ...linha });
+  const enfileirar = (tabela, op, linha, base) => antigo.prepare('INSERT INTO sync_outbox (tabela, linha_id, clinica_id, op, payload, updated_at, criado_em, base) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(tabela, String(linha.id), String(CLINICA), op, op === 'delete' ? null : JSON.stringify(inteira(tabela, linha)), agora, agora, base);
+  const nova = { ...paciente(4003, { nome: 'Cadastrada antes da atualização' }), created_at: agora, updated_at: agora };
+  porNaTabela('pacientes', nova);
+  enfileirar('pacientes', 'insert', nova, null);
+  const editada = { ...paciente(4001, { telefone: '99', email: 'site@x.test', cidade: 'Natal' }), updated_at: agora };
+  porNaTabela('pacientes', editada);
+  enfileirar('pacientes', 'update', editada, baseIntacto);
+  const disputada = { ...paciente(4002, { telefone: '99' }), updated_at: agora };
+  porNaTabela('pacientes', disputada);
+  enfileirar('pacientes', 'update', disputada, baseMexido);
+  // Consulta que a versão anterior não conseguia mandar: já tinha saído da fila como recusada.
+  const consulta = { id: -987654321, paciente_id: nova.id, clinica_id: CLINICA, data_hora: '2027-01-05T12:00:00.000Z', procedimento: 'Limpeza', status: 'agendado', updated_at: agora };
+  porNaTabela('agendamentos', consulta);
+  antigo.prepare("INSERT INTO sync_conflitos (tabela, linha_id, clinica_id, versao_local, versao_remota, escolhido, resolucao, motivo, detectado_em) VALUES ('agendamentos', ?, ?, ?, 'null', 'local', 'recusado', 'rejeitado', ?)")
+    .run(String(consulta.id), CLINICA, JSON.stringify(inteira('agendamentos', consulta)), agora);
+  antigo.close();
+  // Depois disso, alguém mexeu no site.
+  nuvem.semear('pacientes', { ...mexido, email: 'novo@x.test' });
+
+  const c = criarMaquina(nuvem, 'v010', arquivo);
+  check('atualização: o banco da versão anterior abre com a fila inteira', !c.refeito && pendentes(c) === 3, pendentes(c));
+  await c.ciclo();
+  await c.ciclo();
+  check('atualização: o cadastro que esperava sobe', nuvem.obter('pacientes', nova.id)?.nome === 'Cadastrada antes da atualização');
+  const um = nuvem.obter('pacientes', intacto.id);
+  check('atualização: a edição sobe sem apagar o que só a nuvem tem', um.telefone === '99' && um.email === 'site@x.test' && um.cidade === 'Natal', JSON.stringify(um));
+  const dois = nuvem.obter('pacientes', mexido.id);
+  check('atualização: o que mudou no site enquanto isso continua', dois.email === 'novo@x.test' && c.banco.obter('pacientes', mexido.id).email === 'novo@x.test', JSON.stringify(dois));
+  check('atualização: o telefone que ficou diferente dos dois lados vai para a pessoa decidir', conflitos(c).filter((x) => x.linha_id === mexido.id).flatMap((x) => x.campos.map((y) => y.coluna)).join() === 'telefone', JSON.stringify(conflitos(c).map((x) => x.campos)));
+  check('atualização: a consulta recusada pela versão anterior sobe sozinha', Boolean(nuvem.obter('agendamentos', consulta.id)) && !conflitos(c).some((x) => x.tabela === 'agendamentos'));
+  check('atualização: nada fica preso', pendentes(c) === 0, pendentes(c));
+}
+
+/** Energia que caiu durante a escrita, ou disco com defeito. */
+async function cenarioBancoDanificado(nuvem) {
+  const pc = criarMaquina(nuvem, 'danificado');
+  await pc.ciclo();
+  nuvem.foraDoAr = true;
+  const novo = pc.banco.gravar('pacientes', 'insert', { nome: 'Só neste computador', clinica_id: CLINICA });
+  pc.banco.gravar('pacientes', 'update', { telefone: '777' }, uuid(2010));
+  const pagina = pc.banco.bruto.prepare("SELECT rootpage FROM sqlite_master WHERE name = 'pacientes'").get().rootpage;
+  const tamanho = pc.banco.bruto.pragma('page_size', { simple: true });
+  pc.banco.fechar();
+  const fd = fs.openSync(pc.arquivo, 'r+');
+  fs.writeSync(fd, Buffer.alloc(tamanho, 0x5a), 0, tamanho, (pagina - 1) * tamanho);
+  fs.closeSync(fd);
+  nuvem.foraDoAr = false;
+
+  const de = criarMaquina(nuvem, 'danificado', pc.arquivo);
+  check('banco danificado: abre outro, guarda o antigo e traz o que não tinha subido', de.refeito?.recuperadas === 2 && fs.existsSync(de.refeito.guardado), JSON.stringify(de.refeito));
+  check('…o que só existia aqui volta para a tela na hora', de.banco.obter('pacientes', novo.id)?.nome === 'Só neste computador');
+  const estado = await de.ciclo();
+  check('…o resto desce da nuvem e a fila sobe', estado.estado === 'sincronizado' && de.banco.contar('pacientes') === nuvem.linhas('pacientes').length && nuvem.obter('pacientes', novo.id) && nuvem.obter('pacientes', uuid(2010)).telefone === '777', `${estado.estado} ${de.banco.contar('pacientes')}/${nuvem.linhas('pacientes').length}`);
+
+  // A cópia guardada tem dados da clínica: sai sozinha depois de um tempo.
+  const velha = `${pc.arquivo}.danificado-${Date.now() - 31 * 86_400_000}`;
+  fs.writeFileSync(velha, 'x');
+  // Uma que não se consegue apagar (aqui, uma pasta) não impede o programa de abrir.
+  fs.mkdirSync(`${pc.arquivo}.danificado-1`);
+  de.banco.fechar();
+  de.banco = criarMaquina(nuvem, 'danificado', pc.arquivo).banco;
+  check('cópia do banco danificado: a recente fica, a de mais de um mês sai', fs.existsSync(de.refeito.guardado) && !fs.existsSync(velha));
+
+  const lixo = path.join(novaPasta('lixo'), 'ortus.db');
+  fs.writeFileSync(lixo, Buffer.alloc(8192, 7));
+  const outro = criarMaquina(nuvem, 'lixo', lixo);
+  check('arquivo que nem é um banco: o programa abre mesmo assim', outro.refeito?.recuperadas === 0 && (await outro.ciclo()).estado === 'sincronizado');
+}
+
+/** Programa novo com o banco da nuvem ainda sem a atualização. */
+async function cenarioNuvemAntiga(nuvem) {
+  const pc = criarMaquina(nuvem, 'adiantado');
+  await pc.ciclo();
+  nuvem.colunas.get('tarefas').delete('prioridade');
+  const presas = Array.from({ length: 100 }, (_, i) => pc.banco.gravar('tarefas', 'insert', { clinica_id: CLINICA, titulo: `presa ${i}`, prioridade: 'alta' }));
+  const livre = pc.banco.gravar('tarefas', 'insert', { clinica_id: CLINICA, titulo: 'livre' });
+  await pc.ciclo();
+  const estado = await pc.ciclo();
+  check('nuvem sem a coluna: as presas esperam e a livre sobe, mesmo com 100 na frente', Boolean(nuvem.obter('tarefas', livre.id)) && pendentes(pc) === 100, pendentes(pc));
+  check('…o indicador diz por quê, e nada vira recusa', estado.faltaAtualizacao === true && estado.estado === 'erro' && conflitos(pc).length === 0, JSON.stringify([estado.faltaAtualizacao, estado.estado]));
+  nuvem.pedidos.length = 0;
+  await pc.ciclo();
+  check('…sem insistir a cada ciclo', nuvem.pedidosDe('tarefas').filter((p) => p.metodo === 'POST').length === 0);
+  nuvem.colunas.get('tarefas').add('prioridade');
+  await pc.sync.sincronizarAgora({ semEsperar: true });
+  await pc.sync.sincronizarAgora({ semEsperar: true });
+  const fim = await pc.ciclo();
+  check('…a atualização chega e tudo sobe', presas.every((t) => nuvem.obter('tarefas', t.id)) && pendentes(pc) === 0 && fim.faltaAtualizacao === false && fim.estado === 'sincronizado', `${pendentes(pc)} ${fim.estado}`);
+}
+
+/** Registro que depende de outro, e resposta que se perde com outra pessoa mexendo no meio. */
+async function cenarioDependencia(nuvem) {
+  nuvem.vinculos = { agendamentos: { paciente_id: 'pacientes' }, paciente_evolucoes: { paciente_id: 'pacientes' } };
+  const pc = criarMaquina(nuvem, 'depende');
+  await pc.ciclo();
+  nuvem.recusar = (tabela, linha) => (tabela === 'pacientes' && linha.nome === 'Sem CPF' ? { status: 400, code: 'P0001', message: 'Informe o CPF.' } : false);
+  const mae = pc.banco.gravar('pacientes', 'insert', { nome: 'Sem CPF', clinica_id: CLINICA });
+  const consulta = pc.banco.gravar('agendamentos', 'insert', { paciente_id: mae.id, clinica_id: CLINICA, data_hora: '2027-02-01T12:00:00Z' });
+  await pc.ciclo();
+  const [recusa] = conflitos(pc);
+  check('regra do banco: a frase chega à pessoa', conflitos(pc).length === 1 && recusa.motivo === 'regra' && recusa.frase === 'Informe o CPF.', JSON.stringify(conflitos(pc).map((c) => [c.motivo, c.frase])));
+  let estado = null;
+  for (let i = 0; i < 3; i += 1) estado = await pc.sync.sincronizarAgora({ semEsperar: true });
+  check('…e o indicador não fica "sincronizando" à espera de uma decisão', estado.estado === 'sincronizado' && estado.conflitos === 1 && estado.pendentes === 1, JSON.stringify(estado));
+  check('a consulta espera o paciente sem virar recusa nem gastar tentativa', pendentes(pc) === 1 && pc.banco.bruto.prepare('SELECT tentativas FROM sync_outbox').get().tentativas === 0 && conflitos(pc).length === 1, pendentes(pc));
+  nuvem.recusar = () => false;
+  pc.banco.gravar('pacientes', 'update', { cpf: '123' }, mae.id);
+  check('corrigir o registro recusado tira a recusa da lista', conflitos(pc).length === 0);
+  await pc.sync.sincronizarAgora({ semEsperar: true });
+  check('…e ele sobe inteiro, com a consulta atrás', nuvem.obter('pacientes', mae.id)?.cpf === '123' && Boolean(nuvem.obter('agendamentos', consulta.id)) && pendentes(pc) === 0, pendentes(pc));
+
+  // A inclusão chegou, a resposta se perdeu, outra pessoa editou lá e esta editou aqui.
+  const perdida = pc.banco.gravar('pacientes', 'insert', { nome: 'Perdida', clinica_id: CLINICA, telefone: '1' });
+  nuvem.perderRespostaDoProximoEnvio = true;
+  await pc.ciclo();
+  nuvem.semear('pacientes', { ...nuvem.obter('pacientes', perdida.id), email: 'de-la@x.test' });
+  pc.banco.gravar('pacientes', 'update', { telefone: '2' }, perdida.id);
+  await pc.ciclo();
+  const final = nuvem.obter('pacientes', perdida.id);
+  check('resposta perdida com edição dos dois lados: ficam as duas, sem pergunta', final.telefone === '2' && final.email === 'de-la@x.test' && conflitos(pc).length === 0 && pendentes(pc) === 0, JSON.stringify([final.telefone, final.email, conflitos(pc).length]));
+
+  // Paciente excluído em outro computador com evolução escrita aqui, ainda sem subir.
+  const alvo = nuvem.semear('pacientes', paciente(4100));
+  await pc.ciclo();
+  const evolucao = pc.banco.gravar('paciente_evolucoes', 'insert', { paciente_id: alvo.id, texto: 'Texto que só existe aqui' });
+  nuvem.tabelas.get('pacientes').delete(alvo.id);
+  nuvem.tabelas.get('sync_exclusoes').set('x4100', { id: 900001, tabela: 'pacientes', linha_id: alvo.id, clinica_id: CLINICA, excluido_em: nuvem.agora() });
+  await pc.ciclo();
+  const [guardada] = conflitos(pc);
+  check('paciente excluído lá com evolução pendente aqui: o texto fica na lista', guardada?.tabela === 'paciente_evolucoes' && guardada.motivo === 'vinculo' && guardada.versao_local.texto === 'Texto que só existe aqui' && pendentes(pc) === 0, JSON.stringify(guardada?.versao_local));
+  check('…o paciente e a evolução saem da tela, e os arquivos dele também', pc.banco.obter('pacientes', alvo.id) === null && pc.banco.obter('paciente_evolucoes', evolucao.id) === null && pc.sairam.includes(alvo.id));
+  pc.banco.resolverConflito(guardada.id, 'remoto');
+  nuvem.vinculos = {};
+}
+
+/** Rede de empresa ou antivírus que põe uma página própria no lugar da resposta da nuvem. */
+async function cenarioRedeNoCaminho(nuvem) {
+  const pc = criarMaquina(nuvem, 'bloqueio');
+  await pc.ciclo();
+  const novo = pc.banco.gravar('pacientes', 'insert', { nome: 'Atrás do bloqueio', clinica_id: CLINICA });
+  pc.banco.gravar('pacientes', 'update', { telefone: '555' }, uuid(2003));
+  pc.banco.gravar('audit_log', 'insert', { acao: 'teste' });
+  const antes = pendentes(pc);
+  for (const [status, metodos] of [[200], [403], [200, ['POST', 'PATCH']], [403, ['POST', 'PATCH']]]) {
+    nuvem.paginaDaRede = { status, metodos };
+    const estado = await pc.sync.sincronizarAgora({ semEsperar: true });
+    check(`página de bloqueio com ${status}${metodos ? ' só nos envios' : ''}: nada some, nada vira recusa`, antes === 3 && pendentes(pc) === antes && !conflitos(pc).length && Boolean(pc.banco.obter('pacientes', novo.id)) && estado.estado === 'erro', JSON.stringify([pendentes(pc), conflitos(pc).length, estado.estado]));
+  }
+  nuvem.paginaDaRede = null;
+  const fim = await pc.sync.sincronizarAgora({ semEsperar: true });
+  check('…e a rede liberada, sobe tudo', fim.estado === 'sincronizado' && pendentes(pc) === 0 && Boolean(nuvem.obter('pacientes', novo.id)) && nuvem.obter('pacientes', uuid(2003)).telefone === '555' && nuvem.linhas('audit_log').some((l) => l.acao === 'teste'), JSON.stringify([fim.estado, pendentes(pc)]));
+
+  // Lista importada no site: cada paciente traz evolução mais antiga que a última leitura.
+  for (let i = 0; i < 120; i += 1) {
+    nuvem.semear('paciente_evolucoes', { id: uuid(8000 + i), paciente_id: uuid(7000 + i), texto: 'Importada' }, '2020-01-01T00:00:00+00:00');
+    nuvem.semear('pacientes', paciente(7000 + i));
+  }
+  nuvem.pedidos.length = 0;
+  await pc.ciclo();
+  const pedidos = nuvem.pedidosDe('paciente_evolucoes').length;
+  check('muitos pacientes de uma vez: o prontuário deles desce junto, em poucos pedidos', pc.banco.contar('paciente_evolucoes', { filtros: [{ col: 'texto', op: 'eq', valor: 'Importada' }] }) === 120 && pedidos <= 4, `${pc.banco.contar('paciente_evolucoes')} em ${pedidos} pedidos`);
+  for (let i = 0; i < 120; i += 1) {
+    nuvem.tabelas.get('paciente_evolucoes').delete(uuid(8000 + i));
+    nuvem.tabelas.get('pacientes').delete(uuid(7000 + i));
+  }
+}
+
+/** O relógio deste computador está errado: quem decide "o último" é a hora do servidor. */
+async function cenarioRelogio(nuvem) {
+  // A nuvem duas horas atrás: visto de lá, este computador está duas horas adiantado.
+  nuvem.adiantada = -2 * 3_600_000;
+  const pc = criarMaquina(nuvem, 'relogio');
+  const alvo = nuvem.semear('pacientes', paciente(4200, { nome: 'Antes' }), textoDeMicros((Date.now() + nuvem.adiantada - 60_000) * 1000));
+  await pc.ciclo();
+  pc.banco.gravar('pacientes', 'update', { nome: 'Daqui' }, alvo.id);
+  await esperar(1_200);
+  nuvem.semear('pacientes', { ...alvo, nome: 'De lá, depois' }, textoDeMicros((Date.now() + nuvem.adiantada) * 1000));
+  await pc.ciclo();
+  check('relógio adiantado não ganha de quem editou depois', nuvem.obter('pacientes', alvo.id).nome === 'De lá, depois' && conflitos(pc)[0]?.escolhido === 'remoto', nuvem.obter('pacientes', alvo.id).nome);
+  check('a diferença do relógio é medida', Math.abs(pc.sync.desvio() + 2 * 3_600_000) < 1_500, pc.sync.desvio());
+  nuvem.adiantada = 0;
+}
+
+/** Ana e Caio trabalham na clínica 17 (ele sem ver a ficha); Bia, só na 18. Os três usam o mesmo computador. */
+async function cenarioPessoas(nuvem) {
+  const [ANA, BIA, CAIO] = ['a', 'b', 'c'].map((letra) => `00000000-0000-4000-8000-00000000000${letra}`);
+  const OUTRA = 18;
+  const soFicha = new Set(['paciente_evolucoes', 'paciente_anamneses', 'paciente_documentos']);
+  const daClinica = (tabela, linha) => (tabela === 'clinicas' ? linha.id : linha.clinica_id ?? nuvem.obter('pacientes', linha.paciente_id)?.clinica_id);
+  nuvem.enxerga = (quem, tabela, linha) => {
+    if (!nuvem.acesso.has(quem) || ['profissionais', 'sync_exclusoes'].includes(tabela)) return true;
+    const modulos = nuvem.acesso.get(quem).clinicas[daClinica(tabela, linha)];
+    return Boolean(modulos) && (!soFicha.has(tabela) || modulos.includes('*') || modulos.includes('ficha_paciente'));
+  };
+  nuvem.recusar = (tabela, linha, metodo, quem) => nuvem.acesso.has(quem) && !nuvem.enxerga(quem, tabela, linha);
+  nuvem.acesso.set(ANA, { ativo: true, clinicas: { [CLINICA]: ['*'] } });
+  nuvem.acesso.set(BIA, { ativo: true, clinicas: { [OUTRA]: ['*'] } });
+  nuvem.acesso.set(CAIO, { ativo: true, clinicas: { [CLINICA]: ['agenda'] } });
+  for (const [id, quem, nome] of [[71, ANA, 'Ana'], [72, BIA, 'Bia'], [73, CAIO, 'Caio']]) nuvem.semear('profissionais', { id, user_id: quem, nome, ativo: true });
+  nuvem.semear('clinicas', { id: CLINICA, nome: 'Centro' });
+  nuvem.semear('clinicas', { id: OUTRA, nome: 'Praia' });
+  nuvem.semear('pacientes', paciente(4301, { clinica_id: OUTRA, nome: 'Da Praia' }));
+  nuvem.semear('paciente_evolucoes', { id: uuid(4302), paciente_id: uuid(2001), texto: 'Evolução antiga' });
+
+  const pc = criarMaquina(nuvem, 'dividido', null, ANA);
+  await pc.ciclo();
+  const doCentro = pc.banco.contar('pacientes');
+  check('cada pessoa recebe só o que é das clínicas dela', doCentro > 0 && !pc.banco.obter('pacientes', uuid(4301)) && pc.banco.contar('paciente_evolucoes') === 1);
+
+  // Ana trabalha sem internet e vai embora antes de a conexão voltar.
+  nuvem.foraDoAr = true;
+  const consulta = pc.banco.gravar('agendamentos', 'insert', { paciente_id: uuid(2001), clinica_id: CLINICA, data_hora: '2027-03-01T12:00:00Z' });
+  const evolucao = pc.banco.gravar('paciente_evolucoes', 'insert', { paciente_id: uuid(2001), texto: 'Escrita sem internet' });
+  nuvem.foraDoAr = false;
+  await pc.entrar(BIA);
+  check('Bia entra: nada do Centro fica no computador', pc.banco.clinicasComDados().every((id) => id === OUTRA) && pc.banco.contar('paciente_evolucoes') === 0, pc.banco.clinicasComDados().join());
+  check('…o WhatsApp do Centro não é desligado, porque Ana ainda entra lá', pc.perdeu.length === 1 && pc.perdeu[0].definitivo === false && pc.perdeu[0].manterFila === true, JSON.stringify(pc.perdeu.map((p) => p.definitivo)));
+  let estado = await pc.ciclo();
+  check('…o trabalho da Ana espera, e a tela diz de quem é', pendentes(pc) === 2 && !nuvem.obter('agendamentos', consulta.id) && estado.pendentes === 0 && JSON.stringify(estado.outros) === JSON.stringify([{ nome: 'Ana', enviar: 2, conferir: 0 }]), JSON.stringify(estado.outros));
+  check('…e Bia trabalha normalmente', estado.estado === 'sincronizado' && pc.banco.obter('pacientes', uuid(4301))?.nome === 'Da Praia', estado.estado);
+
+  await pc.entrar(CAIO);
+  // Enquanto Caio usa o computador, alguém escreve no site uma evolução que ele não enxerga.
+  nuvem.semear('paciente_evolucoes', { id: uuid(4303), paciente_id: uuid(2002), texto: 'Escrita no site com Caio logado' });
+  estado = await pc.ciclo();
+  check('Caio, da mesma clínica, envia a consulta que a Ana deixou', Boolean(nuvem.obter('agendamentos', consulta.id)));
+  check('…a evolução ele não pode enviar: espera a Ana, sem virar recusa', !nuvem.obter('paciente_evolucoes', evolucao.id) && pendentes(pc) === 1 && conflitos(pc).length === 0 && estado.outros[0]?.enviar === 1, JSON.stringify(estado.outros));
+  check('…e não aparece na tela dele', pc.banco.contar('pacientes') === doCentro && !pc.banco.obter('paciente_evolucoes', uuid(4303)));
+
+  await pc.entrar(ANA);
+  check('Ana volta: o que ela escreveu está na tela antes mesmo de subir', pc.banco.obter('paciente_evolucoes', evolucao.id)?.texto === 'Escrita sem internet');
+  estado = await pc.ciclo();
+  check('…sobe com o login dela', nuvem.obter('paciente_evolucoes', evolucao.id)?.texto === 'Escrita sem internet' && pendentes(pc) === 0 && estado.estado === 'sincronizado', `${pendentes(pc)} ${estado.estado}`);
+  check('…e ela recebe o que apareceu enquanto Caio usava', pc.banco.obter('paciente_evolucoes', uuid(4303))?.texto === 'Escrita no site com Caio logado');
+
+  // O WhatsApp do Centro continua ligado com a Bia no computador: a mensagem não é dela.
+  await pc.entrar(BIA);
+  await pc.ciclo();
+  const mensagem = pc.banco.gravar('whatsapp_mensagens', 'insert', { clinica_id: CLINICA, texto: 'Chegou com a Bia logada' });
+  await pc.ciclo();
+  await pc.sync.trocouDePessoa();
+  estado = await pc.ciclo();
+  check('mensagem do WhatsApp de outra clínica espera, sem virar recusa de quem está aqui', !conflitos(pc).length && pendentes(pc) === 1 && !nuvem.obter('whatsapp_mensagens', mensagem.id) && pc.banco.clinicasComDados().join() === String(OUTRA), JSON.stringify([conflitos(pc).length, pendentes(pc), pc.banco.clinicasComDados()]));
+  await pc.entrar(ANA);
+  await pc.ciclo();
+  check('…e sobe quando alguém daquela clínica entra', nuvem.obter('whatsapp_mensagens', mensagem.id)?.texto === 'Chegou com a Bia logada' && pendentes(pc) === 0);
+
+  // Entrou e a nuvem parou de responder antes de dizer o que a pessoa pode ver.
+  nuvem.foraDoAr = true;
+  await pc.entrar(BIA);
+  check('nuvem sem resposta na entrada: vale o último acesso dela neste computador', pc.sync.acessoPronto() && !pc.banco.clinicasComDados().includes(CLINICA));
+  await pc.entrar('00000000-0000-4000-8000-00000000000d');
+  check('…quem nunca usou este computador não vê nada até ela responder', !pc.sync.acessoPronto());
+  nuvem.foraDoAr = false;
+  await pc.entrar(ANA);
+  await pc.ciclo();
+  check('…e com a resposta tudo volta', pc.sync.acessoPronto() && pc.banco.contar('pacientes') === doCentro, `${pc.banco.contar('pacientes')} de ${doCentro}`);
+
+  // Computador que a versão anterior deixou com os dados da Ana: ela não anotava de quem era nada.
+  const deAntes = criarMaquina(nuvem, 'deantes', null, ANA);
+  await deAntes.ciclo();
+  const semDono = deAntes.banco.gravar('tarefas', 'insert', { clinica_id: CLINICA, titulo: 'da versão anterior' });
+  deAntes.banco.bruto.exec("UPDATE sync_outbox SET usuario_id = NULL; DELETE FROM sync_meta WHERE chave LIKE 'acesso%'; DELETE FROM sync_posicoes");
+  deAntes.banco.fechar();
+  nuvem.foraDoAr = true;
+  const atualizado = criarMaquina(nuvem, 'deantes', deAntes.arquivo, ANA);
+  check('recém-atualizado e sem internet: quem já usava continua trabalhando', atualizado.sync.acessoPronto());
+  await atualizado.entrar(BIA);
+  check('…outra pessoa não vê nada antes de a nuvem responder', !atualizado.sync.acessoPronto());
+  nuvem.foraDoAr = false;
+  estado = await atualizado.ciclo();
+  check('…depois vê só o que é dela, e o que não diz de quem é espera alguém da clínica', atualizado.sync.acessoPronto() && atualizado.banco.clinicasComDados().join() === String(OUTRA) && pendentes(atualizado) === 1 && !conflitos(atualizado).length && JSON.stringify(estado.outros) === JSON.stringify([{ nome: null, enviar: 1, conferir: 0 }]), JSON.stringify([atualizado.banco.clinicasComDados(), pendentes(atualizado), estado.outros]));
+  await atualizado.entrar(CAIO);
+  await atualizado.ciclo();
+  check('…e sobe com ela', nuvem.obter('tarefas', semDono.id)?.titulo === 'da versão anterior' && pendentes(atualizado) === 0);
+  nuvem.tabelas.get('tarefas').delete(semDono.id);
+
+  // Enquanto Bia usa o computador, um registro que a Ana editou sem internet é excluído no site.
+  const excluida = nuvem.semear('tarefas', { id: uuid(4305), clinica_id: CLINICA, titulo: 'da Ana' });
+  // …e um paciente que tem um aviso de saída antigo (mudou de unidade e voltou) recebe uma correção.
+  const mudou = nuvem.semear('pacientes', paciente(4306, { telefone: '1' }));
+  nuvem.tabelas.get('sync_exclusoes').set('x4306', { id: 900002, tabela: 'pacientes', linha_id: mudou.id, clinica_id: OUTRA, excluido_em: textoDeMicros(micros(mudou.updated_at) - 1_000_000) });
+  await pc.ciclo();
+  nuvem.foraDoAr = true;
+  pc.banco.gravar('tarefas', 'update', { titulo: 'da Ana, editada' }, excluida.id);
+  pc.banco.gravar('pacientes', 'update', { telefone: '2' }, mudou.id);
+  nuvem.foraDoAr = false;
+  await pc.entrar(BIA);
+  await pc.ciclo();
+  nuvem.tabelas.get('tarefas').delete(excluida.id);
+  await esperar(1_100);
+  nuvem.tabelas.get('sync_exclusoes').set('x4305', { id: 900003, tabela: 'tarefas', linha_id: excluida.id, clinica_id: CLINICA, excluido_em: nuvem.agora() });
+  await pc.entrar(ANA);
+  await pc.ciclo();
+  await pc.ciclo();
+  const [daAna] = conflitos(pc);
+  check('excluído no site enquanto a edição esperava a dona voltar: ela fica sabendo', conflitos(pc).length === 1 && daAna.linha_id === excluida.id && daAna.versao_local?.titulo === 'da Ana, editada', JSON.stringify(conflitos(pc).map((c) => [c.tabela, c.versao_local?.titulo])));
+  check('aviso de exclusão antigo não derruba o paciente que voltou, nem a correção dele', nuvem.obter('pacientes', mudou.id).telefone === '2' && pc.banco.obter('pacientes', mudou.id)?.telefone === '2');
+  pc.banco.resolverConflito(daAna.id, 'remoto');
+
+  // Troca de pessoa com a leitura da anterior no ar.
+  nuvem.semear('pacientes', paciente(4304, { nome: 'Chegou no meio' }));
+  nuvem.aoPedir = (metodo, tabela) => {
+    if (tabela === 'pacientes') pc.pessoa = BIA;
+  };
+  await pc.ciclo();
+  nuvem.aoPedir = () => {};
+  check('troca no meio do ciclo: o que vinha para a anterior não é gravado', pc.banco.obter('pacientes', uuid(4304)) === null);
+  check('…nem conta como lido pela nova', pc.banco.bruto.prepare("SELECT COUNT(*) AS n FROM sync_posicoes WHERE usuario = ? AND tabela = 'pacientes' AND posicao LIKE ?").get(BIA, `%${uuid(4304)}%`).n === 0);
+  await pc.entrar(ANA);
+  await pc.ciclo();
+  check('…e Ana recebe quando volta', pc.banco.obter('pacientes', uuid(4304))?.nome === 'Chegou no meio');
+
+  // Acesso retirado, com trabalho que não chegou a subir.
+  nuvem.foraDoAr = true;
+  pc.banco.gravar('pacientes', 'update', { telefone: 'não subiu' }, uuid(2001));
+  nuvem.foraDoAr = false;
+  const acessoDaAna = nuvem.acesso.get(ANA);
+  nuvem.acesso.set(ANA, { ativo: true, clinicas: { [OUTRA]: ['agenda'] } });
+  nuvem.recusar = () => ({ status: 503, message: 'fora' });
+  pc.perdeu.length = 0;
+  await pc.entrar(ANA);
+  check('acesso retirado: a primeira resposta sozinha não apaga nada', pc.banco.contar('pacientes') > 1 && pc.perdeu.length === 0);
+  await pc.ciclo();
+  check('…a segunda igual tira a clínica do computador', pc.banco.clinicasComDados().join() === String(OUTRA) && pc.perdeu[0]?.clinicaId === CLINICA, pc.banco.clinicasComDados().join());
+  const [aviso] = conflitos(pc);
+  check('…a pessoa é avisada do que não chegou a subir', aviso?.resolucao === 'aviso' && aviso.motivo === 'acesso_retirado' && aviso.versao_local.nome === 'Centro' && aviso.versao_local.descartadas.pacientes === 1, JSON.stringify(aviso?.versao_local));
+  check('…e disputa já resolvida daquela clínica também sai', pc.banco.bruto.prepare('SELECT COUNT(*) AS n FROM sync_conflitos WHERE CAST(clinica_id AS INTEGER) = ? AND resolvido_em IS NOT NULL').get(CLINICA).n === 0);
+  const bruto = fs.readFileSync(pc.arquivo);
+  check('…e o nome dos pacientes não fica no arquivo', !bruto.includes('Chegou no meio') && !bruto.includes('Escrita sem internet'));
+  nuvem.recusar = () => false;
+  nuvem.acesso.set(ANA, acessoDaAna);
+  await pc.ciclo();
+  await pc.entrar(ANA);
+  await pc.ciclo();
+  check('acesso devolvido: a clínica desce inteira de novo', pc.banco.contar('pacientes') === doCentro + 2, `${pc.banco.contar('pacientes')} de ${doCentro + 2}`);
+
+  // Conta desligada pela clínica.
+  nuvem.acesso.set(ANA, { ativo: false, clinicas: {} });
+  await pc.entrar(ANA);
+  await pc.entrar(ANA);
+  check('conta desligada: sai tudo do computador e a sessão fecha', pc.desligada && pc.banco.contar('pacientes') === 0);
+  nuvem.enxerga = () => true;
+}
+
 // ---------------------------------------------------------------------- roda
-const maquinas = [];
-const nuvem = await criarNuvem();
-let falhaGeral = null;
-try {
+await rodar('SINCRONIZAÇÃO (nuvem de mentira)', async (novaNuvem) => {
+  const nuvem = await novaNuvem();
   const { a, b } = await cenarioCopiaInicial(nuvem);
-  maquinas.push(a, b);
   await cenarioSemInternet(nuvem, a);
   await cenarioConflito(nuvem, a, b);
   await cenarioExclusao(nuvem, a, b);
   await cenarioRecusa(nuvem, a);
-  maquinas.push(await cenarioColunas(nuvem));
-  check('toda chamada à nuvem levou só a chave pública e o JWT do usuário', nuvem.credenciaisErradas === 0 && nuvem.pedidos.length > 0, nuvem.credenciaisErradas);
-} catch (err) {
-  falhaGeral = err;
-} finally {
-  for (const maquina of maquinas) {
-    try {
-      maquina.banco.fechar();
-    } catch {
-      /* já fechado */
-    }
-  }
-  await nuvem.fechar();
-  for (const pasta of pastas) {
-    try {
-      fs.rmSync(pasta, { recursive: true, force: true });
-    } catch {
-      /* arquivo ainda em uso no Windows: a pasta temporária fica para o sistema limpar */
-    }
-  }
-}
-
-console.log = consoleOriginal.log;
-console.error = consoleOriginal.error;
-
-console.log('\n=== SINCRONIZAÇÃO (nuvem de mentira) ===');
-let falhas = 0;
-for (const r of resultados) {
-  if (!r.ok) falhas += 1;
-  console.log(`${r.ok ? 'OK  ' : 'FALHA'} ${r.nome}${r.detalhe && !r.ok ? `  → ${r.detalhe}` : ''}`);
-}
-if (falhaGeral) {
-  falhas += 1;
-  console.log(`FALHA o teste parou no meio: ${falhaGeral instanceof Error ? falhaGeral.stack : falhaGeral}`);
-}
-if (falhas) {
-  console.log('\n--- log do motor ---');
-  console.log(logCapturado.slice(-60).join('\n'));
-}
-console.log(`\n${resultados.length - (falhaGeral ? falhas - 1 : falhas)}/${resultados.length} verificações OK`);
-process.exit(falhas ? 1 : 0);
+  await cenarioColunas(nuvem);
+  await cenarioVersaoAnterior(nuvem);
+  await cenarioBancoDanificado(nuvem);
+  await cenarioNuvemAntiga(nuvem);
+  await cenarioDependencia(nuvem);
+  await cenarioRedeNoCaminho(nuvem);
+  await cenarioRelogio(nuvem);
+  await cenarioPessoas(nuvem);
+});

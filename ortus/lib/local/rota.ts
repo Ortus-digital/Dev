@@ -38,6 +38,8 @@ export function exigirCorpoJson(req: Request): NextResponse | null {
 type OpcoesGuarda = {
   /** A rota lê o corpo da requisição: exige `Content-Type: application/json`. */
   json?: boolean;
+  /** A rota não mostra dado da clínica (sincronizar, estado do backup): atende antes de o acesso ser conferido. */
+  semDados?: boolean;
 };
 
 /** 404 fora do aplicativo; 403 para quem não é a janela do aplicativo; 415 para corpo que não é JSON. */
@@ -45,13 +47,25 @@ export function exigirJanelaLocal(req: Request, opcoes: OpcoesGuarda = {}): Next
   return negarForaDoDesktop() ?? recusarForaDaJanela(req) ?? (opcoes.json ? exigirCorpoJson(req) : null);
 }
 
+const FORA_DO_COMPUTADOR = 'Isto não fica guardado neste computador. Conecte-se à internet e tente de novo.';
+/** Códigos com que a tela decide alguma coisa. O texto que vem com eles é do SQLite e não vai junto. */
+const CODIGOS_DA_TELA = new Set(['23505', '42703']);
+
 /**
- * Falha inesperada numa rota local. O detalhe (que pode trazer texto do
- * SQLite ou da nuvem) vai para o log do programa; a tela recebe a frase fixa.
+ * Falha numa rota local. Regra do Ortus (P0001) é frase escrita para a pessoa e
+ * vai como está. De resto, o detalhe (que pode trazer texto do SQLite ou da
+ * nuvem) fica no log do programa e a tela recebe a frase fixa.
  */
 export async function falhaLocal(origem: string, err: unknown): Promise<NextResponse> {
+  const { status = 500, codigo } = (err ?? {}) as { status?: number; codigo?: string };
+  const semCache = { 'Cache-Control': 'no-store' };
+  if (codigo === 'P0001') return NextResponse.json({ erro: (err as Error).message, codigo }, { status, headers: semCache });
+  if (codigo === 'fora_do_computador') return NextResponse.json({ erro: FORA_DO_COMPUTADOR, codigo }, { status: 404, headers: semCache });
   await registrarFalha({ origem }, err);
-  return NextResponse.json({ erro: ERRO_INTERNO }, { status: 500, headers: { 'Cache-Control': 'no-store' } });
+  return NextResponse.json(
+    { erro: ERRO_INTERNO, ...(codigo && CODIGOS_DA_TELA.has(codigo) ? { codigo } : {}) },
+    { status: codigo === '23505' ? 409 : 500, headers: semCache },
+  );
 }
 
 function tokenDoCabecalho(req: Request): string {
@@ -95,6 +109,14 @@ export async function exigirSessaoLocal(
   const sessao = await lerSessaoLocal();
   if (!sessao?.access_token) {
     return { resposta: NextResponse.json({ erro: 'Nenhuma sessão local. Conecte-se à internet e entre uma vez.' }, { status: 401 }) };
+  }
+  if (sessao.precisa_entrar) {
+    return { resposta: NextResponse.json({ erro: 'Seu acesso foi encerrado ou a senha mudou. Entre de novo.' }, { status: 401 }) };
+  }
+
+  // Outra pessoa acabou de entrar neste computador: até a nuvem dizer o que ela pode ver, nada é mostrado.
+  if (sessao.acesso_pronto === false && !opcoes.semDados) {
+    return { resposta: NextResponse.json({ erro: 'Conferindo o seu acesso. Espere alguns segundos e tente de novo.', codigo: 'P0001' }, { status: 503 }) };
   }
 
   // Sem token: o access token do Supabase venceu e a máquina está sem internet.

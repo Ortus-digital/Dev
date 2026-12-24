@@ -16,7 +16,14 @@ const log = require('./log.cjs');
  *   sobrevive à atualização do programa.
  * - Fechar o programa NÃO desloga: só mata o processo. O logout de verdade
  *   só acontece quando o usuário escolhe "Desconectar" na tela.
+ * - Se o processo cair, volta sozinho enquanto o programa estiver aberto: a
+ *   espera começa em 2 segundos e dobra até 5 minutos.
  */
+
+const PRIMEIRA_ESPERA_MS = 2_000;
+const MAIOR_ESPERA_MS = 5 * 60_000;
+/** De pé por este tempo, a próxima queda é tratada como a primeira. */
+const FIRME_MS = 5 * 60_000;
 
 function requisitar(porta, caminho, { metodo = 'GET', segredo, timeoutMs = 8_000 } = {}) {
   return new Promise((resolve, reject) => {
@@ -78,11 +85,14 @@ async function esperarSaude(porta, timeoutMs = 60_000) {
  * @param {string} ctx.raiz
  * @param {boolean} ctx.desenvolvimento
  * @param {Record<string,string>} ctx.env
+ * @param {(pid: number) => void} [ctx.aoAbrir]   número do processo que acabou de abrir
+ * @param {(pid: number) => void} [ctx.aoFechar]  o mesmo número, quando ele termina
  */
 function criarServicoWhatsapp(ctx) {
   let filho = null;
   let parado = false;
-  let tentativas = 0;
+  let quedas = 0;
+  let religar = null;
 
   function script() {
     const dev = path.join(ctx.raiz, 'services', 'whatsapp', 'server.mjs');
@@ -166,30 +176,41 @@ function ehExecutavelChrome(nome) {
     // ambiente do Windows traga a chave do modo exposto (servidor de VM).
     delete env.WHATSAPP_GATEWAY_EXPOSE;
 
-    filho = spawn(process.execPath, [arquivo], {
+    const este = spawn(process.execPath, [arquivo], {
       cwd,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
-    filho.stdout.on('data', (dado) => log.info(`whatsapp: ${String(dado).trimEnd()}`));
-    filho.stderr.on('data', (dado) => log.aviso(`whatsapp: ${String(dado).trimEnd()}`));
-    filho.on('exit', (codigo) => {
-      log.aviso(`whatsapp: saiu (código ${codigo})`);
-      filho = null;
-      if (parado || tentativas >= 4) return;
-      tentativas += 1;
-      setTimeout(() => {
-        if (!parado) iniciar();
-      }, 2000);
+    filho = este;
+    const abriuEm = Date.now();
+    if (este.pid) ctx.aoAbrir?.(este.pid);
+    este.stdout.on('data', (dado) => log.info(`whatsapp: ${String(dado).trimEnd()}`));
+    este.stderr.on('data', (dado) => log.aviso(`whatsapp: ${String(dado).trimEnd()}`));
+
+    let terminou = false;
+    const aoTerminar = (descricao) => {
+      // Processo que nem chega a abrir avisa por `error`, sem `exit`.
+      if (terminou) return;
+      terminou = true;
+      log.aviso(`whatsapp: saiu (${descricao})`);
+      if (este.pid) ctx.aoFechar?.(este.pid);
+      if (filho === este) filho = null;
+      if (parado) return;
+      quedas = Date.now() - abriuEm >= FIRME_MS ? 1 : quedas + 1;
+      const espera = Math.min(PRIMEIRA_ESPERA_MS * 2 ** (quedas - 1), MAIOR_ESPERA_MS);
+      religar = setTimeout(() => {
+        if (!parado) void iniciar();
+      }, espera);
+    };
+    este.on('exit', (codigo) => aoTerminar(`código ${codigo}`));
+    este.on('error', (err) => {
+      log.erro('whatsapp: falha ao iniciar', err);
+      aoTerminar('não abriu');
     });
-    filho.on('error', (err) => log.erro('whatsapp: falha ao iniciar', err));
 
     log.info(`whatsapp: iniciando em http://127.0.0.1:${ctx.porta}`);
-    return esperarSaude(ctx.porta).then(() => {
-      tentativas = 0;
-      return true;
-    }).catch((err) => {
+    return esperarSaude(ctx.porta).then(() => true).catch((err) => {
       log.erro('whatsapp: não subiu', err);
       return false;
     });
@@ -198,6 +219,7 @@ function ehExecutavelChrome(nome) {
   /** Encerra o processo sem deslogar (a sessão fica no disco). */
   function parar() {
     parado = true;
+    clearTimeout(religar);
     if (!filho) return;
     const alvo = filho;
     filho = null;
@@ -218,6 +240,8 @@ function ehExecutavelChrome(nome) {
       const { status } = await requisitar(ctx.porta, `/sessoes/${encodeURIComponent(clinicaId)}`, {
         metodo: 'DELETE',
         segredo: ctx.segredo,
+        // Sair da conta, fechar o navegador e apagar a pasta da sessão leva mais que uma consulta comum.
+        timeoutMs: 60_000,
       });
       return status >= 200 && status < 300;
     } catch (err) {

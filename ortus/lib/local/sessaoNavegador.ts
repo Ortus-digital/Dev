@@ -1,6 +1,13 @@
 import { isAuthRetryableFetchError } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase';
 import { salvarSessaoCache, type SessaoCache } from '@/lib/local/cliente';
+import { NO_APLICATIVO } from '@/lib/local/renovacao';
+
+// O programa renovou o login sozinho (ou ele acabou): a janela pergunta e passa a usar o mesmo. É o que faz
+// Conversas, TV e Google funcionarem na hora em que a internet volta.
+if (NO_APLICATIVO && typeof window !== 'undefined') {
+  window.addEventListener('ortus:login-renovado', () => { void supabase.auth.refreshSession(); });
+}
 
 export type SessaoRestaurada = {
   access_token: string;
@@ -53,8 +60,8 @@ function sessaoNavegadorValida(): boolean {
 export function gravarSessaoNoNavegador(sessao: SessaoRestaurada): void {
   if (typeof localStorage === 'undefined') return;
   const agora = Math.floor(Date.now() / 1000);
-  const real = Number(sessao.expires_at || 0);
-  const expira = real > agora + 180 ? real : agora + 12 * 60 * 60;
+  // Vencida continua vencida: o cliente do Supabase pede a renovação, e no aplicativo quem responde é o programa.
+  const expira = Math.max(Number(sessao.expires_at || 0), agora + 1);
   const payload = {
     access_token: sessao.access_token,
     refresh_token: sessao.refresh_token,
@@ -73,7 +80,7 @@ export function gravarSessaoNoNavegador(sessao: SessaoRestaurada): void {
   localStorage.setItem(chaveSessaoSupabase(), JSON.stringify(payload));
 }
 
-/** Copia a sessão do userData para o navegador quando o token da tela venceu. */
+/** Põe no navegador o login que o programa guarda, em dia, quando o da tela venceu ou não existe. */
 export async function prepararSessaoLocal(): Promise<boolean> {
   if (sessaoNavegadorValida()) return true;
   try {
@@ -109,8 +116,10 @@ async function entrarOffline(email: string, senha: string): Promise<EntradaDeskt
   return { user: data.session.user, session: data.session, online: false };
 }
 
+/** O login de quem acabou de entrar com a senha, para o programa guardar. */
 function cacheDe(session: EntradaDesktop['session'], userId: string): SessaoCache {
   return {
+    entrou: true,
     access_token: session.access_token,
     refresh_token: session.refresh_token,
     expires_at: session.expires_at,

@@ -20,12 +20,19 @@ import { fileURLToPath } from 'node:url';
 
 const raiz = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const destino = path.join(raiz, 'build', 'chromium');
-const cli = path.join(raiz, 'services', 'whatsapp', 'node_modules', '.bin', process.platform === 'win32' ? 'puppeteer.cmd' : 'puppeteer');
 
-if (!fs.existsSync(cli)) {
-  console.error('Puppeteer não encontrado. Rode antes: npm --prefix services/whatsapp ci');
-  process.exit(1);
+/** O programa do Puppeteer, para rodar com o próprio Node: o atalho `.cmd` do Windows não abre por spawn. */
+function programaDoPuppeteer() {
+  const pacote = path.join(raiz, 'services', 'whatsapp', 'node_modules', 'puppeteer');
+  try {
+    const { bin } = JSON.parse(fs.readFileSync(path.join(pacote, 'package.json'), 'utf8'));
+    return path.join(pacote, typeof bin === 'string' ? bin : bin.puppeteer);
+  } catch {
+    console.error('Puppeteer não encontrado. Rode antes: npm --prefix services/whatsapp ci');
+    process.exit(1);
+  }
 }
+const cli = programaDoPuppeteer();
 
 fs.mkdirSync(destino, { recursive: true });
 
@@ -39,7 +46,7 @@ const argumento = process.argv.find((a) => a.startsWith('--plataforma='));
 const plataforma = argumento ? argumento.split('=')[1] : process.argv.includes('--atual') ? plataformaAtual() : plataformaAtual();
 
 console.log(`Baixando Chrome ${plataforma} para build/chromium…`);
-const resultado = spawnSync(cli, ['browsers', 'install', 'chrome@stable', '--platform', plataforma, '--path', destino], {
+const resultado = spawnSync(process.execPath, [cli, 'browsers', 'install', 'chrome@stable', '--platform', plataforma, '--path', destino], {
   stdio: 'inherit',
   cwd: raiz,
 });

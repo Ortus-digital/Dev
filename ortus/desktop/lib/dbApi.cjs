@@ -64,17 +64,107 @@ function responder(res, status, dados) {
   res.end(corpo);
 }
 
+/** Erro que a tela sabe explicar leva o código junto; disco cheio a pessoa resolve sozinha. */
+function comoResposta(err) {
+  if (err?.code === 'SQLITE_FULL') {
+    return { status: 507, corpo: { erro: 'O disco deste computador está cheio. Libere espaço e tente de novo.', codigo: 'P0001' } };
+  }
+  const status = err && typeof err === 'object' && 'status' in err ? Number(err.status) : 500;
+  return { status, corpo: { erro: err instanceof Error ? err.message : 'Falha na API de dados.', ...(err?.codigo ? { codigo: err.codigo } : {}) } };
+}
+
+/** O que cada endereço faz: recebe o corpo e a URL, devolve o que vai na resposta. */
+function montarRotas(ctx) {
+  const reservas = () => {
+    if (ctx.reservas) return ctx.reservas;
+    throw Object.assign(new Error('Reserva de mensagens indisponível.'), { status: 501 });
+  };
+  const ytMusic = () => {
+    if (ctx.ytMusic) return ctx.ytMusic;
+    throw Object.assign(new Error('Player do YouTube Music indisponível.'), { status: 501 });
+  };
+  /** Começa a subir já, sem fazer a tela esperar o envio. */
+  const subirArquivos = () => void ctx.arquivos.rodar().catch((err) => log.aviso('api-dados: envio de arquivos', err));
+
+  return {
+    'GET /esquema': () => ({ tabelas: TABELAS, ordem: ORDEM_SYNC }),
+    'GET /estatisticas': () => ctx.banco.estatisticas(),
+
+    // `daPessoa`: quem pede é a tela, e só vê o que a pessoa que está no computador veria no site.
+    'POST /consulta': ({ tabela, filtros, ordem, limite, offset, daPessoa }) => ({
+      dados: ctx.banco.consultar(tabela, { filtros: filtros || [], ordem: ordem || [], limite, offset, daPessoa: daPessoa === true }),
+    }),
+    'POST /contar': ({ tabela, filtros, daPessoa }) => ({ total: ctx.banco.contar(tabela, { filtros: filtros || [], daPessoa: daPessoa === true }) }),
+    'POST /gravar': ({ tabela, op, dados, id }) => ({ dados: ctx.banco.gravar(tabela, op || 'insert', dados || {}, id) }),
+    // Uma lista, ou todas as linhas que batem com o filtro: a busca e a gravação são uma transação só.
+    'POST /gravar-varias': (corpo) => ({ dados: ctx.banco.gravarPedido(corpo) }),
+    'POST /lote': ({ operacoes }) => ({ dados: ctx.banco.gravarLote(Array.isArray(operacoes) ? operacoes : []) }),
+
+    'GET /sync/estado': () => ctx.estadoSync(),
+    'POST /sync/agora': () => ctx.sincronizarAgora(),
+    'GET /sync/conflitos': () => ({ dados: ctx.banco.listarConflitos() }),
+    'POST /sync/resolver': ({ id, escolha }) => {
+      const fim = ctx.banco.resolverConflito(id, escolha === 'remoto' ? 'remoto' : 'local');
+      return { ok: true, voltou: fim === 'voltou' };
+    },
+    'POST /bootstrap': () => ctx.bootstrap(),
+
+    // `acesso_pronto`: falso enquanto o que está no computador ainda é da pessoa que usava antes.
+    'GET /sessao': () => {
+      const sessao = ctx.login.ler();
+      return { dados: sessao && { ...sessao, acesso_pronto: ctx.acessoPronto() } };
+    },
+    // `null` = sair. Qualquer outra coisa entra pela mesma porta de quem guarda o login.
+    'POST /sessao': async ({ dados }) => {
+      if (dados) await ctx.guardarSessao(dados);
+      else ctx.login.gravar(null);
+      return { ok: true };
+    },
+    'POST /sessao/renovar': () => ctx.login.renovarParaJanela(),
+
+    'GET /arquivos/fila': () => ({ dados: ctx.arquivos.listar() }),
+    'POST /arquivos/fila': ({ caminho, op, tipo }) => {
+      ctx.arquivos.enfileirar({ caminho, op, tipo });
+      subirArquivos();
+      return { ok: true };
+    },
+    'POST /arquivos/tentar': ({ caminho }) => {
+      ctx.arquivos.tentarDeNovo(caminho || null);
+      subirArquivos();
+      return { ok: true };
+    },
+    'POST /arquivos/desistir': async ({ caminho }) => {
+      await ctx.arquivos.desistir(String(caminho || ''));
+      return { ok: true };
+    },
+    'POST /arquivos/buscar': async ({ caminho, versao }) => ({ ok: await ctx.arquivos.buscar(caminho, versao || null) }),
+
+    // Quem chama é o serviço do WhatsApp: a reserva na nuvem precisa do login, que só o processo principal tem.
+    'POST /whatsapp/reservar': ({ clinica_id: clinica, chave, dados }) => reservas().reservarEnvio(Number(clinica), String(chave), dados || {}),
+    'POST /whatsapp/reservar-agendada': ({ clinica_id: clinica, id }) => reservas().reservarAgendada(Number(clinica), id),
+    'GET /whatsapp/outro': (_corpo, url) => ({ outro: reservas().outroComputadorManda(Number(url.searchParams.get('clinica'))) }),
+
+    'GET /ytmusic': () => ytMusic().estado(),
+    'POST /ytmusic': (corpo) => ytMusic().executar(corpo.acao, corpo),
+  };
+}
+
 /**
  * @param {object} ctx
  * @param {object} ctx.banco        instância de criarBanco()
  * @param {string} ctx.segredo
+ * @param {object} ctx.login        instância de criarLogin()
+ * @param {object} ctx.arquivos     instância de criarArquivos()
+ * @param {object} [ctx.reservas]   instância de criarReservaWhatsapp()
+ * @param {object} [ctx.ytMusic]
+ * @param {(dados: object) => Promise<void>} ctx.guardarSessao  a pessoa entrou, ou a tela tem um login mais novo
+ * @param {() => boolean} ctx.acessoPronto  o que está no computador já é só o que esta pessoa pode ver?
  * @param {() => object} ctx.estadoSync  snapshot do motor de sincronização
  * @param {() => Promise<any>} ctx.sincronizarAgora
- * @param {(dados: object) => void} ctx.salvarSessao
- * @param {() => object|null} ctx.lerSessao
  * @param {() => Promise<object>} ctx.bootstrap
  */
 function criarApiDados(ctx) {
+  const rotas = montarRotas(ctx);
   const servidor = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url || '/', 'http://127.0.0.1');
@@ -101,115 +191,17 @@ function criarApiDados(ctx) {
         return;
       }
 
-      if (req.method === 'GET' && url.pathname === '/esquema') {
-        responder(res, 200, { tabelas: TABELAS, ordem: ORDEM_SYNC });
+      const pedido = `${req.method} ${url.pathname}`;
+      if (!Object.prototype.hasOwnProperty.call(rotas, pedido)) {
+        responder(res, 404, { erro: 'Rota não encontrada.' });
         return;
       }
-
-      if (req.method === 'GET' && url.pathname === '/estatisticas') {
-        responder(res, 200, ctx.banco.estatisticas());
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/consulta') {
-        const corpo = await lerCorpo(req);
-        const dados = ctx.banco.consultar(corpo.tabela, {
-          filtros: corpo.filtros || [],
-          ordem: corpo.ordem || [],
-          limite: corpo.limite,
-          offset: corpo.offset,
-        });
-        responder(res, 200, { dados });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/contar') {
-        const corpo = await lerCorpo(req);
-        responder(res, 200, { total: ctx.banco.contar(corpo.tabela, { filtros: corpo.filtros || [] }) });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/gravar') {
-        const corpo = await lerCorpo(req);
-        const linha = ctx.banco.gravar(corpo.tabela, corpo.op || 'insert', corpo.dados || {}, corpo.id);
-        responder(res, 200, { dados: linha });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/lote') {
-        const corpo = await lerCorpo(req);
-        const operacoes = Array.isArray(corpo.operacoes) ? corpo.operacoes : [];
-        const resultados = [];
-        for (const operacao of operacoes) {
-          resultados.push(ctx.banco.gravar(operacao.tabela, operacao.op || 'insert', operacao.dados || {}, operacao.id));
-        }
-        responder(res, 200, { dados: resultados });
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/sync/estado') {
-        responder(res, 200, ctx.estadoSync());
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/sync/agora') {
-        responder(res, 200, await ctx.sincronizarAgora());
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/sync/conflitos') {
-        responder(res, 200, { dados: ctx.banco.listarConflitos() });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/sync/resolver') {
-        const corpo = await lerCorpo(req);
-        ctx.banco.resolverConflito(corpo.id, corpo.escolha === 'remoto' ? 'remoto' : 'local');
-        responder(res, 200, { ok: true });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/bootstrap') {
-        responder(res, 200, await ctx.bootstrap());
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/sessao') {
-        responder(res, 200, { dados: ctx.lerSessao() });
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/sessao') {
-        const corpo = await lerCorpo(req);
-        ctx.salvarSessao(corpo.dados || null);
-        responder(res, 200, { ok: true });
-        return;
-      }
-
-      if (req.method === 'GET' && url.pathname === '/ytmusic') {
-        if (!ctx.ytMusic) {
-          responder(res, 501, { erro: 'Player do YouTube Music indisponível.' });
-          return;
-        }
-        responder(res, 200, await ctx.ytMusic.estado());
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/ytmusic') {
-        if (!ctx.ytMusic) {
-          responder(res, 501, { erro: 'Player do YouTube Music indisponível.' });
-          return;
-        }
-        const corpo = await lerCorpo(req);
-        responder(res, 200, await ctx.ytMusic.executar(corpo.acao, corpo));
-        return;
-      }
-
-      responder(res, 404, { erro: 'Rota não encontrada.' });
+      const corpo = req.method === 'POST' ? await lerCorpo(req) : null;
+      responder(res, 200, await rotas[pedido](corpo && typeof corpo === 'object' ? corpo : {}, url));
     } catch (err) {
-      const status = err && typeof err === 'object' && 'status' in err ? Number(err.status) : 500;
+      const { status, corpo } = comoResposta(err);
       if (status >= 500) log.erro('api-dados', err);
-      responder(res, status, { erro: err instanceof Error ? err.message : 'Falha na API de dados.' });
+      responder(res, status, corpo);
     }
   });
 

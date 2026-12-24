@@ -1,6 +1,7 @@
 'use client';
 
 import { supabase } from '@/lib/supabase';
+import { NO_APLICATIVO } from '@/lib/local/renovacao';
 
 /**
  * Camada de dados das telas.
@@ -19,7 +20,8 @@ export type FiltroLocal = {
   valor?: unknown;
 };
 
-export type OrdemLocal = { col: string; asc?: boolean };
+/** Sem `nulosPrimeiro`, vazio fica onde o Postgres põe: no fim quando cresce, no começo quando diminui. */
+export type OrdemLocal = { col: string; asc?: boolean; nulosPrimeiro?: boolean };
 
 export type OpcoesLista = {
   filtros?: FiltroLocal[];
@@ -27,7 +29,9 @@ export type OpcoesLista = {
   limite?: number;
 };
 
-let modoCache: 'local' | 'nuvem' | null = null;
+// As telas do aplicativo já nascem sabendo. Perguntar ao servidor local e tropeçar na resposta punha a
+// página inteira falando com a nuvem, sem banco local e sem fila.
+let modoCache: 'local' | 'nuvem' | null = NO_APLICATIVO ? 'local' : null;
 let modoPromessa: Promise<'local' | 'nuvem'> | null = null;
 
 /** Descobre (uma vez por sessão de página) se estamos dentro do desktop. */
@@ -60,7 +64,14 @@ async function token(): Promise<string> {
   return data.session?.access_token || '';
 }
 
-async function chamarLocal<T>(corpo: Record<string, unknown>): Promise<T> {
+/** O código vai junto da frase, como no erro do Supabase: é por ele que `fraseDeErro` decide o que mostrar. */
+async function lerResposta<T>(resposta: Response, falha: string): Promise<T> {
+  const dados = (await resposta.json().catch(() => ({}))) as { erro?: string; codigo?: string };
+  if (!resposta.ok) throw Object.assign(new Error(dados.erro || falha), { code: dados.codigo });
+  return dados as T;
+}
+
+export async function chamarLocal<T>(corpo: Record<string, unknown>): Promise<T> {
   const resposta = await fetch('/api/local/db', {
     method: 'POST',
     headers: {
@@ -70,9 +81,7 @@ async function chamarLocal<T>(corpo: Record<string, unknown>): Promise<T> {
     body: JSON.stringify(corpo),
     cache: 'no-store',
   });
-  const dados = await resposta.json().catch(() => ({}));
-  if (!resposta.ok) throw new Error((dados as { erro?: string }).erro || 'Falha no banco local.');
-  return dados as T;
+  return lerResposta<T>(resposta, 'Falha no banco local.');
 }
 
 /** Traduz um filtro neutro para o encadeamento do supabase-js. */
@@ -116,7 +125,7 @@ export async function listar<T = Record<string, unknown>>(
   let consulta: any = supabase.from(tabela).select('*');
   consulta = aplicarFiltros(consulta, opcoes.filtros);
   for (const ordem of opcoes.ordem || []) {
-    consulta = consulta.order(ordem.col, { ascending: ordem.asc !== false });
+    consulta = consulta.order(ordem.col, { ascending: ordem.asc !== false, nullsFirst: ordem.nulosPrimeiro });
   }
   if (opcoes.limite) consulta = consulta.limit(opcoes.limite);
 
@@ -159,7 +168,8 @@ export async function atualizar<T = Record<string, unknown>>(
 ): Promise<T> {
   const modo = await modoDados();
   if (modo === 'local') {
-    const resposta = await chamarLocal<{ dados: T }>({ tabela, op: 'update', id, dados });
+    const resposta = await chamarLocal<{ dados: T | null }>({ tabela, op: 'update', id, dados });
+    if (!resposta.dados) throw Object.assign(new Error('Este registro não existe mais. Atualize a tela.'), { code: 'P0001' });
     return resposta.dados;
   }
   const { data, error } = await supabase.from(tabela).update(dados).eq('id', id).select('*').single();
@@ -173,8 +183,10 @@ export async function remover(tabela: string, id: string | number): Promise<void
     await chamarLocal({ tabela, op: 'delete', id });
     return;
   }
-  const { error } = await supabase.from(tabela).delete().eq('id', id);
+  // A regra de acesso barra a exclusão sem dar erro: sem a linha de volta, nada foi excluído.
+  const { data, error } = await supabase.from(tabela).delete().eq('id', id).select('id');
   if (error) throw error;
+  if (!data?.length) throw Object.assign(new Error('Não foi excluído: o registro já saiu, ou o seu acesso não permite.'), { code: 'P0001' });
 }
 
 /** Upsert: no local o processo principal decide entre INSERT e UPDATE. */
@@ -204,6 +216,8 @@ export type SessaoCache = {
   user?: { id: string; email?: string | null };
   perfil?: Record<string, unknown> | null;
   clinicas?: Array<{ id: string | number; nome: string }>;
+  /** A pessoa acabou de entrar com a senha: este login vale no lugar do guardado. */
+  entrou?: boolean;
 };
 
 export async function salvarSessaoCache(sessao: SessaoCache | null, senha?: string): Promise<void> {
@@ -262,10 +276,22 @@ export async function lerSessaoCacheUI(): Promise<SessaoCacheUI | null> {
 export type EstadoSyncUI = {
   estado: 'iniciando' | 'sincronizando' | 'sincronizado' | 'offline' | 'erro' | 'login';
   pendentes: number;
+  /** O que pede uma decisão da pessoa. */
   conflitos: number;
+  /** O que ela só precisa saber. */
+  avisos: number;
+  /** Outras pessoas que usam este computador e têm algo esperando por elas. */
+  outros: { nome: string | null; enviar: number; conferir: number }[];
+  arquivos: { esperando: number; parados: number };
   ultimoEnvioOk: string | null;
   online: boolean | null;
   bootstrap: boolean;
+  /** Minutos a mais (ou a menos) no relógio deste computador. 0 = certo. */
+  relogioMinutos: number;
+  /** Frase pronta sobre o que está segurando o envio. */
+  recado: string | null;
+  versao: string;
+  atualizacao: { versao: string; baixar: string; novidades: string[]; obrigatoria: boolean } | null;
 };
 
 export async function estadoSyncUI(): Promise<EstadoSyncUI | null> {
@@ -283,6 +309,11 @@ export async function estadoSyncUI(): Promise<EstadoSyncUI | null> {
   }
 }
 
+/** Um passo dentro de uma coluna JSON: chave, item de lista pelo id, ou o próprio texto. */
+export type PassoSync = string | { id: string | number } | { texto: string };
+/** Um pedaço de coluna JSON que mudou (ver desktop/lib/mescla.cjs). */
+export type PedacoSync = { caminho: PassoSync[]; de?: unknown; para?: unknown; nasce?: boolean; soltas?: boolean };
+
 export type ConflitoSyncUI = {
   id: number;
   tabela: string;
@@ -291,29 +322,36 @@ export type ConflitoSyncUI = {
   versao_local: Record<string, unknown> | null;
   versao_remota: Record<string, unknown> | null;
   escolhido: string;
+  /** 'auto' (os dois lados mudaram), 'recusado' (a nuvem não aceitou) ou 'aviso' (não há o que decidir). */
   resolucao: string;
-  /** Só em `resolucao: 'recusado'`: 'consulta' (402), 'permissao' (403) ou 'rejeitado'. */
+  /** Em 'recusado' e 'aviso': por quê. */
   motivo?: string | null;
+  /** O que o banco disse, quando é frase para a pessoa. */
+  frase?: string | null;
+  /** Só o que está em disputa; o resto da linha já foi juntado. */
+  campos?: { coluna: string; caminho?: PassoSync[]; nosso?: unknown; deles?: unknown }[] | null;
+  /** O que foi recusado e, numa edição, de quanto para quanto. */
+  operacao?: {
+    op: 'insert' | 'update' | 'delete';
+    mudancas?: Record<string, { de?: unknown; para?: unknown; json?: PedacoSync[] }> | null;
+  } | null;
+  paciente?: string | null;
   detectado_em: string;
 };
 
+/** Leitura que falha é erro, e não lista vazia: "nada para decidir" seria mentira. */
 export async function listarConflitosUI(): Promise<ConflitoSyncUI[]> {
   const modo = await modoDados();
   if (modo !== 'local') return [];
-  try {
-    const resposta = await fetch('/api/local/conflitos', {
-      headers: { Authorization: `Bearer ${await token()}` },
-      cache: 'no-store',
-    });
-    if (!resposta.ok) return [];
-    const dados = (await resposta.json()) as { dados?: ConflitoSyncUI[] };
-    return dados.dados || [];
-  } catch {
-    return [];
-  }
+  const resposta = await fetch('/api/local/conflitos', {
+    headers: { Authorization: `Bearer ${await token()}` },
+    cache: 'no-store',
+  });
+  return (await lerResposta<{ dados?: ConflitoSyncUI[] }>(resposta, 'A lista não foi lida.')).dados || [];
 }
 
-export async function resolverConflitoUI(id: number, escolha: 'local' | 'remoto'): Promise<void> {
+/** `true`: alguém mudou o mesmo depois, e a pergunta voltou para a lista com o valor de agora. */
+export async function resolverConflitoUI(id: number, escolha: 'local' | 'remoto'): Promise<boolean> {
   const resposta = await fetch('/api/local/conflitos', {
     method: 'POST',
     headers: {
@@ -322,10 +360,7 @@ export async function resolverConflitoUI(id: number, escolha: 'local' | 'remoto'
     },
     body: JSON.stringify({ id, escolha }),
   });
-  if (!resposta.ok) {
-    const dados = (await resposta.json().catch(() => ({}))) as { erro?: string };
-    throw new Error(dados.erro || 'Não foi possível resolver o conflito.');
-  }
+  return (await lerResposta<{ voltou?: boolean }>(resposta, 'Não foi possível resolver o conflito.')).voltou === true;
 }
 
 export async function sincronizarAgoraUI(): Promise<EstadoSyncUI | null> {
@@ -341,4 +376,73 @@ export async function sincronizarAgoraUI(): Promise<EstadoSyncUI | null> {
   } catch {
     return null;
   }
+}
+
+export type OperacaoLote = {
+  tabela: string;
+  op: 'insert' | 'update' | 'delete';
+  id?: string | number;
+  dados?: Record<string, unknown>;
+  /** Colunas que a linha ainda precisa ter; se uma for diferente, nada do lote é gravado. */
+  esperado?: Record<string, unknown>;
+};
+
+/**
+ * Grava tudo ou nada no banco do computador e devolve as linhas na ordem das operações. Só no
+ * aplicativo: no site quem faz isso são as funções do banco.
+ */
+export async function gravarLote(operacoes: OperacaoLote[]): Promise<Record<string, unknown>[]> {
+  return (await chamarLocal<{ dados: Record<string, unknown>[] }>({ op: 'lote', operacoes })).dados;
+}
+
+// ---------------------------------------------------------------------
+// Arquivos que esperam a internet para ir ao site
+// ---------------------------------------------------------------------
+
+export type ArquivoNaFila = {
+  caminho: string;
+  op: 'enviar' | 'apagar';
+  /** O site recusou: só segue se a pessoa mandar tentar de novo. */
+  parado: boolean;
+  frase: string | null;
+  criado_em: string;
+  paciente: string | null;
+  /** O paciente foi excluído, ou passou para uma unidade em que a pessoa não entra. */
+  sem_paciente: boolean;
+};
+
+async function pedirArquivos(metodo: 'GET' | 'POST', corpo?: Record<string, unknown>): Promise<Response> {
+  return fetch('/api/local/arquivos', {
+    method: metodo,
+    headers: { ...(corpo ? { 'content-type': 'application/json' } : {}), Authorization: `Bearer ${await token()}` },
+    body: corpo ? JSON.stringify(corpo) : undefined,
+    cache: 'no-store',
+  });
+}
+
+/** Tudo o que a pessoa tem na fila de arquivos deste computador. No site, nada. */
+export async function listarArquivosUI(): Promise<ArquivoNaFila[]> {
+  if ((await modoDados()) !== 'local') return [];
+  return (await lerResposta<{ dados?: ArquivoNaFila[] }>(await pedirArquivos('GET'), 'A lista de arquivos não foi lida.')).dados || [];
+}
+
+/** Caminho do arquivo → como está o envio dele. O que não está aqui já chegou ao site. */
+export async function arquivosPendentesUI(): Promise<Map<string, { parado: boolean; frase: string | null }>> {
+  const fila = (await listarArquivosUI()).filter((a) => a.op === 'enviar');
+  return new Map(fila.map((a) => [a.caminho, { parado: a.parado, frase: a.frase }]));
+}
+
+async function mandarArquivo(corpo: { acao: 'tentar' | 'desistir'; caminho?: string }, falha: string): Promise<void> {
+  if ((await modoDados()) !== 'local') return;
+  await lerResposta(await pedirArquivos('POST', corpo), falha);
+}
+
+/** Recomeça o envio de um arquivo parado, ou de todos. */
+export async function tentarArquivoUI(caminho?: string): Promise<void> {
+  await mandarArquivo({ acao: 'tentar', caminho }, 'Não foi possível tentar de novo.');
+}
+
+/** Exclusão parada: o arquivo continua no site. Envio parado de paciente que não existe mais: sai deste computador. */
+export async function desistirDoArquivoUI(caminho: string): Promise<void> {
+  await mandarArquivo({ acao: 'desistir', caminho }, 'Não foi possível tirar da lista.');
 }

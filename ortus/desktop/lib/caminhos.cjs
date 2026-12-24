@@ -8,10 +8,11 @@ const fs = require('node:fs');
  * sobreviverem a atualização do .exe:
  *
  *   ortus.db              banco local (SQLite)
- *   arquivos/             fotos, documentos e mídia do WhatsApp
+ *   arquivos/             documentos, fotos e logo
  *   wwebjs/<clinica_id>/  sessão LocalAuth por clínica
  *   segredos.json         segredos internos gerados na instalação
  *   sessao.json           sessão do Supabase em cache (login offline)
+ *   filhos.json           processos que este programa abriu (para não sobrarem)
  *   logs/                 log rotativo do processo principal
  */
 
@@ -41,6 +42,7 @@ const caminhos = {
   wwebjsRaiz: (app) => garantirPasta(caminho(app, 'wwebjs')),
   segredos: (app) => caminho(app, 'segredos.json'),
   sessao: (app) => caminho(app, 'sessao.json'),
+  filhos: (app) => caminho(app, 'filhos.json'),
   logs: (app) => garantirPasta(caminho(app, 'logs')),
   garantirPasta,
 };

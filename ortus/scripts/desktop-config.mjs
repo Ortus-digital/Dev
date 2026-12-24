@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 /**
- * Gera `desktop/config.json` com a URL do Supabase e a chave ANÔNIMA.
+ * Gera `desktop/config.json` com a URL do Supabase, a chave ANÔNIMA e o
+ * endereço do site publicado.
  *
  * A chave anônima é pública por natureza (vai no bundle do navegador). Este
  * script se recusa a gravar qualquer chave de service role — o .exe nunca
  * pode carregar privilégio total.
+ *
+ * O endereço do site é obrigatório: é por ele que o aplicativo guarda arquivos,
+ * gera links e avisa de versão nova.
  *
  * Uso: node scripts/desktop-config.mjs
  */
@@ -33,10 +37,18 @@ function lerEnv(nome) {
 
 const url = lerEnv('NEXT_PUBLIC_SUPABASE_URL').replace(/\/$/, '');
 const anonKey = lerEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY');
+const site = URL.parse(lerEnv('NEXT_PUBLIC_APP_URL'));
 
 if (!url || !anonKey) {
   console.error(
     'Faltam NEXT_PUBLIC_SUPABASE_URL e NEXT_PUBLIC_SUPABASE_ANON_KEY (no ambiente ou no .env.local).',
+  );
+  process.exit(1);
+}
+
+if (site?.protocol !== 'https:') {
+  console.error(
+    'NEXT_PUBLIC_APP_URL precisa ser o endereço do site publicado, com https (ex.: https://ortus.exemplo.com.br). Sem ele o aplicativo não guarda arquivos nem avisa de versão nova.',
   );
   process.exit(1);
 }
@@ -64,7 +76,7 @@ if (role && role !== 'anon') {
 const destino = path.join(raiz, 'desktop', 'config.json');
 fs.writeFileSync(
   destino,
-  `${JSON.stringify({ supabaseUrl: url, supabaseAnonKey: anonKey }, null, 2)}\n`,
+  `${JSON.stringify({ supabaseUrl: url, supabaseAnonKey: anonKey, siteUrl: site.origin }, null, 2)}\n`,
 );
 
-console.log(`desktop/config.json gerado (${url}, role=${role || 'desconhecida'})`);
+console.log(`desktop/config.json gerado (${url}, role=${role || 'desconhecida'}, site ${site.origin})`);

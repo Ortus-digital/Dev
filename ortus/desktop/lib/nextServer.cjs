@@ -57,6 +57,8 @@ function caminhoNextProducao(recursos) {
  * @param {number} ctx.porta
  * @param {Record<string,string>} ctx.env  variáveis extras para o Next
  * @param {boolean} ctx.desenvolvimento
+ * @param {{ anotar(pid: number, executavel: string): void, esquecer(pid: number): void }} [ctx.filhos]
+ *   registro dos processos abertos (desktop/lib/filhos.cjs)
  */
 function criarServidorNext(ctx) {
   const pacote = require(path.join(ctx.raiz, 'package.json'));
@@ -70,8 +72,31 @@ function criarServidorNext(ctx) {
   };
 
   let filho = null;
+  let parado = false;
+  let quedas = 0;
 
   function iniciar() {
+    abrir();
+    log.info(`next: iniciando em http://127.0.0.1:${ctx.porta} (v${pacote.version}, ${ctx.desenvolvimento ? 'dev' : 'produção'})`);
+    return esperarHttp(ctx.porta, { timeoutMs: ctx.desenvolvimento ? 180_000 : 90_000 });
+  }
+
+  /** Sem o servidor a janela não faz nada: se ele cair, sobe de novo, esperando mais a cada queda seguida. */
+  function subirDeNovo() {
+    const espera = Math.min(1_000 * 2 ** quedas, 30_000);
+    quedas += 1;
+    setTimeout(async () => {
+      if (parado) return;
+      try {
+        await iniciar();
+        quedas = 0;
+      } catch (err) {
+        log.erro('next: não voltou', err);
+      }
+    }, espera);
+  }
+
+  function abrir() {
     if (ctx.desenvolvimento) {
       const cli = path.join(ctx.raiz, 'node_modules', 'next', 'dist', 'bin', 'next');
       filho = spawn(process.env.npm_node_execpath || 'node', [cli, 'dev', '-p', String(ctx.porta), '-H', '127.0.0.1'], {
@@ -91,19 +116,21 @@ function criarServidorNext(ctx) {
       });
     }
 
+    const { pid, spawnfile } = filho;
+    ctx.filhos?.anotar(pid, spawnfile);
     filho.stdout.on('data', (dado) => log.info(`next: ${String(dado).trimEnd()}`));
     filho.stderr.on('data', (dado) => log.aviso(`next: ${String(dado).trimEnd()}`));
     filho.on('exit', (codigo, sinal) => {
       log.aviso(`next: saiu (código ${codigo}, sinal ${sinal})`);
+      ctx.filhos?.esquecer(pid);
       filho = null;
+      if (!parado) subirDeNovo();
     });
     filho.on('error', (err) => log.erro('next: falha ao iniciar', err));
-
-    log.info(`next: iniciando em http://127.0.0.1:${ctx.porta} (v${pacote.version}, ${ctx.desenvolvimento ? 'dev' : 'produção'})`);
-    return esperarHttp(ctx.porta, { timeoutMs: ctx.desenvolvimento ? 180_000 : 90_000 });
   }
 
   async function parar() {
+    parado = true;
     if (!filho) return;
     const alvo = filho;
     filho = null;

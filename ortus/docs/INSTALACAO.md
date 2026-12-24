@@ -72,14 +72,29 @@ mesma senha, e o trabalho sobe para a nuvem quando a conexão voltar.
 
 ### Atualizar
 
-Rode o instalador novo por cima. Os dados em `%APPDATA%\Ortus` são preservados
-(banco, fotos, sessão do WhatsApp).
+Quando sai uma versão nova, o indicador do canto e **Configurações →
+Sincronização** avisam e mostram o botão **Baixar** (o aviso existe a partir da
+versão 0.2.0; antes dela, a troca é à mão).
+
+1. Baixe o instalador novo.
+2. **Feche o Ortus** e rode o instalador por cima. Os dados em
+   `%APPDATA%\Ortus` são preservados (banco, fotos, sessão do WhatsApp), e o
+   que ainda não tinha subido continua na fila.
+3. Deixe o computador na internet até aparecer **Sincronizado**: a primeira
+   abertura de uma versão nova pode baixar a clínica inteira de novo.
+
+Atualize **todos os computadores da clínica na mesma semana**. A versão
+instalada aparece no indicador do canto e em Configurações → Sincronização.
 
 ### Desinstalar
 
 **Configurações → Aplicativos → Ortus → Desinstalar.**
-Os dados **permanecem** em `%APPDATA%\Ortus`. Para apagar de vez, exclua essa
-pasta (o backup na nuvem continua no Supabase).
+Os dados **permanecem** em `%APPDATA%\Ortus`.
+
+Antes de apagar essa pasta, abra **Configurações → Sincronização** e confira
+que não há alteração aguardando envio, item para decidir nem arquivo parado: o
+que ainda não subiu só existe neste computador. O que já subiu continua na
+nuvem.
 
 ### Requisitos
 
@@ -159,9 +174,10 @@ instalação real.
 Rode **no sistema do alvo** (o `.exe` só sai no Windows ou no CI):
 
 ```bash
-# 1. variáveis públicas do Supabase (nunca a service role: o build recusa)
+# 1. variáveis públicas (nunca a service role: o build recusa)
 export NEXT_PUBLIC_SUPABASE_URL=https://SEU_PROJETO.supabase.co
 export NEXT_PUBLIC_SUPABASE_ANON_KEY=...
+export NEXT_PUBLIC_APP_URL=https://ENDERECO_DO_SITE   # onde o aplicativo guarda arquivos, gera links e procura versão nova
 
 # 2. dependências do WhatsApp + Chromium da plataforma
 npm --prefix services/whatsapp ci
@@ -186,11 +202,19 @@ sem nenhum, sai sem assinatura com aviso. As opções (certificado OV/EV ou Azur
 Trusted Signing), o custo e o efeito no SmartScreen estão em
 [`desktop/README.md`](../desktop/README.md#assinatura-digital-windows).
 
-Sem nuvem, o atalho é o workflow **Ortus Desktop (Windows)** no GitHub Actions
-(`.github/workflows/desktop-windows.yml`): configure os dois segredos públicos
-(`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`) e, para assinar,
-a variável `ORTUS_ASSINATURA` com os segredos da opção escolhida. O artefato
-sem assinatura sai com `-SEM-ASSINATURA` no nome.
+Sem `NEXT_PUBLIC_APP_URL` (ou com um endereço que não seja `https`) o build
+para: o aplicativo não teria para onde mandar os arquivos.
+
+Sem um Windows à mão, o caminho é o workflow **Ortus Desktop (Windows)** no
+GitHub Actions (`.github/workflows/desktop-windows.yml`, na raiz do
+repositório). Configure em *Settings → Secrets and variables → Actions →
+Variables*: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`,
+`NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_SUPORTE_WHATSAPP_1` e `_2`; e, para assinar,
+`ORTUS_ASSINATURA` com os segredos da opção escolhida. O artefato sem
+assinatura sai com `-SEM-ASSINATURA` no nome.
+
+Lançar uma versão (tag, teste, publicação e o aviso dentro do aplicativo) tem o
+passo a passo em [`desktop/README.md`](../desktop/README.md#lançar-uma-versão).
 
 ---
 
@@ -202,14 +226,24 @@ local**, e todas conversam com o mesmo Supabase.
 - O que uma máquina faz **chega nas outras** em ~5 segundos (com internet).
 - Sem internet, cada uma trabalha sozinha e envia quando a conexão voltar.
 - Exclusões feitas em uma máquina **chegam às outras** (não ressuscitam).
-- Se duas pessoas editarem **o mesmo registro** ao mesmo tempo, a versão mais
-  nova (carimbada pelo servidor) vence e as duas ficam em
-  **Configurações → Sincronização** para você decidir — nada é apagado em
-  silêncio.
-- Se a nuvem **recusar** uma alteração (assinatura em modo de consulta, ou o
-  usuário sem permissão para aquilo), ela sai da fila e aparece na mesma tela
-  com o motivo. A alteração continua no computador até você **tentar enviar
-  de novo** ou **descartar**; o programa não fica reenviando sozinho.
+- Se duas pessoas mudarem **campos diferentes** do mesmo registro, os dois
+  ficam. Se mudarem **o mesmo campo**, vale o editado por último, pela hora do
+  servidor, e a outra versão fica em **Configurações → Sincronização** para
+  você decidir.
+- Se duas pessoas marcarem **o mesmo horário** sem internet, as duas consultas
+  entram: a segunda como encaixe, com aviso.
+- Se a nuvem **recusar** uma alteração (assinatura em modo de consulta, usuário
+  sem permissão, regra da clínica), ela sai da fila e aparece na mesma tela com
+  o motivo. A alteração continua no computador até você **tentar enviar de
+  novo** ou **descartar**; o programa não fica reenviando sozinho.
+- **Documentos e fotos** anexados sem internet ficam no computador e vão para o
+  site quando a conexão volta. O que foi anexado em outro computador desce na
+  primeira vez que alguém abre, e depois abre também sem internet.
+- **Várias pessoas no mesmo computador**: cada uma vê só o que é das clínicas
+  dela. O que uma deixou por enviar sobe com o login de outra da mesma clínica,
+  quando a permissão deixa; senão, espera ela entrar de novo.
+- Quem **perde o acesso** a uma clínica deixa de ter os dados dela no computador
+  na sincronização seguinte.
 
 Detalhes técnicos ficam em [`desktop/README.md`](../desktop/README.md).
 
@@ -226,7 +260,8 @@ Detalhes técnicos ficam em [`desktop/README.md`](../desktop/README.md).
 - [ ] Fechou e abriu o app: WhatsApp continua conectado
 - [ ] Desligou a internet: agenda e pacientes continuam abrindo
 - [ ] Alterou sem internet e religou: a alteração aparece no site uma vez só
-- [ ] **Configurações → Sincronização**: nada aguardando envio e nenhum conflito
+- [ ] Anexou um documento sem internet e religou: ele abre no site
+- [ ] **Configurações → Sincronização**: nada aguardando envio, nada para decidir e a versão certa
 
 O roteiro completo de aceite (com conflito forçado e o que cada passo prova)
 está em [`desktop/README.md`](../desktop/README.md#roteiro-de-teste-real-aceite).
@@ -239,12 +274,18 @@ está em [`desktop/README.md`](../desktop/README.md#roteiro-de-teste-real-aceite
 |---|---|
 | Windows bloqueia o instalador | sem assinatura: *Mais informações → Executar assim mesmo*; assinado e novo: o aviso diminui conforme a reputação se forma |
 | Aviso “O servidor local não reconheceu esta janela” | feche e abra o Ortus; se voltar, envie o log (menu **Ajuda → Abrir pasta de dados → logs**) |
-| Conflitos “Recusada: modo de consulta” | regularize em **Assinatura** e use **Tentar enviar de novo** |
+| “O banco deste computador estava danificado e foi refeito” | acontece depois de faltar energia no meio de uma gravação: deixe na internet até aparecer **Sincronizado** e confira o último trabalho; o arquivo antigo fica guardado por 30 dias na pasta de dados |
+| “Falha no backup” só na rede da clínica | o antivírus ou a rede está bloqueando: peça para liberar o endereço do site do Ortus e `*.supabase.co`. O que foi feito continua guardado e sobe depois |
+| “O relógio deste computador está adiantado/atrasado” | acerte a data e a hora do Windows (de preferência automáticas) |
+| Arquivo em “Arquivos com problema” | leia o motivo (espaço cheio, permissão, tipo de arquivo), resolva e use **Tentar de novo** |
+| Conectar Spotify ou YouTube diz que a porta 3000 está em uso | outro programa ocupou a porta: feche-o e abra o Ortus de novo. O resto do Ortus funciona normalmente |
+| Itens “Recusada: modo de consulta” | regularize em **Assinatura** e use **Tentar enviar de novo** |
+| Build para em “NEXT_PUBLIC_APP_URL precisa ser…” | informe o endereço do site publicado, com `https` |
 | Build para em “verificação de segredos” | um `.env` ou o valor de um segredo foi parar no pacote: o relatório diz a variável e o arquivo |
 | Build para em “A assinatura digital foi pedida” | falta o segredo listado; para um teste, `ORTUS_ASSINATURA=nenhuma` |
 | macOS diz que o app "não pode ser aberto" | botão direito → Abrir, ou `xattr -dr com.apple.quarantine /Applications/Ortus.app` |
 | Tela "Entre para sincronizar" e não sai | conecte a internet e entre novamente |
 | WhatsApp não abre o QR | aba WhatsApp → **Desconectar** → conectar de novo |
 | App abre e fecha na hora | verifique `%APPDATA%\Ortus\logs\ortus.log` (ou `~/Library/Application Support/Ortus/logs/ortus.log`) |
-| Muitos conflitos | duas pessoas editando os mesmos registros; ver a tela de Sincronização |
+| Muitos itens “Para decidir” | duas pessoas mudando o mesmo campo dos mesmos registros; ver a tela de Sincronização |
 | Instalador não foi gerado | rode no Windows/CI: o macOS não monta NSIS sem wine |

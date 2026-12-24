@@ -3,10 +3,14 @@
 const net = require('node:net');
 
 /**
- * Só escutamos em 127.0.0.1 e sempre em porta livre escolhida em runtime:
- * duas clínicas na mesma máquina (ou uma atualização do programa) nunca
- * brigam por porta, e nada fica exposto na rede local.
+ * Só escutamos em 127.0.0.1: nada fica exposto na rede local. A API de dados e o
+ * WhatsApp usam porta livre escolhida em runtime. A da janela é a 3000, porque o
+ * Spotify e o YouTube só devolvem o login para o endereço cadastrado; com ela
+ * ocupada o programa abre em outra e só essas duas conexões ficam de fora.
  */
+
+/** Lista fixa: o navegador guarda a clínica escolhida por endereço, e uma porta sorteada a esqueceria todo dia. */
+const PORTAS_DA_JANELA = [3000, 3917, 3918, 3919, 3921, 3922];
 
 function portaLivre() {
   return new Promise((resolve, reject) => {
@@ -20,23 +24,20 @@ function portaLivre() {
   });
 }
 
-/** Porta fixa do login do Spotify e do YouTube (o redirect já cadastrado). */
-function portaPreferida(preferida) {
-  return new Promise((resolve, reject) => {
+/** A porta está livre agora? Reservada pelo Windows (EACCES) conta como ocupada. */
+function estaLivre(porta) {
+  return new Promise((resolve) => {
     const servidor = net.createServer();
     servidor.unref();
-    servidor.once('error', (err) => {
-      if (err && err.code === 'EADDRINUSE') {
-        reject(Object.assign(new Error(`A porta ${preferida} já está em uso.`), { code: 'EADDRINUSE' }));
-        return;
-      }
-      reject(err);
-    });
-    servidor.listen({ port: preferida, host: '127.0.0.1', exclusive: true }, () => {
-      const { port } = servidor.address();
-      servidor.close(() => resolve(port));
-    });
+    servidor.once('error', () => resolve(false));
+    servidor.listen({ port: porta, host: '127.0.0.1', exclusive: true }, () => servidor.close(() => resolve(true)));
   });
+}
+
+/** A primeira livre da lista; com todas ocupadas, uma sorteada. */
+async function portaDaJanela(portas = PORTAS_DA_JANELA) {
+  for (const porta of portas) if (await estaLivre(porta)) return porta;
+  return portaLivre();
 }
 
 /** Espera uma porta responder (usado antes de abrir a janela). */
@@ -65,4 +66,4 @@ function esperarPorta(porta, { timeoutMs = 60_000, intervaloMs = 250, caminho = 
   });
 }
 
-module.exports = { portaLivre, portaPreferida, esperarPorta };
+module.exports = { portaLivre, portaDaJanela, esperarPorta };

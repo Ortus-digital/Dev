@@ -26,8 +26,33 @@
  *   colunas: Record<string, string>,
  *   clinicaCol: string|null,
  *   pai?: { tabela: string, fk: string },
- *   semSync?: boolean
- * }} DefTabela */
+ *   porCampo?: boolean,
+ *   calculadas?: Record<string, string>,
+ *   semDisputa?: string[],
+ *   unica?: { colunas: string[], quem: 'nuvem'|'mescla' },
+ *   soInclui?: boolean,
+ *   comAutor?: boolean,
+ *   pedePeloNome?: boolean,
+ *   le?: { clinica?: string[], paciente?: string[], minhas?: string },
+ *   grava?: { clinica?: string[], paciente?: string[] }
+ * }} DefTabela
+ *
+ * porCampo   → dois computadores mudaram a mesma linha: cada campo se decide sozinho. Sem isto a edição
+ *              vale ou não vale inteira (receber um débito muda situação, data e forma de uma vez).
+ * calculadas → { coluna: outra }: com `outra` preenchida, a coluna é conta do banco e nunca é disputa.
+ * semDisputa → só acompanha as outras colunas: mudou nos dois lados e nada mais está em disputa, vale a da nuvem.
+ * unica      → chave que o banco não deixa repetir. Dois computadores criaram o mesmo registro: 'nuvem',
+ *              vale o de lá; 'mescla', o daqui vira edição do de lá.
+ * soInclui   → sobe, não desce e nunca muda.
+ * comAutor   → o banco só aceita o registro no login de quem o fez: espera a pessoa entrar de novo.
+ * pedePeloNome → a nuvem tem colunas que não descem (dado pessoal): pede só as que estão aqui.
+ * le         → quem lê a linha, com a mesma regra do site: `clinica`, quem tem um destes módulos na clínica dela;
+ *              `paciente`, quem tem na clínica de hoje do paciente dela (paciente que mudou de unidade leva a linha,
+ *              que continua dizendo a clínica antiga); `minhas`, o próprio profissional. Lista vazia: basta entrar na
+ *              clínica. Sem `le`: quem entra na clínica da linha.
+ * grava      → quem inclui e muda, com a mesma regra do site, quando a gravação vai junto de outra que a nuvem aceitaria
+ *              sozinha: a consulta concluída subiria sem a cobrança dela. Sem `grava`, quem decide é a nuvem, depois.
+ */
 
 const CRIADO_EM = { created_at: 'data' };
 
@@ -47,6 +72,7 @@ const TABELAS = {
     pk: 'id',
     pkTipo: 'inteiro',
     clinicaCol: null,
+    porCampo: true,
     colunas: {
       id: 'inteiro',
       nome: 'texto',
@@ -96,50 +122,37 @@ const TABELAS = {
     },
   },
 
+  // CPF, endereço, telefone e e-mail da equipe não descem: nenhuma tela do aplicativo usa.
   profissionais: {
     nome: 'profissionais',
     pk: 'id',
     pkTipo: 'inteiro',
     clinicaCol: null,
+    porCampo: true,
+    pedePeloNome: true,
     colunas: {
       id: 'inteiro',
+      user_id: 'texto',
       nome: 'texto',
       cargo: 'texto',
-      created_at: 'data',
-      nivel_acesso: 'texto',
-      usuario_email: 'texto',
-      user_id: 'texto',
       foto_url: 'texto',
-      cro: 'texto',
-      especialidade: 'texto',
-      bio: 'texto',
-      email: 'texto',
-      telefone: 'texto',
-      cpf: 'texto',
-      conselho: 'texto',
-      numero_conselho: 'texto',
-      uf_conselho: 'texto',
-      sexo: 'texto',
-      endereco: 'texto',
-      cep: 'texto',
-      cidade: 'texto',
-      estado: 'texto',
-      uf: 'texto',
-      precisa_trocar_senha: 'bool',
-      is_super_admin: 'bool',
-      exclusao_solicitada_em: 'data',
+      nivel_acesso: 'texto',
       ativo: 'bool',
-      cor_agenda: 'texto',
+      is_super_admin: 'bool',
+      precisa_trocar_senha: 'bool',
+      conselho: 'texto',
+      cro: 'texto',
+      created_at: 'data',
       updated_at: 'data',
     },
   },
-
 
   pacientes: {
     nome: 'pacientes',
     pk: 'id',
     pkTipo: 'uuid',
     clinicaCol: 'clinica_id',
+    porCampo: true,
     colunas: {
       id: 'texto',
       created_at: 'data',
@@ -151,6 +164,7 @@ const TABELAS = {
       endereco: 'texto',
       observacoes: 'texto',
       cpf: 'texto',
+      rg: 'texto',
       ficha_medica: 'json',
       sexo: 'texto',
       cep: 'texto',
@@ -201,6 +215,13 @@ const TABELAS = {
       parte_indice: 'inteiro',
       parte_total: 'inteiro',
       parte_titulo: 'texto',
+      tratamento_id: 'texto',
+      orcamento_id: 'texto',
+      formas: 'json',
+      encaixe: 'bool',
+      estornado_em: 'data',
+      estorno_motivo: 'texto',
+      estornado_por_nome: 'texto',
       updated_at: 'data',
     },
   },
@@ -211,6 +232,8 @@ const TABELAS = {
     pkTipo: 'uuid',
     clinicaCol: 'clinica_id',
     pai: { tabela: 'pacientes', fk: 'paciente_id' },
+    le: { paciente: ['ficha_paciente', 'orcamentos', 'agenda', 'inteligencia', 'financeiro'] },
+    semDisputa: ['legacy_id'],
     colunas: {
       id: 'texto',
       paciente_id: 'texto',
@@ -234,6 +257,7 @@ const TABELAS = {
     pk: 'id',
     pkTipo: 'uuid',
     clinicaCol: 'clinica_id',
+    unica: { colunas: ['clinica_id', 'mes', 'profissional_id'], quem: 'mescla' },
     colunas: {
       id: 'texto',
       clinica_id: 'inteiro',
@@ -251,6 +275,9 @@ const TABELAS = {
     pkTipo: 'uuid',
     clinicaCol: 'clinica_id',
     pai: { tabela: 'pacientes', fk: 'paciente_id' },
+    le: { clinica: ['orcamentos', 'ficha_paciente', 'inteligencia', 'financeiro', 'agenda'] },
+    // Aprovado nos dois computadores: a hora de cada um não é escolha de ninguém.
+    semDisputa: ['status_desde', 'enviado_em', 'aprovado_em', 'recusado_em'],
     colunas: {
       id: 'texto',
       clinica_id: 'inteiro',
@@ -281,6 +308,7 @@ const TABELAS = {
     pkTipo: 'uuid',
     clinicaCol: 'clinica_id',
     pai: { tabela: 'orcamentos', fk: 'orcamento_id' },
+    le: { clinica: ['orcamentos', 'ficha_paciente', 'inteligencia', 'financeiro'] },
     colunas: {
       id: 'texto',
       clinica_id: 'inteiro',
@@ -304,6 +332,7 @@ const TABELAS = {
     pkTipo: 'uuid',
     clinicaCol: 'clinica_id',
     pai: { tabela: 'pacientes', fk: 'paciente_id' },
+    le: { clinica: ['orcamentos', 'ficha_paciente', 'inteligencia', 'financeiro'] },
     colunas: {
       id: 'texto',
       clinica_id: 'inteiro',
@@ -325,6 +354,8 @@ const TABELAS = {
     pkTipo: 'uuid',
     clinicaCol: null,
     pai: { tabela: 'pacientes', fk: 'paciente_id' },
+    le: { paciente: ['ficha_paciente'] },
+    semDisputa: ['legacy_id'],
     colunas: {
       id: 'texto',
       paciente_id: 'texto',
@@ -337,6 +368,14 @@ const TABELAS = {
       perguntas_snapshot: 'json',
       criado_em: 'data',
       atualizado_em: 'data',
+      profissional_id: 'inteiro',
+      profissional_nome: 'texto',
+      autor_user_id: 'texto',
+      registrado_em: 'data',
+      editado_por_nome: 'texto',
+      cancelado_em: 'data',
+      cancelado_por_nome: 'texto',
+      cancelado_motivo: 'texto',
       updated_at: 'data',
     },
   },
@@ -347,6 +386,8 @@ const TABELAS = {
     pkTipo: 'uuid',
     clinicaCol: null,
     pai: { tabela: 'pacientes', fk: 'paciente_id' },
+    le: { paciente: ['ficha_paciente'] },
+    semDisputa: ['legacy_id'],
     colunas: {
       id: 'texto',
       paciente_id: 'texto',
@@ -355,6 +396,13 @@ const TABELAS = {
       data: 'dia',
       profissional_nome: 'texto',
       criado_em: 'data',
+      profissional_id: 'inteiro',
+      autor_user_id: 'texto',
+      registrado_em: 'data',
+      complemento_de: 'texto',
+      cancelado_em: 'data',
+      cancelado_por_nome: 'texto',
+      cancelado_motivo: 'texto',
       updated_at: 'data',
     },
   },
@@ -365,6 +413,8 @@ const TABELAS = {
     pkTipo: 'uuid',
     clinicaCol: null,
     pai: { tabela: 'pacientes', fk: 'paciente_id' },
+    le: { paciente: ['ficha_paciente'] },
+    semDisputa: ['legacy_id'],
     colunas: {
       id: 'texto',
       paciente_id: 'texto',
@@ -374,6 +424,9 @@ const TABELAS = {
       storage_path: 'texto',
       meta: 'json',
       criado_em: 'data',
+      cancelado_em: 'data',
+      cancelado_por_nome: 'texto',
+      cancelado_motivo: 'texto',
       updated_at: 'data',
     },
   },
@@ -384,6 +437,13 @@ const TABELAS = {
     pkTipo: 'inteiro',
     clinicaCol: 'clinica_id',
     pai: { tabela: 'pacientes', fk: 'paciente_id' },
+    // Débito recebido em partes: quanto falta é o valor original menos as partes, e quem soma é o banco.
+    calculadas: { valor: 'valor_original' },
+    // Parcelado em dois computadores: vale o que chegou antes, e as parcelas do outro voltam com a frase do banco. Cancelado
+    // nos dois: a cobrança saiu do mesmo jeito, e o motivo de quem chegou antes fica.
+    semDisputa: ['parcela', 'parcelas', 'cancelado_em', 'cancelado_motivo', 'cancelado_por_nome'],
+    le: { clinica: ['financeiro', 'inteligencia'], paciente: ['ficha_paciente', 'financeiro', 'orcamentos', 'inteligencia', 'agenda'] },
+    grava: { clinica: ['financeiro'], paciente: ['ficha_paciente', 'financeiro', 'orcamentos'] },
     colunas: {
       id: 'inteiro',
       paciente_id: 'texto',
@@ -398,6 +458,23 @@ const TABELAS = {
       updated_at: 'data',
       orcamento_id: 'texto',
       forma_pagamento: 'texto',
+      vencimento: 'dia',
+      valor_original: 'real',
+      valor_liquido: 'real',
+      taxa_id: 'texto',
+      taxa_nome: 'texto',
+      taxa_percentual: 'real',
+      formas: 'json',
+      profissional_id: 'inteiro',
+      origem_debito_id: 'inteiro',
+      parcela: 'inteiro',
+      parcelas: 'inteiro',
+      cancelado_em: 'data',
+      cancelado_motivo: 'texto',
+      cancelado_por_nome: 'texto',
+      estornado_em: 'data',
+      estorno_motivo: 'texto',
+      estornado_por_nome: 'texto',
     },
   },
 
@@ -426,6 +503,8 @@ const TABELAS = {
     pk: 'id',
     pkTipo: 'inteiro',
     clinicaCol: 'clinica_id',
+    porCampo: true,
+    unica: { colunas: ['clinica_id', 'chave'], quem: 'mescla' },
     colunas: {
       id: 'inteiro',
       clinica_id: 'inteiro',
@@ -440,6 +519,7 @@ const TABELAS = {
     pk: 'id',
     pkTipo: 'inteiro',
     clinicaCol: 'clinica_id',
+    le: { clinica: ['ficha_paciente', 'agenda'] },
     colunas: {
       id: 'inteiro',
       clinica_id: 'inteiro',
@@ -462,6 +542,8 @@ const TABELAS = {
     pk: 'id',
     pkTipo: 'inteiro',
     clinicaCol: 'clinica_id',
+    unica: { colunas: ['clinica_id', 'chave'], quem: 'nuvem' },
+    le: { clinica: ['ficha_paciente', 'agenda'] },
     colunas: {
       id: 'inteiro',
       clinica_id: 'inteiro',
@@ -484,6 +566,8 @@ const TABELAS = {
     pk: 'id',
     pkTipo: 'uuid',
     clinicaCol: 'clinica_id',
+    unica: { colunas: ['clinica_id', 'wwebjs_id'], quem: 'nuvem' },
+    le: { clinica: ['ficha_paciente', 'agenda'] },
     colunas: {
       id: 'texto',
       clinica_id: 'inteiro',
@@ -498,6 +582,7 @@ const TABELAS = {
       contato_telefone: 'texto',
       midia_caminho: 'texto',
       midia_tipo: 'texto',
+      criado_por: 'texto',
       created_at: 'data',
       updated_at: 'data',
     },
@@ -510,6 +595,7 @@ const TABELAS = {
     pk: 'id',
     pkTipo: 'uuid',
     clinicaCol: 'clinica_id',
+    unica: { colunas: ['clinica_id', 'nome'], quem: 'mescla' },
     colunas: {
       id: 'texto',
       nome: 'texto',
@@ -544,6 +630,7 @@ const TABELAS = {
     pk: 'id',
     pkTipo: 'inteiro',
     clinicaCol: 'clinica_id',
+    unica: { colunas: ['clinica_id', 'nome'], quem: 'mescla' },
     colunas: {
       id: 'inteiro',
       clinica_id: 'inteiro',
@@ -566,6 +653,7 @@ const TABELAS = {
     pk: 'id',
     pkTipo: 'uuid',
     clinicaCol: 'clinica_id',
+    unica: { colunas: ['plano_id', 'tratamento_id'], quem: 'mescla' },
     colunas: {
       id: 'texto',
       clinica_id: 'inteiro',
@@ -586,6 +674,7 @@ const TABELAS = {
     pk: 'id',
     pkTipo: 'inteiro',
     clinicaCol: 'clinica_id',
+    unica: { colunas: ['profissional_id', 'clinica_id'], quem: 'mescla' },
     colunas: {
       id: 'inteiro',
       profissional_id: 'inteiro',
@@ -605,6 +694,7 @@ const TABELAS = {
     pk: 'id',
     pkTipo: 'uuid',
     clinicaCol: 'clinica_id',
+    unica: { colunas: ['profissional_id', 'clinica_id', 'modulo'], quem: 'mescla' },
     colunas: {
       id: 'texto',
       profissional_id: 'inteiro',
@@ -621,6 +711,7 @@ const TABELAS = {
     pk: 'id',
     pkTipo: 'inteiro',
     clinicaCol: 'clinica_id',
+    le: { clinica: ['financeiro', 'inteligencia'] },
     colunas: {
       id: 'inteiro',
       descricao: 'texto',
@@ -637,6 +728,13 @@ const TABELAS = {
       cancelado_em: 'data',
       paciente_id: 'texto',
       centro_custo_id: 'texto',
+      data_pagamento: 'dia',
+      status_anterior: 'texto',
+      forma_pagamento: 'texto',
+      taxa_id: 'texto',
+      taxa_nome: 'texto',
+      taxa_percentual: 'real',
+      valor_liquido: 'real',
       updated_at: 'data',
     },
   },
@@ -654,6 +752,7 @@ const TABELAS = {
       created_at: 'data',
       icone: 'texto',
       checklist_ativo: 'bool',
+      exige_provas: 'bool',
       updated_at: 'data',
     },
   },
@@ -663,6 +762,7 @@ const TABELAS = {
     pk: 'id',
     pkTipo: 'inteiro',
     clinicaCol: 'clinica_id',
+    le: { clinica: [], paciente: [] },
     colunas: {
       id: 'inteiro',
       coluna_id: 'inteiro',
@@ -684,11 +784,13 @@ const TABELAS = {
     },
   },
 
+  // A coluna `lote` é só do servidor, que envia os e-mails: não desce.
   lembretes_agenda: {
     nome: 'lembretes_agenda',
     pk: 'id',
     pkTipo: 'inteiro',
     clinicaCol: 'clinica_id',
+    unica: { colunas: ['agendamento_id', 'canal'], quem: 'nuvem' },
     colunas: {
       id: 'inteiro',
       agendamento_id: 'inteiro',
@@ -704,6 +806,7 @@ const TABELAS = {
     pk: 'id',
     pkTipo: 'uuid',
     clinicaCol: 'clinica_id',
+    le: { clinica: ['financeiro', 'inteligencia'], minhas: 'profissional_id' },
     colunas: {
       id: 'texto',
       profissional_id: 'inteiro',
@@ -722,6 +825,7 @@ const TABELAS = {
     pk: 'id',
     pkTipo: 'uuid',
     clinicaCol: 'clinica_id',
+    le: { clinica: ['financeiro', 'inteligencia'], minhas: 'profissional_id' },
     colunas: {
       id: 'texto',
       profissional_id: 'inteiro',
@@ -735,6 +839,11 @@ const TABELAS = {
       valor_comissao: 'real',
       status: 'texto',
       data_pagamento: 'dia',
+      origem: 'texto',
+      origem_id: 'texto',
+      gatilho: 'texto',
+      competencia: 'dia',
+      pago_por: 'texto',
       created_at: 'data',
       updated_at: 'data',
     },
@@ -763,6 +872,7 @@ const TABELAS = {
     pk: 'id',
     pkTipo: 'uuid',
     clinicaCol: 'clinica_id',
+    le: { paciente: ['ficha_paciente'] },
     colunas: {
       id: 'texto',
       paciente_id: 'texto',
@@ -801,14 +911,15 @@ const TABELAS = {
     },
   },
 
-  // Registro local de auditoria. Não entra na fila: a policy da nuvem só
-  // deixa o super-admin ler, e um upsert recusado travaria o backup inteiro.
+  // Auditoria do que se faz no aplicativo. Só o dono da plataforma pode lê-la na
+  // nuvem, então ela sobe e nunca desce.
   audit_log: {
     nome: 'audit_log',
     pk: 'id',
     pkTipo: 'inteiro',
     clinicaCol: null,
-    semFila: true,
+    soInclui: true,
+    comAutor: true,
     colunas: {
       id: 'inteiro',
       criado_em: 'data',
@@ -841,25 +952,28 @@ const ORDEM_SYNC = [
   'profissionais_horarios',
   'metas_vendas',
   'pacientes',
+  // A comissão nasce no banco e aqui só se paga. O pagamento vai antes do recebimento que ela acompanha: desfeito o
+  // recebimento, o banco desconta a comissão paga e cancela a que ainda estava a pagar.
+  'comissoes_regras',
+  'comissoes_lancamentos',
   'configuracoes_clinica',
-  'agendamentos',
-  'lembretes_agenda',
   'despesas',
   'kanban_colunas',
   'kanban_cartoes',
-  // O orçamento vem antes do tratamento e do débito, que apontam para ele;
-  // os itens vêm depois do tratamento, para o qual o item aponta.
+  // O orçamento vem antes do tratamento, do item e do débito, que apontam para ele. A aprovação dele espera os
+  // itens e a cobrança (ver filaEmOrdem, em sync.cjs): orçamento aprovado não muda mais.
   'orcamentos',
   'paciente_tratamentos',
+  'orcamento_itens',
+  // A consulta aponta para o tratamento e o orçamento; o débito aponta para a consulta.
+  'agendamentos',
+  'lembretes_agenda',
   'paciente_anamneses',
   'paciente_evolucoes',
   'paciente_documentos',
   'paciente_debitos',
-  'orcamento_itens',
   'orcamento_contatos',
   'tarefas',
-  'comissoes_regras',
-  'comissoes_lancamentos',
   'notificacoes',
   'anamnese_links',
   'convites_equipe',
@@ -868,6 +982,42 @@ const ORDEM_SYNC = [
   'whatsapp_envios',
   'whatsapp_mensagens',
 ];
+
+/**
+ * Quem aponta para os registros que podem trocar de número: o que outro computador já tinha criado (`unica`) e o que
+ * recebeu aqui um número que na nuvem é de outro registro. Estas colunas passam a dizer o número novo.
+ */
+const APONTAM = {
+  especialidades: [['tratamentos_base', 'especialidade_id']],
+  tratamentos_base: [['planos_tratamentos', 'tratamento_id'], ['agendamentos', 'tratamento_base_id'], ['orcamento_itens', 'tratamento_base_id']],
+  agendamentos: [['paciente_debitos', 'agendamento_id'], ['lembretes_agenda', 'agendamento_id'], ['comissoes_lancamentos', 'agendamento_id']],
+  paciente_debitos: [['paciente_debitos', 'origem_debito_id']],
+  kanban_colunas: [['kanban_cartoes', 'coluna_id']],
+};
+
+/**
+ * O que o banco faz, quando um registro é excluído, com quem aponta para ele: `saem` junto, ou `ficam` sem ele. O que
+ * ainda vai subir deste computador segue a mesma regra, senão a nuvem recusaria uma consulta por causa de um
+ * procedimento que saiu do catálogo. (Conferido com o banco em _ambiente-teste/aplicativo-banco.mjs.)
+ */
+const AO_EXCLUIR = {
+  especialidades: { ficam: [['tratamentos_base', 'especialidade_id']] },
+  tratamentos_base: { saem: [['planos_tratamentos', 'tratamento_id']], ficam: [['agendamentos', 'tratamento_base_id']] },
+  planos: { saem: [['planos_tratamentos', 'plano_id']], ficam: [['pacientes', 'plano_id']] },
+  kanban_colunas: { saem: [['kanban_cartoes', 'coluna_id']] },
+  agendamentos: { saem: [['lembretes_agenda', 'agendamento_id']], ficam: [['paciente_debitos', 'agendamento_id'], ['comissoes_lancamentos', 'agendamento_id']] },
+  orcamentos: {
+    saem: [['orcamento_itens', 'orcamento_id']],
+    ficam: [['paciente_tratamentos', 'orcamento_id'], ['agendamentos', 'orcamento_id'], ['paciente_debitos', 'orcamento_id'], ['orcamento_contatos', 'orcamento_id']],
+  },
+  paciente_tratamentos: { ficam: [['orcamento_itens', 'tratamento_id'], ['agendamentos', 'tratamento_id'], ['paciente_debitos', 'tratamento_id']] },
+  pacientes: {
+    // O que só quem lê o paciente lê. O resto (consultas, débitos, orçamentos) tem o aviso de exclusão de cada um, e
+    // continua na unidade antiga quando ele só mudou de unidade.
+    saem: [['paciente_anamneses', 'paciente_id'], ['paciente_evolucoes', 'paciente_id'], ['paciente_documentos', 'paciente_id'], ['paciente_tratamentos', 'paciente_id'], ['anamnese_links', 'paciente_id']],
+    ficam: [['tarefas', 'paciente_id'], ['kanban_cartoes', 'paciente_id'], ['comissoes_lancamentos', 'paciente_id'], ['whatsapp_agendadas', 'paciente_id'], ['whatsapp_envios', 'paciente_id']],
+  },
+};
 
 /** Colunas que guardam JSON e precisam de parse/stringify na borda. */
 const COLUNAS_JSON = Object.fromEntries(
@@ -879,8 +1029,9 @@ const COLUNAS_JSON = Object.fromEntries(
 
 /** @param {string} tabela */
 function def(tabela) {
-  const t = TABELAS[tabela];
-  if (!t) throw new Error(`Tabela não sincronizada: ${tabela}`);
+  const t = Object.prototype.hasOwnProperty.call(TABELAS, tabela) ? TABELAS[tabela] : null;
+  // Quem lê separa "não existe neste computador" de falha de verdade pelo código.
+  if (!t) throw Object.assign(new Error(`Tabela não sincronizada: ${tabela}`), { status: 404, codigo: 'fora_do_computador' });
   return t;
 }
 
@@ -903,4 +1054,4 @@ function sqlCriacao(tabela) {
   return `CREATE TABLE IF NOT EXISTS "${tabela}" (${colunas.join(', ')});`;
 }
 
-module.exports = { TABELAS, ORDEM_SYNC, COLUNAS_JSON, def, sqlCriacao };
+module.exports = { TABELAS, ORDEM_SYNC, APONTAM, AO_EXCLUIR, COLUNAS_JSON, def, sqlCriacao };

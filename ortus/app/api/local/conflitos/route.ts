@@ -25,8 +25,8 @@ export async function POST(req: Request) {
   if (!corpo.id) return NextResponse.json({ erro: 'Informe o conflito.' }, { status: 400 });
 
   try {
-    await resolverConflito(Number(corpo.id), corpo.escolha === 'remoto' ? 'remoto' : 'local');
-    return NextResponse.json({ ok: true });
+    const voltou = await resolverConflito(Number(corpo.id), corpo.escolha === 'remoto' ? 'remoto' : 'local');
+    return NextResponse.json({ ok: true, voltou });
   } catch (err) {
     return falhaLocal('api/local/conflitos', err);
   }
