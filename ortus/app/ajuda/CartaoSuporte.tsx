@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { Check, ChevronRight, Copy, Headset, MessageCircle, MessagesSquare } from 'lucide-react';
 import { useClinica } from '@/app/context/ClinicaContext';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
+import { suporteRespondeu } from '@/lib/conversas';
+import { readProfileSession } from '@/lib/profileSession';
 import { linkConversaSuporte, numeroParaCopiar, numerosSuporte, type NumeroSuporte } from '@/lib/suporte';
 import { WHATSAPP_ATIVO, situacaoWhatsapp, type SituacaoWhatsapp } from '@/lib/whatsappCliente';
 
@@ -30,6 +32,25 @@ export default function CartaoSuporte({ className = '' }: { className?: string }
   const [conexao, setConexao] = useState<{ clinicaId: string; situacao: SituacaoWhatsapp } | null>(null);
   const [copiado, setCopiado] = useState<string | null>(null);
   const timerCopiado = useRef<number | null>(null);
+  const [respondeu, setRespondeu] = useState(false);
+
+  // A clínica fica sabendo aqui que o suporte respondeu: ao abrir a Ajuda e a cada volta para esta aba.
+  useEffect(() => {
+    setRespondeu(false);
+    // O dono da plataforma lê todas as conversas, mas responde pelo painel.
+    if (!clinicaId || readProfileSession()?.is_super_admin === true) return;
+    let vivo = true;
+    const conferir = () => {
+      if (document.visibilityState !== 'visible') return;
+      void suporteRespondeu(Number(clinicaId)).then((sim) => { if (vivo) setRespondeu(sim); }).catch(() => undefined);
+    };
+    conferir();
+    document.addEventListener('visibilitychange', conferir);
+    return () => {
+      vivo = false;
+      document.removeEventListener('visibilitychange', conferir);
+    };
+  }, [clinicaId]);
 
   useEffect(() => {
     if (!WHATSAPP_ATIVO || !clinicaId || numeros.length === 0) return;
@@ -81,11 +102,12 @@ export default function CartaoSuporte({ className = '' }: { className?: string }
         <div className="min-w-0">
           <h2 id="ajuda-suporte" className="text-sm font-semibold text-neutral-900">Contatar o suporte</h2>
           <p className="mt-0.5 text-xs leading-relaxed text-neutral-500">
-            Fale com a equipe da Ortus pelo WhatsApp.
+            Converse com a equipe da Ortus por aqui. Só a sua clínica e o suporte veem a conversa.
           </p>
-          <button type="button" className="mt-2 inline-flex h-10 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 sm:h-9">
-            <MessagesSquare size={14} /> Abrir conversa com o suporte
-          </button>
+          <Link href="/ajuda/suporte" className="mt-2 inline-flex h-10 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 sm:h-9">
+            <MessagesSquare size={14} /> {respondeu ? 'Ver a resposta do suporte' : 'Abrir conversa com o suporte'}
+            {respondeu && <span className="h-2 w-2 shrink-0 rounded-full bg-red-500" aria-label="Resposta nova" />}
+          </Link>
           {numeros.length > 0 && (
             <p className="mt-3 text-xs leading-relaxed text-neutral-500">
               {estado === 'desconectado' && !podeConectar

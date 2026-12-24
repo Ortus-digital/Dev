@@ -18,7 +18,11 @@ Nada foi executado nem verificado no banco de produção.
 Migration no repositório não prova que foi aplicada, e as tabelas-base
 (`pacientes`, `agendamentos`, `profissionais`, `clinicas`…) foram criadas pelo
 painel do Supabase, fora das migrations — as colunas citadas vêm do espelho em
-`desktop/lib/esquema.cjs`.
+`desktop/lib/esquema.cjs`. Em 23/12/2026 foram relidos os itens 2.1, 4.3, 5.4,
+6.6, 7.2, 9.1, 9.2, 11, 11.1, 12, 13.3, 13.8, 15.1 a 15.4, 16.5, 16.6 e 18.6
+(veja a atualização desse dia, no fim); as linhas citadas nos outros continuam
+sendo as de 18/11. Em 24/12/2026 foram revistos os pontos de segurança (última
+atualização, no fim).
 
 **Como ler.** Cada ponto traz **Lei** (o que se pede, em uma frase), **Hoje**
 (o estado — existe, parcial ou ausente — com a evidência em `arquivo:linha` ou
@@ -29,58 +33,56 @@ decisão ou contrato de fora. Uma referência como `:120` depois de um arquivo
 já citado é outra linha do mesmo arquivo. Onde a lei é citada com "conferir",
 é porque o número ou o prazo não foi confirmado neste levantamento.
 
+Este documento é público. Ponto de segurança ainda aberto traz só a regra e o que
+falta decidir ou fazer, em **Falta**, sem o arquivo nem o detalhe.
+
 ---
 
 ## Resumo
 
 | Estado | Pontos |
 |---|---|
-| Existe | 7 |
-| Parcial | 49 |
-| Ausente | 25 |
+| Existe | 14 |
+| Parcial | 46 |
+| Ausente | 21 |
 | Não dá para ver no código | 1 |
 
 São 82 pontos em 18 temas. O que existe é a base de segurança: isolamento
-entre clínicas no banco, arquivos clínicos privados, APIs autenticadas. O que
-está pela metade ou falta é o que a LGPD pede além disso: provar
-consentimento, atender o titular, apagar de verdade, registrar quem acessou e
-dizer nos textos públicos só o que o sistema faz.
+entre clínicas no banco, módulo conferido a cada gravação, arquivos clínicos
+privados, APIs autenticadas, cópia de segurança diária com prazo. O que está
+pela metade ou falta é o que a LGPD pede além disso: provar consentimento,
+atender o titular, apagar de verdade, registrar quem acessou e dizer nos textos
+públicos só o que o sistema faz.
 
 **Os cinco mais urgentes**
 
-1. **Os textos públicos prometem o que o sistema não faz** (5.3, 5.4, 3.2,
-   11.1). Política e Termos falam em backup duas vezes ao dia, exclusão em 90
-   dias, exportação completa do prontuário, logs com IP, autenticação em dois
-   fatores e relatório de impacto — nada disso está no código. Dizem que os
-   servidores ficam nos EUA, e os docs do repositório apontam para São Paulo.
-   A lista de fornecedores deixa de fora Cloudflare R2, Resend, Twilio e
-   WhatsApp. É barato de corrigir e é o que um cliente ou a ANPD leem
-   primeiro.
+1. **Os textos públicos ainda prometem o que o sistema não faz** (5.3, 5.4,
+   3.2, 11.1). Cópia de segurança, prazo de bloqueio e fornecedores foram
+   corrigidos em 23/12/2026 (falta o dono aprovar e avisar os clientes).
+   Continuam no texto: exclusão automática em 90 dias, exportação completa do
+   prontuário, logs com IP, autenticação em dois fatores e relatório de
+   impacto — nada disso está no código. Dizem que os servidores ficam nos EUA,
+   e os docs do repositório apontam para São Paulo. É barato de corrigir e é o
+   que um cliente ou a ANPD leem primeiro.
 2. **Não existe caminho para apagar** (6.3, 6.5, 6.6, 7.2, 7.3). Nenhuma tela
-   apaga paciente; as funções de exportar e excluir a conta do profissional
-   existem sem botão e, se tivessem, só marcariam uma coluna que ninguém lê;
-   não há como a clínica levar tudo e encerrar a conta. O único "restaurar"
-   da tela é o restore global do item 3.
-3. **O backup interno e a restauração** (15.1 a 15.3). Cada backup é uma
-   fotografia de todas as clínicas juntas dentro do mesmo banco. Restaurar,
-   pela leitura do SQL, apaga e regrava todas as clínicas, perde os vínculos
-   de equipe e o prontuário relacional e traz de volta quem foi apagado. O
-   backup não tem prazo em dias e não é agendado.
-4. **O aplicativo desktop deixa tudo em claro no computador da clínica**
-   (13.1 a 13.5). Banco, fotos, documentos, tokens de sessão e a sessão do
-   WhatsApp ficam sem criptografia e continuam lá depois de sair e de
-   desinstalar; localmente não há controle de quem lê o quê.
-5. **Quem lê o prontuário e como isso fica registrado** (2.1, 2.2, 9.1,
-   16.6). A permissão por módulo vale só na tela — qualquer pessoa com
-   vínculo lê todo o prontuário pela API; não há como remover alguém da
-   equipe pela tela; o suporte do Ortus enxerga todas as clínicas; e a trilha
-   de acesso é gravada pelo navegador, incompleta, e no desktop nem sai da
-   máquina.
+   apaga paciente nem a conta do profissional, e não há como a clínica levar
+   tudo e encerrar a conta.
+3. **O que foi apagado continua nas cópias por até 30 dias** (15.3). O prazo
+   agora existe e está nos textos, mas não há lista de eliminações: quem traz
+   dados de volta precisa conferir os nomes para não ressuscitar quem pediu
+   para sair.
+4. **O computador da clínica guarda uma cópia dos dados** (13.1 a 13.6). Falta
+   cifrar essa cópia, apagá-la quando a clínica pedir e aplicar nela a mesma
+   regra de módulo do site. Até lá, vale combinar com a clínica: senha no Windows
+   e disco cifrado.
+5. **Quem lê o prontuário e como isso fica registrado** (2.1, 2.2, 9.1). Falta
+   levar a ficha clínica para a regra de módulo dos outros registros, limitar o
+   acesso do suporte ao que a clínica pedir e registrar no banco quem leu.
 
 Logo atrás: nenhum procedimento de incidente (10.1); nenhum registro de
 consentimento nem opção de não receber mensagem (4.2, 4.3); anamnese pública
 sem identificar a clínica (4.5); consentimento do responsável por menor
-(14.2); página de pagamento simulada que pede cartão (18.5).
+(14.2).
 
 ---
 
@@ -109,7 +111,7 @@ sem identificar a clínica (4.5); consentimento do responsável por menor
 | Endereço | `pacientes.cep`, `.rua`, `.numero`, `.complemento`, `.bairro`, `.cidade`, `.uf`, `.endereco` | cadastro e documentos | art. 7º, V ou II — rever a necessidade (hoje é obrigatório, 1.2) |
 | Convênio | `pacientes.plano_id` → `planos` | preço e faturamento | art. 7º, V |
 | Responsável pelo menor | `pacientes.responsavel_nome`, `.responsavel_parentesco`, `.responsavel_telefone` | representar o menor | art. 14; art. 7º, V |
-| Foto de perfil | `pacientes.foto_url` + arquivo `pacientes/<id>/avatar.jpg` | reconhecer o paciente na tela | não é necessária ao atendimento: consentimento ou legítimo interesse — decidir (hoje abre por URL sem login, 2.4) |
+| Foto de perfil | `pacientes.foto_url` + arquivo `pacientes/<id>/avatar.jpg` | reconhecer o paciente na tela | não é necessária ao atendimento: consentimento ou legítimo interesse — decidir (privada desde 18/11/2026, 2.4) |
 | Anamnese | `paciente_anamneses.respostas`, `.perguntas_snapshot` | histórico de saúde para o atendimento | art. 11, II, "f" (tutela da saúde) e "a" (obrigação de prontuário) |
 | Odontograma e texto livre | `pacientes.ficha_medica` (JSON: `odontograma`, `texto_livre`) | registro clínico | idem |
 | HOF: marcações, produtos, doses | `pacientes.ficha_medica` (`marcacoes_hof`) | registro clínico da harmonização | idem |
@@ -134,7 +136,7 @@ controlador.
 | E-mail de login e senha | Supabase Auth (`auth.users`: e-mail, hash da senha, `user_metadata` com nome e cargo) | autenticar | art. 7º, V |
 | Nome, cargo, nível, foto | `profissionais.nome`, `.cargo`, `.nivel_acesso`, `.is_super_admin`, `.foto_url` (arquivo `avatares/<user_id>/avatar.jpg`) | identificar na equipe; permissões; assinar evoluções | art. 7º, V |
 | Conselho e CRO | `profissionais.cro`, `.conselho`, `.numero_conselho`, `.uf_conselho`, `.especialidade`, `.bio` | identificação profissional em documentos | art. 7º, V; II se o conselho exigir — conferir |
-| CPF, telefone, e-mail de contato, sexo, endereço | `profissionais.cpf`, `.telefone`, `.email`, `.usuario_email`, `.sexo`, `.endereco`, `.cep`, `.cidade`, `.estado`, `.uf` | nenhuma tela atual grava; só `telefone` é lido | sem finalidade clara: candidato a eliminar (art. 6º, III) |
+| CPF, telefone, e-mail de contato, sexo, endereço | `profissionais.cpf`, `.telefone`, `.email`, `.usuario_email`, `.sexo`, `.endereco`, `.cep`, `.cidade`, `.estado`, `.uf` | nenhuma tela atual grava nem lê | sem finalidade clara: candidato a eliminar (art. 6º, III) |
 | Vínculos e permissões | `profissionais_clinicas` (+ `convidado`), `permissoes_modulos` | controle de acesso | art. 7º, V |
 | Horários | `profissionais_horarios`, `profissionais.cor_agenda` | montar a agenda | art. 7º, V |
 | Comissões | `comissoes_regras`, `comissoes_lancamentos` | remuneração | art. 7º, V |
@@ -161,7 +163,7 @@ controlador.
 - **Hoje:** o cadastro exige sexo e endereço completo de todo paciente
   (`lib/pacienteValidation.ts:33-43`), enquanto a Política diz que campos
   opcionais são identificados (`app/privacidade/page.tsx:66`). `profissionais`
-  tem CPF, sexo e endereço (`desktop/lib/esquema.cjs:113-124`) que nenhuma
+  tem CPF, sexo e endereço (que não descem mais para os computadores) que nenhuma
   tela atual grava nem usa — o cadastro antigo saiu como código morto
   (`docs/RELATORIO-LANCAMENTO.md:55`). Documentos antigos podem estar dentro
   do banco como `dataUrl`
@@ -186,33 +188,28 @@ no 16.1.
 
 - **Lei:** acesso só de quem precisa (art. 6º, III) como medida de segurança
   (art. 46).
-- **Hoje:** a permissão por módulo (`permissoes_modulos`) vale só na tela. O
-  `proxy.ts` decide pela lista do cookie `ortus_modules`, que o próprio
-  navegador grava (`lib/authCookies.ts:8-11`, `37-40`). No banco, qualquer
-  pessoa com vínculo lê e altera todo o prontuário da clínica: a regra das
-  tabelas clínicas é só `user_has_clinic_access`
-  (`supabase/migrations/20261114_seguranca_total.sql:215-222`, `374-409`).
-  Uma recepcionista sem o módulo "Ficha do Paciente" não vê a tela, mas a API
-  responde. Só excluir paciente é reservado ao administrador (`:223-224`).
-- **Mudar:** levar a permissão de módulo para as policies (função do tipo
-  `user_tem_modulo(clinica, modulo)` nas tabelas clínicas e financeiras) e
-  cobrir na suíte `scripts/testar-rls.mjs`; decidir com a clínica quais
-  papéis leem anamnese, evolução e documento.
+- **Hoje:** a permissão por módulo vale no banco
+  (`supabase/migrations/20261223_acesso.sql`): administrador passa sempre, os
+  outros precisam do módulo marcado em Equipe na clínica do dado, e conta
+  desligada não lê nem grava nada. Evolução, anamnese, documento e histórico do
+  prontuário são de quem tem a Ficha do paciente. Documento e foto de HOF seguem a
+  mesma regra no armazenamento e na rota de arquivos. A foto de perfil do paciente
+  abre para toda a equipe da clínica.
+- **Falta:** a ficha clínica em registro próprio, separado do cadastro, com a mesma
+  regra (`docs/SEGURANCA.md`, 7.3); decidir com cada clínica quais papéis leem
+  anamnese, evolução e documento; rodar `scripts/testar-rls.mjs` a cada mudança de
+  regra.
 
 ### 2.2 Acesso do suporte do Ortus (super-admin) — **parcial** · esforço médio
 
 - **Lei:** o operador trata o dado conforme a instrução do controlador
   (art. 39) e com acesso mínimo (art. 46).
-- **Hoje:** `is_super_admin` passa em toda checagem de clínica
-  (`supabase/migrations/20261114_seguranca_total.sql:43-56`). Os donos da
-  plataforma leem e alteram o prontuário de qualquer clínica pela tela comum
-  (`app/context/ClinicaContext.tsx:119-125`), sem pedido da clínica, sem
-  prazo e sem registro obrigatório (a trilha depende da tela, 9.1). No
-  desktop, o login de um super-admin baixaria todas as clínicas para o
-  computador (13.2). As mudanças feitas pelo painel SaaS são auditadas (9.2).
-- **Mudar:** separar "administrar a plataforma" de "ler prontuário": acesso
-  de suporte por clínica, com pedido ou aceite do administrador da clínica,
-  prazo e registro no banco; prever isso no contrato de operador (3.2).
+- **Hoje:** só os donos da plataforma têm acesso a todas as clínicas, para dar
+  suporte, e a suíte confere quem são. O que eles mudam pelo painel SaaS é
+  auditado (9.2). A conversa da equipe da clínica eles não leem.
+- **Falta:** separar "administrar a plataforma" de "ler prontuário": acesso de
+  suporte por clínica, com pedido ou aceite do administrador da clínica, prazo e
+  registro no banco; prever isso no contrato de operador (3.2).
 
 ### 2.3 Documentos e fotos de HOF — **existe** · esforço pequeno (ajuste)
 
@@ -224,9 +221,8 @@ no 16.1.
   estão fora da lista de caminhos públicos (`lib/caminhosArquivo.ts:28-35`).
   O envio confere tipo, tamanho e os primeiros bytes
   (`lib/assinaturaArquivo.ts`) e a resposta sai com `no-store`.
-- **Mudar:** o nome original do arquivo vai no caminho
-  (`app/pacientes/[id]/page.tsx:2034`) — trocar por um id. O limite por
-  módulo é o do 2.1; no desktop vale o item 13.
+- **Mudar:** usar um id no lugar do nome original do arquivo no endereço. O limite
+  por módulo é o do 2.1; no desktop vale o item 13.
 
 ### 2.4 Foto de perfil do paciente aberta por URL — **feito em 18/11/2026** · falta só operação
 
@@ -312,14 +308,15 @@ no 16.1.
   versão, quem registrou, data, meio, revogado em) com tela na ficha e o
   termo assinado anexado.
 
-### 4.3 Mensagens: WhatsApp, SMS e e-mail — **ausente** · esforço médio
+### 4.3 Mensagens: WhatsApp, SMS e e-mail — **parcial** · esforço médio
 
 - **Lei:** mensagem que não é do atendimento precisa de consentimento ou de
   legítimo interesse com saída fácil; o titular pode se opor e revogar
   (art. 18; art. 8º, §5º).
 - **Hoje:** não há campo "não enviar" no paciente nem nas rotinas. O lembrete
-  por e-mail e SMS vai para todo agendamento do dia seguinte que tenha contato
-  (`lib/lembretesServidor.ts`, em construção). As automações de WhatsApp —
+  por e-mail e SMS vai para toda consulta do dia seguinte que tenha contato
+  (`lib/lembretesServidor.ts`); a clínica liga e desliga cada canal para todos
+  em Configurações → Comunicação. As automações de WhatsApp —
   confirmação, lembrete, pós-consulta, aniversário e "retorno" depois de N
   meses — vão para todo paciente com telefone
   (`services/whatsapp/server.mjs:1096-1221`). Nascem desligadas
@@ -338,7 +335,7 @@ no 16.1.
 - **Hoje:** o termo de HOF impresso traz "Autorizo / Não autorizo o uso de
   fotografias" para marcar à mão (`app/pacientes/[id]/page.tsx:1746-1783`,
   linha `1777`); a resposta não entra no sistema. A foto de perfil é tirada
-  sem pergunta e fica aberta por URL (2.4).
+  sem pergunta; fica no armazenamento privado (2.4).
 - **Mudar:** registrar a autorização de imagem como consentimento (4.2), com
   escopo (documentação ou divulgação); foto de perfil opcional e avisada.
 
@@ -346,20 +343,12 @@ no 16.1.
 
 - **Lei:** na coleta, o titular tem de saber quem é o controlador, para quê e
   como exercer seus direitos (art. 9º).
-- **Hoje:** a parte técnica é boa — token de 32 bytes guardado só como hash,
-  72 horas, uso único (`lib/anamneseLinks.ts:3-9`;
-  `app/api/anamnese/gerar-link/route.ts:7`, `36-45`;
-  `app/api/public/anamnese/[token]/route.ts:96-105`). Mas a página mostra a
-  marca do Ortus e o nome completo do paciente
-  (`app/anamnese/[token]/page.tsx:103-105`), não diz qual clínica está
-  perguntando, não tem aviso de privacidade nem contato, não confirma quem
-  abriu e grava só `preenchido_por: 'paciente'`
-  (`app/api/public/anamnese/[token]/route.ts:114`), sem data de aceite nem
-  versão de aviso. Erro interno volta para o visitante (`:67`, `:121`,
-  `:126`).
-- **Mudar:** mostrar nome e contato da clínica e um aviso curto; confirmar um
-  dado (data de nascimento, por exemplo) antes de mostrar o nome; gravar data
-  e versão do aviso; mensagem de erro genérica. Para menor, ver 14.3.
+- **Hoje:** o link vale 72 horas e uma vez só, e o banco guarda apenas o resumo
+  dele. A resposta fica marcada como do paciente, com a hora em que chegou. Link
+  vencido ou já usado diz isso e manda pedir outro à clínica.
+- **Falta:** mostrar o nome e o contato da clínica e um aviso curto; confirmar um
+  dado do paciente antes de abrir as perguntas; gravar a data e a versão do aviso.
+  Para menor, ver 14.3.
 
 ---
 
@@ -417,14 +406,12 @@ no 16.1.
 | Servidores "nos Estados Unidos" | `privacidade:57` | os docs do repositório usam pooler `sa-east-1` (`supabase/README.md:8`); conferir no painel |
 | "Cláusulas contratuais padrão firmadas com a AWS e Supabase" e país "com grau de proteção adequado" | `privacidade:60-61` | nenhum contrato no repositório; não afirmar adequação sem decisão que a sustente |
 | Transferência amparada no "art. 33, III" | `privacidade:62` | o inciso citado não parece ser o de execução de contrato — conferir |
-| Backup "ao menos 2 vezes por dia", "30 versões" | `privacidade:52`; `termos:37` | não é agendado; depende de um super-admin usar o sistema (15.1) |
-| "logs de acesso (IP, horário, ações, user-agent)" | `privacidade:32` | IP e agente nunca são preenchidos (`lib/auditLog.ts:28-35`) |
-| Portabilidade pelo "Exportar Prontuário (LGPD)" | `privacidade:77`; `termos:67` | exporta só parte do prontuário (6.1) |
+| "logs de acesso (IP, horário, ações, user-agent)" | `privacidade:32` | a trilha guarda ação, autor e horário (9.1) |
+| Portabilidade pelo "Exportar Prontuário (LGPD)" | `privacidade:77`; `termos:67` | o prontuário de um paciente sai inteiro, menos os arquivos; não há a exportação integral da clínica (6.1, 6.6) |
 | "ferramentas técnicas para que a clínica possa atender" os titulares | `privacidade:81` | não há como apagar paciente (6.3) |
 | Após o cancelamento, 90 dias e exclusão definitiva | `privacidade:86`; `termos:66` | nenhuma rotina (7.3) |
 | Aviso de incidente "em até 72 horas" | `privacidade:103`; `termos:39` | sem procedimento (10.1); conferir o prazo da ANPD |
 | A empresa "mantém" relatório de impacto | `privacidade:116` | não está no repositório (9.5) |
-| Fornecedores: "Supabase, Vercel"; "Stripe" | `privacidade:93`; `termos:88`, `95-97` | o código usa também R2, Resend, Twilio e WhatsApp; Stripe não existe (11.1) |
 | "apenas cookies essenciais" | `privacidade:98` | o banner oferece "Analytics" (12.1) |
 | "autenticação multi-fator quando disponível" | `termos:38` | não existe (16.3) |
 | Prontuário por "20 anos (Resolução CFO 118/2012)" | `privacidade:40`, `87`; `termos:30` | conferir a fonte do prazo (7.1) |
@@ -458,29 +445,26 @@ no 16.1.
 
 ## 6. Direitos do titular
 
-### 6.1 Paciente: acesso e portabilidade — **parcial** · esforço médio
+### 6.1 Paciente: acesso e portabilidade — **parcial** · esforço pequeno
 
 - **Lei:** art. 18 — confirmação, acesso e portabilidade, em prazo curto
   (art. 19; conferir os prazos).
-- **Hoje:** o botão "LGPD" da ficha (`app/pacientes/[id]/page.tsx:2417`)
-  baixa um JSON montado no navegador (`:1136-1168`) com identificação básica,
-  anamneses, odontograma, tratamentos, marcações de HOF e a lista (sem os
-  arquivos) dos documentos. Ficam de fora: evoluções, débitos e pagamentos,
-  agendamentos, fotos de HOF, arquivos dos documentos, responsável, endereço
-  detalhado, convênio, foto, mensagens enviadas e conversas. O ato fica na
-  trilha (`:1166`).
-- **Mudar:** exportação completa gerada no servidor (dados + arquivos, com
-  versão legível para o paciente) e registrada; a mesma rotina serve ao 6.6.
+- **Hoje:** o botão "LGPD" da ficha baixa um arquivo com o cadastro, a ficha
+  clínica, anamneses, evoluções, odontograma, tratamentos, marcações de HOF,
+  documentos emitidos com o texto, a lista dos arquivos enviados, consultas,
+  débitos, orçamentos e pedidos de prótese. Se alguma parte não puder ser lida, o
+  arquivo não sai. O ato fica na trilha.
+- **Mudar:** incluir os arquivos (documentos e fotos) e as mensagens enviadas;
+  oferecer uma versão legível para o paciente, além do formato estruturado.
 
-### 6.2 Paciente: correção — **existe** · esforço pequeno (ajuste)
+### 6.2 Paciente: correção — **existe** · esforço pequeno (rotina)
 
 - **Lei:** art. 18 — corrigir dado incompleto, inexato ou desatualizado.
-- **Hoje:** a ficha é editável (`salvarTudo`,
-  `app/pacientes/[id]/page.tsx:1105-1134`) e a edição entra na trilha;
-  anamnese e tratamento podem ser alterados; evolução e documento, só
-  incluídos e excluídos (`lib/db/*.ts`).
-- **Mudar:** guardar o que mudou — hoje o registro só diz que houve edição
-  (9.1).
+- **Hoje:** cadastro e ficha são editáveis, e a edição entra na trilha. Anamnese é
+  corrigida guardando a resposta de antes. Evolução e documento emitido não mudam:
+  cancela-se com o motivo e registra-se outro, e o cancelado continua no prontuário.
+  O que mudou, quem mudou e quando ficam em `prontuario_versoes`.
+- **Mudar:** nada no código.
 
 ### 6.3 Paciente: eliminação — **ausente** · esforço médio
 
@@ -499,31 +483,21 @@ no 16.1.
 
 - **Lei:** art. 18 — acesso e portabilidade; aqui o Ortus responde como
   controlador da conta.
-- **Hoje:** `handleExportarMeusDados` existe
-  (`app/perfil/page.tsx:183-206`) e nenhum botão a chama. Se chamasse,
-  exportaria só nome, e-mail, cargo, nível e data de criação — sem telefone,
-  conselho, vínculos, permissões, horários, comissões, convites e registros
-  de uso.
-- **Mudar:** botão em Perfil e exportação completa feita no servidor.
+- **Hoje:** não há botão nem rotina para isso.
+- **Mudar:** botão em Perfil e exportação feita no servidor: cadastro, vínculos,
+  permissões, horários, comissões, convites e registros de uso.
 
 ### 6.5 Profissional: apagar a conta — **ausente** · esforço médio
 
 - **Lei:** art. 18 e art. 16 — eliminar ao fim do tratamento, salvo o que a
   lei manda guardar.
-- **Hoje:** `handleSolicitarExclusao` (`app/perfil/page.tsx:208-237`) também
-  não tem botão. Se tivesse, gravaria `exclusao_solicitada_em` e
-  `ativo = false` (`:220-225`) e prometeria exclusão em 30 dias — mas nada lê
-  essas colunas: não há rotina de exclusão e `ativo = false` não impede o
-  login (o login não consulta a coluna, `app/login/page.tsx:306-323`). Apagar
-  de verdade esbarra em: a conta do Supabase Auth só sai com chave de
-  serviço; `audit_log.user_id` aponta para `auth.users` sem regra de exclusão
-  (`supabase/migrations/20260516_audit_log.sql:9`), o que tende a travar a
-  remoção do login; o nome do profissional nas evoluções deve ficar, porque
-  faz parte do prontuário.
-- **Mudar:** botão de pedido; fila visível para o suporte; rotina que,
-  vencido o prazo, apaga login, perfil, foto e vínculos e anonimiza os
-  registros de uso; login recusar conta desativada; definir o que fica.
-  Distinto do restore de backup (15.2), que não serve para isso.
+- **Hoje:** a conta pode ser desligada em Equipe, e conta desligada não lê nem
+  grava nada (16.6). Não há pedido de exclusão nem rotina que elimine login,
+  perfil e foto. O nome do profissional nas evoluções deve ficar, porque faz parte
+  do prontuário.
+- **Mudar:** botão de pedido; fila visível para o suporte; rotina que, vencido o
+  prazo, apaga login, perfil, foto e vínculos e anonimiza os registros de uso;
+  definir o que fica. Distinto da devolução de cópia (15.2), que não serve para isso.
 
 ### 6.6 Clínica: exportar tudo e encerrar — **ausente** · esforço grande
 
@@ -532,18 +506,16 @@ no 16.1.
   os dados; os Termos prometem "exportação integral"
   (`app/termos/page.tsx:67`).
 - **Hoje:** em Configurações → Backup há um CSV de pacientes só com o
-  cadastro (`app/configuracoes/page.tsx:402-421`), um JSON de configurações
-  (`:423-440`) e a lista de backups internos. **O "Restaurar" dessa aba não é
-  um caminho de titular nem de clínica**: chama `restaurar_backup`, que apaga
-  e regrava dados de todas as clínicas (15.2). Não há exportação do
-  prontuário completo nem exclusão da clínica pelo cliente; o painel SaaS
-  apaga filial, não a matriz, e sem tratar arquivos
+  cadastro e um JSON de configurações (`app/configuracoes/page.tsx`). As cópias
+  de segurança dessa aba são só do dono da plataforma e trazem todas as
+  clínicas juntas: não servem de exportação. Não há exportação do prontuário
+  completo nem exclusão da clínica pelo cliente; o painel SaaS apaga filial, não
+  a matriz, e sem tratar arquivos
   (`supabase/migrations/20261114_saas_clinicas.sql:107-135`).
 - **Mudar:** (1) "Exportar dados da clínica": pacote por clínica, com tabelas
   e arquivos, gerado no servidor, registrado e com link de vida curta;
   (2) "Encerrar conta", com carência e rotina de eliminação por clínica
-  (banco, R2, filas de WhatsApp, cópias nos computadores — 13.5);
-  (3) tirar o restore da tela da clínica.
+  (banco, R2, filas de WhatsApp, cópias nos computadores — 13.5).
 
 ### 6.7 Revogar consentimento e saber com quem o dado foi compartilhado — **ausente** · esforço médio
 
@@ -581,10 +553,9 @@ no 16.1.
   (`app/privacidade/page.tsx:40`, `87`; `app/termos/page.tsx:30`) — conferir
   se a fonte é essa. O sistema não conhece prazo: não calcula "último
   registro", não impede apagar antes, não avisa quando vence e não tem
-  descarte programado. Qualquer membro da clínica apaga anamnese, evolução,
-  documento e tratamento, um a um
-  (`supabase/migrations/20261114_seguranca_total.sql:374-409`), sem que o
-  conteúdo apagado fique guardado. Os Termos mandam a clínica "manter uma
+  descarte programado. Evolução, anamnese e documento
+  emitido não se apagam um a um: cancelam-se com o motivo, e o que foi corrigido
+  fica no histórico (`supabase/migrations/20261224_prontuario.sql`). Os Termos mandam a clínica "manter uma
   cópia" (`app/termos/page.tsx:30`) sem que exista exportação completa (6.6).
 - **Mudar:** parâmetro de retenção por clínica; "último registro" por
   paciente; bloqueio ou aviso na exclusão; relatório de prontuários vencidos;
@@ -609,15 +580,12 @@ no 16.1.
     guarda cópia do nome.
   - **Não tem ligação nenhuma:** `whatsapp_mensagens` (conversa por
     telefone), `audit_log` (id do paciente), `sync_exclusoes`.
-  - **Arquivos:** nada apaga `pacientes/<id>/…` no R2 ou no Storage.
-    Documentos e fotos de HOF viram órfãos — a API não os entrega mais, mas
-    continuam guardados — e a foto de perfil **continua aberta por URL**: a
-    rota pública não confere se o paciente existe
-    (`lib/armazenamentoServidor.ts:398-431`) e a CDN guarda por 30 dias.
-  - **Backups internos:** o paciente continua em até 40 fotografias (15.3).
-  - **Computadores da clínica:** a exclusão viaja e apaga a linha local
-    (`desktop/lib/sqlite.cjs:494-517`), mas a versão apagada é copiada para
-    `sync_conflitos` (`:505-514`) e os arquivos em `arquivos/` ficam.
+  - **Arquivos:** documentos e fotos ficam sem dono no armazenamento. Nenhuma rota
+    os entrega mais; saem quando alguém roda `scripts/limpar-orfaos.mjs`.
+  - **Cópias de segurança:** o paciente continua nelas por até 30 dias (15.3).
+  - **Computadores da clínica:** a exclusão viaja e apaga a linha e os arquivos do
+    paciente. Falta decidir por quanto tempo fica a cópia do que alguém tinha
+    editado ali sem internet.
   - **Não dá para saber:** `agendamentos.paciente_id`, `despesas.paciente_id`
     e `kanban_cartoes.paciente_id` foram criados fora das migrations; se a
     exclusão bloqueia, anula ou apaga em cascata só se vê no banco.
@@ -695,40 +663,29 @@ no 16.1.
 - **Lei:** manter registro das operações (art. 37) e conseguir rastrear
   acessos, como medida de segurança (art. 46). O Marco Civil da Internet
   também pede guarda de registros de acesso — conferir.
-- **Hoje:** existe a tabela (`supabase/migrations/20260516_audit_log.sql:6-17`);
-  cada um só grava em nome próprio, só super-admin lê
-  (`supabase/migrations/20261114_seguranca_total.sql:554-557`) e ninguém
-  apaga (testado em `scripts/testar-rls.mjs:258`). Limites:
-  - Registra quatro eventos, todos disparados pela tela: login
-    (`app/login/page.tsx:367`), abrir a ficha, editar a ficha e exportar
-    (`app/pacientes/[id]/page.tsx:1086`, `1128`, `1166`). Não registra
-    leitura pela lista, pelo painel lateral ou pelo dashboard; anamnese,
-    documento e foto abertos; CSV de pacientes; download de backup;
-    exclusões; logout; nem leitura direta pela API.
-  - É "melhor esforço" no navegador (`lib/auditLog.ts:13-16`, `36-39`): falha
-    em silêncio, e quem lê pela API não deixa rastro.
-  - Não tem `clinica_id`: não dá para entregar à clínica a trilha dela, e não
-    existe tela que leia a tabela.
-  - `ip` e `user_agent` nunca são preenchidos (`lib/auditLog.ts:28-35`).
-  - "Editou" não diz o quê.
-  - **No desktop a trilha não sai do computador**: `audit_log` está fora da
-    fila de envio (`desktop/lib/esquema.cjs:706-713`) e a API local permite
-    alterar e apagar a tabela (`app/api/local/db/route.ts:112-157`).
-- **Mudar:** registrar no banco, não na tela — gatilhos de escrita com antes
-  e depois nas tabelas clínicas; leitura de ficha, anamnese, documento e
-  exportação passando por função que registra; clínica, IP e agente no
-  registro; tela "Histórico de acesso" por paciente para o administrador;
-  sincronizar a trilha do desktop; prazo de guarda.
+- **Hoje:** a trilha guarda quem entrou, abriu, editou ou exportou uma ficha, com
+  autor e hora dados pelo banco. Cada um só grava em nome próprio, ninguém apaga e
+  só o dono da plataforma lê. Vínculo, permissão, nível de acesso, troca de unidade
+  (9.2) e valor recebido que é corrigido ou excluído são gravados pelo próprio
+  banco. O que mudou em evolução, anamnese, ficha, documento e tratamento fica em
+  `prontuario_versoes`, com quem mudou e quando.
+- **Falta:** registrar a leitura no banco, e não na tela, para ficha, anamnese,
+  documento, foto e exportação; guardar a clínica, o endereço e o aparelho; tela
+  "Histórico de acesso" por paciente para o administrador; prazo de guarda.
 
 ### 9.2 Auditoria do painel SaaS — **existe** · esforço pequeno (ampliar)
 
 - **Lei:** art. 37.
 - **Hoje:** o gatilho `auditar_saas` grava antes e depois de toda mudança em
   `redes`, `faturas` e `convites_equipe`
-  (`supabase/migrations/20261114_saas_auditoria.sql:15-71`).
-- **Mudar:** incluir `clinicas`, `profissionais`, `profissionais_clinicas` e
-  a troca de e-mail do dono feita pelo suporte
-  (`app/api/super-admin/rede/route.ts`, `PATCH`).
+  (`supabase/migrations/20261114_saas_auditoria.sql:15-71`). Desde
+  `20261223_acesso`, o banco registra também vínculo com a clínica, permissão
+  de módulo, nível de acesso, conta desligada e troca de unidade do paciente;
+  autor e hora são do banco. Fazer, baixar, devolver e excluir cópia de
+  segurança ficam na trilha (`app/api/backup/route.ts`), e criar ou apagar
+  clínica pelo painel também, com o nome de quem fez.
+- **Mudar:** incluir as mudanças de cadastro em `clinicas` (nome, CNPJ,
+  contato).
 
 ### 9.3 Registro de exclusões — **parcial** · esforço pequeno
 
@@ -774,8 +731,7 @@ no 16.1.
   (existe `redes.contato_email`,
   `supabase/migrations/20261114_saas_painel.sql:24-26`). Dois casos em que
   quem tem de agir é a clínica, e hoje ela não seria orientada: computador
-  roubado com o banco em claro (13.1) e WhatsApp da clínica tomado por
-  terceiro (13.6).
+  roubado (13.1) e WhatsApp da clínica tomado por terceiro (13.6).
 - **Mudar:** plano escrito (quem decide, em quanto tempo, o que comunicar a
   quem), modelos de aviso às clínicas e de comunicação à ANPD, um ensaio; e
   um "o que fazer se o computador for roubado" para a clínica.
@@ -788,13 +744,12 @@ no 16.1.
   `rotinas_execucoes` e `alertas_operacao`
   (`supabase/migrations/20261122_operacao.sql`) e batimento das rotinas
   (`lib/rotinas.ts`); a rota `/api/saude` e o vigia existem
-  (`docs/OPERACAO.md`). Tudo isso é disponibilidade, não segurança: não
-  há alerta para muitas falhas de login, exportação em massa, acesso de
-  super-admin a prontuário, download de backup ou novo super-admin. A
+  (`docs/OPERACAO.md`). Isso cuida de o sistema estar no ar. A
   retenção dos logs do Supabase e da hospedagem depende do plano.
-- **Mudar:** alertas de segurança em cima da trilha (9.1); guardar logs de
-  autenticação por prazo definido; rever de tempos em tempos quem é
-  super-admin (a suíte confere: `scripts/testar-rls.mjs:139-142`).
+- **Falta:** alertas de segurança em cima da trilha (9.1): entrada fora do comum,
+  exportação em massa, acesso do suporte, cópia baixada, novo dono da plataforma.
+  Guardar logs de autenticação por prazo definido; rever de tempos em tempos quem
+  é dono da plataforma (a suíte confere).
 
 ### 10.3 Registro de incidentes — **ausente** · esforço pequeno
 
@@ -810,14 +765,14 @@ no 16.1.
 
 | Serviço | Que dado vai | Onde processa | No código | Contrato ou cláusula |
 |---|---|---|---|---|
-| Supabase (Auth, Postgres, Storage) | tudo: prontuário, contas (e-mail, hash de senha), arquivos antigos, backups internos | **conferir**: os docs do repositório mostram pooler `aws-1-sa-east-1`, São Paulo (`supabase/README.md:8`); a Política diz EUA (`app/privacidade/page.tsx:57`) | `lib/supabase.ts`, `lib/supabaseAdmin.ts`, `desktop/lib/sync.cjs` | nenhum no repositório; a Política diz que existe |
-| Cloudflare R2 | fotos de perfil e de HOF, documentos de paciente, logos | o endereço usado não fixa jurisdição (`lib/r2.ts:36-37`); o local depende de como o bucket foi criado — conferir no painel | `lib/r2.ts`, `lib/armazenamentoServidor.ts` | não citado em Política nem Termos |
+| Supabase (Auth, Postgres, Storage) | tudo: prontuário, contas (e-mail, hash de senha), arquivos antigos e, sem o R2, as cópias de segurança | **conferir**: os docs do repositório mostram pooler `aws-1-sa-east-1`, São Paulo (`supabase/README.md:8`); a Política diz EUA (`app/privacidade/page.tsx:57`) | `lib/supabase.ts`, `lib/supabaseAdmin.ts`, `desktop/lib/sync.cjs` | nenhum no repositório; a Política diz que existe |
+| Cloudflare R2 | fotos de perfil e de HOF, documentos de paciente, logos e a **cópia de segurança do banco inteiro** (pasta `backups/` do bucket privado, comprimida e sem as senhas) | o endereço usado não fixa jurisdição (`lib/r2.ts:36-37`); o local depende de como o bucket foi criado — conferir no painel | `lib/r2.ts`, `lib/armazenamentoServidor.ts`, `lib/backupServidor.ts` | citado; contrato não verificável |
 | Vercel (hoje) | o que passa pelas rotas `/api/*` (arquivo privado em trânsito, anamnese pública, lembretes), endereço das requisições (18.4), IP | `vercel.json` não fixa região; o padrão costuma ser EUA — conferir | `vercel.json` | citado; contrato não verificável |
 | Máquina virtual (Oracle Cloud, depois) | o mesmo, mais o serviço de WhatsApp em nuvem | a região não aparece no repositório — conferir | em construção: "VM" em comentário (`lib/registro.ts:13`) e a pasta `deploy/oracle/`, que surgiu durante a leitura | escolher região no Brasil e contrato |
-| Resend (e-mail) | e-mail do destinatário; no lembrete, primeiro nome, data, hora e nome da clínica; em convites e avisos de conta, nome e clínica | empresa dos EUA — conferir | `lib/email.ts:89`; `lib/lembretesServidor.ts`; `app/api/convites/notificar/route.ts`; `app/api/admin/criar-usuario/route.ts` | não citado |
-| Twilio (SMS, opcional) | telefone do paciente e texto do lembrete | empresa dos EUA — conferir | `lib/sms.ts:45` | não citado |
+| Resend (e-mail) | e-mail do destinatário; no lembrete, primeiro nome, data, hora e nome da clínica; em convites e avisos de conta, nome e clínica | empresa dos EUA — conferir | `lib/email.ts:89`; `lib/lembretesServidor.ts`; `app/api/convites/notificar/route.ts`; `app/api/admin/criar-usuario/route.ts` | citado; contrato não verificável |
+| Twilio (SMS, opcional) | telefone do paciente e texto do lembrete | empresa dos EUA — conferir | `lib/sms.ts` | citado; contrato não verificável |
 | WhatsApp / Meta | número e nome dos contatos, todo o conteúdo das conversas, mídias | Meta, fora do Brasil | `services/whatsapp/server.mjs`, com `whatsapp-web.js` (automação do WhatsApp Web, não é a API oficial); links `wa.me` (`lib/comunicacao.ts:165`; `app/dashboard/page.tsx:203`) | a conta é da clínica; o Ortus não tem contrato com a Meta — avaliar com advogado |
-| Provedor de pagamento (Mercado Pago) | dados de quem paga a assinatura | conferir | **ainda não existe no código**: só o nome `PAGAMENTO` (`lib/servicosExternos.ts:11`) e rotas já liberadas no `proxy.ts`; os Termos citam "Stripe" (`app/termos/page.tsx:97`); o `/checkout` atual é simulação (18.5) | a definir |
+| Mercado Pago (pagamento da assinatura) | nome e e-mail de quem paga, valor e referência da compra ou da fatura; o cartão é digitado na página dele | conferir | `lib/pagamentos/mercadopago.ts` | citado; conferir o contrato de adesão |
 | E-mails de conta do Supabase Auth | e-mail do usuário, links de confirmação e de senha | conforme o servidor de e-mail configurado no painel | configuração de painel | conferir |
 | Google Agenda (opcional, por profissional) | por consulta do profissional que ligou a própria agenda: primeiro nome do paciente, tipo da consulta, data, hora e duração. Do Google vêm só início e fim dos compromissos dele | Google, fora do Brasil | `lib/googleAgenda.ts` (`montarEvento`); `components/google/SecaoGoogleAgenda.tsx` | a conta Google é do profissional, que autoriza no consentimento; citar na Política e na lista de suboperadores |
 | Google Fonts | IP e navegador de quem **imprime** um documento | Google | fontes do sistema: **servidas pelo próprio site** — `next/font/google` baixa na compilação (`app/layout.tsx:3`; os arquivos aparecem em `.next/dev/static/media/*.woff2`). Impressão: `@import` direto do Google (`lib/printDocument.ts:18`) | — |
@@ -829,10 +784,10 @@ no 16.1.
 
 - **Lei:** o titular tem direito de saber com quem o dado é compartilhado
   (art. 9º; art. 18), e o operador responde pelos suboperadores que escolhe.
-- **Hoje:** Política e Termos citam Supabase, Vercel e "Stripe"
-  (`app/privacidade/page.tsx:93`; `app/termos/page.tsx:88`, `95-97`). O
-  código usa mais quatro (R2, Resend, Twilio, WhatsApp) e não usa Stripe.
-  Nenhum contrato está no repositório.
+- **Hoje:** Política e Termos citam Supabase, Vercel, Cloudflare R2, Resend,
+  Mercado Pago, Twilio, WhatsApp e Google Agenda (`app/privacidade/page.tsx`,
+  item 11; `app/termos/page.tsx`, cláusula 12), cada um com o que recebe. O
+  texto novo espera a aprovação do dono. Nenhum contrato está no repositório.
 - **Mudar:** manter a tabela acima como lista oficial; juntar o contrato de
   tratamento de dados de cada fornecedor; publicar a lista e avisar a clínica
   quando ela mudar.
@@ -874,18 +829,15 @@ no 16.1.
 | `localStorage` e `sessionStorage` | `ortus:profile:v1` | nome, cargo, nível, foto, se é super-admin | até sair | sim |
 | `localStorage` | `ortus_login_email` | e-mail digitado no login (opção marcada por padrão) | sem prazo | **não** |
 | `localStorage` | `ortus_cookie_consent` | opção escolhida no banner e data | sem prazo | não |
-| `localStorage` | `ortus_ultimo_backup_check` | hora da última checagem de backup | sem prazo | não |
-| `localStorage` | `ortus_anamnese_modelos`, `ortus:cores-categoria`, `ortus:tarefas:cores`, `ortus-dashboard-sidebar` | modelos de anamnese da clínica e preferências de tela | sem prazo | não |
-| `sessionStorage` | `ortus:pacientes-lista` | **a lista inteira de pacientes da clínica, com todas as colunas, inclusive `ficha_medica`** | até fechar a aba | sim |
-| `sessionStorage` | `ortus:dashboard:v2` | agenda do dia com pacientes, tratamentos, saldo e a `ficha_medica` do paciente selecionado | até fechar a aba | sim |
+| `localStorage` | `ortus_anamnese_modelos` | modelos de anamnese da clínica (as perguntas, sem resposta) | até sair | sim |
+| `localStorage` | `ortus:cores-categoria`, `ortus:tarefas:cores`, `ortus-dashboard-sidebar` | preferências de tela | sem prazo | não |
+| `sessionStorage` | lista de pacientes | a primeira página da lista, só com o que a tela mostra | até fechar a aba | sim |
+| `sessionStorage` | `ortus:dashboard` | a agenda do dia, com nome e telefone dos pacientes | até fechar a aba | sim |
 | `sessionStorage` | `ortus:tarefas:v1`, `ortus:equipe:v1`, `ortus:equipe:convites:v1`, `ortus:equipe:comissoes:v2`, `ortus:relatorios:v2`, `ortus:tratamentos:v2`, `ortus:proteses-board` | tarefas (com nome e telefone de paciente), equipe, convites, comissões, relatórios, catálogo, cartões de prótese | até fechar a aba | sim |
 
-Evidência: `lib/authCookies.ts:4-11`; `lib/supabase.ts:7-12`;
-`lib/sessao.ts:7`, `17-30`; `lib/profileSession.ts:3`, `29-39`;
-`app/login/page.tsx:205`, `270`; `components/CookieBanner.tsx:5`, `36`;
-`lib/backup.ts:4`, `86-89`; `lib/anamnese.ts:43`;
-`app/pacientes/page.tsx:243-246`, `272`; `app/dashboard/page.tsx:96-110`,
-`690-704`; `lib/routeListCache.ts`.
+Evidência: `lib/authCookies.ts`, `lib/supabase.ts`, `lib/sessao.ts`,
+`lib/profileSession.ts`, `lib/listaPacientes.ts`, `lib/routeListCache.ts`,
+`lib/anamnese.ts` e `components/CookieBanner.tsx`.
 
 ### 12.1 O banner e o que o site faz — **parcial** · esforço pequeno
 
@@ -902,152 +854,120 @@ Evidência: `lib/authCookies.ts:4-11`; `lib/supabase.ts:7-12`;
   tirar) e descrever na Política a tabela acima; se um dia houver, ligar a
   escolha ao carregamento do script.
 
-### 12.2 O que some no logout — **parcial** · esforço pequeno
+### 12.2 O que some no logout — **existe** · esforço pequeno (ajuste)
 
 - **Lei:** art. 46.
-- **Hoje:** `encerrarSessao` (`lib/sessao.ts:33-45`) derruba a sessão do
-  Supabase e apaga cookies, perfil, clínica e todo o `sessionStorage`. Ficam
-  o e-mail lembrado, a escolha do banner, a hora da checagem de backup, as
-  preferências e os modelos de anamnese. No desktop, ver 13.4.
-- **Mudar:** limpar o e-mail lembrado e os modelos no logout.
+- **Hoje:** sair derruba a sessão do Supabase e apaga cookies, perfil, clínica,
+  modelos de anamnese e todo o `sessionStorage` (`lib/sessao.ts`). Ficam o e-mail
+  lembrado, a escolha do banner e preferências de tela. No desktop, ver 13.4.
+- **Mudar:** decidir se o e-mail lembrado também sai (18.1).
 
-### 12.3 Dado clínico em cache no navegador — **parcial** · esforço pequeno
+### 12.3 Dado clínico em cache no navegador — **existe** · esforço pequeno (ajuste)
 
 - **Lei:** necessidade e segurança (art. 6º, III; art. 46).
-- **Hoje:** a lista de pacientes pede `*` e guarda o resultado inteiro
-  (`app/pacientes/page.tsx:243-246`, `272`); o dashboard guarda a
-  `ficha_medica` do paciente selecionado (`app/dashboard/page.tsx:690-704`).
-  Fica em claro enquanto a aba está aberta, ao alcance de qualquer script da
-  página — e não há política de conteúdo (CSP, `next.config.ts:3-7`).
-- **Mudar:** guardar no cache só as colunas da lista; nunca `ficha_medica`.
+- **Hoje:** nenhuma tela guarda a ficha clínica no navegador. A lista de pacientes
+  guarda a primeira página, só com o que mostra, e o Início guarda a agenda do dia,
+  até fechar a aba ou sair. Texto ainda não gravado fica só na memória da aba.
+- **Mudar:** política de conteúdo (16.2).
 
 ### 12.4 Cookies de sessão — **parcial** · esforço pequeno
 
 - **Lei:** art. 46.
-- **Hoje:** `ortus_auth` e `ortus_modules` são gravados pelo JavaScript, sem
-  `Secure` e sem `HttpOnly`, por 7 dias (`lib/authCookies.ts:6-11`), e o
-  `proxy.ts` confia neles para liberar página e módulo. Não protegem dado —
-  quem protege é o token do Supabase com a RLS —, mas quem editar o cookie
-  abre qualquer tela, e o controle por módulo depende dele (2.1).
-- **Mudar:** marcar `Secure`; tratar o cookie só como conveniência de tela.
+- **Hoje:** `ortus_auth` e `ortus_modules` são conveniência de tela: servem para
+  mostrar o menu certo sem esperar o banco. Quem protege o dado é o login do
+  Supabase com as regras do banco, que conferem a clínica e o módulo em cada
+  leitura e gravação (2.1).
+- **Mudar:** marcar os dois como `Secure`.
 
 ---
 
 ## 13. O que o aplicativo desktop guarda no disco da clínica
 
-Pasta de dados: `%APPDATA%\Ortus` no Windows
-(`desktop/README.md:134-149`; `desktop/lib/caminhos.cjs:35-46`).
+É o que faz o sistema abrir e funcionar sem internet. O detalhe de cada pasta está em
+`desktop/README.md`.
 
-| Caminho | Conteúdo | Proteção |
-|---|---|---|
-| `ortus.db` (e os arquivos `-wal` e `-shm`) | cópia de **tudo o que o usuário logado pode ver na nuvem**: 31 tabelas — pacientes com `ficha_medica`, anamneses, evoluções, débitos, agenda, financeiro, equipe (a linha inteira de `profissionais`), conversas de WhatsApp —, mais fila de envio, conflitos e marcas de exclusão | SQLite sem criptografia (`desktop/lib/sqlite.cjs:120-125`) |
-| `arquivos/` | fotos e documentos gravados neste computador | arquivos comuns (`lib/arquivosDesktop.ts:324-327`) |
-| `wwebjs/session-<clínica>/` | perfil de navegador com a sessão do WhatsApp da clínica | nenhuma própria (`services/whatsapp/server.mjs:161`) |
-| `sessao.json` | token de acesso e de renovação do Supabase, id e e-mail, **perfil completo do usuário**, lista de clínicas e um verificador da senha (scrypt) | JSON em claro; a permissão 0600 não tem efeito no Windows (`desktop/main.cjs:101-112`; `app/api/local/sessao/route.ts:55-73`; `app/login/page.tsx:337-360`) |
-| `segredos.json` | segredos internos e id da instalação | JSON em claro (`desktop/lib/segredos.cjs:56-68`) |
-| `logs/ortus.log` e `ortus.log.1` | log do aplicativo, do servidor local e do WhatsApp | texto, 2 MB cada |
-| `config.json` | endereço e chave anônima do Supabase (públicos) | — |
-| perfil do Electron | o mesmo da tabela do item 12 | — |
+| O que fica | Para quê |
+|---|---|
+| cópia do que a pessoa logada pode ver: pacientes, prontuário, agenda, financeiro, equipe (só nome, cargo, foto e conselho) e conversas de WhatsApp, conforme os módulos dela | trabalhar sem internet |
+| a fila do que ainda não subiu, e o que espera decisão em Sincronização | não perder o que foi feito sem internet |
+| documentos, fotos e logo anexados ou abertos neste computador | abrir sem internet |
+| a sessão do WhatsApp da clínica, se foi conectado aqui | mandar mensagem sem ler o código de novo |
+| a sessão da pessoa e um verificador da senha (não a senha) | entrar sem internet |
+| registros do aplicativo, até 4 MB | suporte |
 
 ### 13.1 Criptografia em repouso — **ausente** · esforço grande
 
 - **Lei:** art. 46.
-- **Hoje:** nada no disco é cifrado pelo Ortus. `docs/SEGURANCA.md:186-188`
-  assume o limite e recomenda senha no Windows e BitLocker, mas o aplicativo
-  não confere nem avisa.
-- **Mudar:** banco cifrado, com a chave no cofre do sistema operacional; o
-  mesmo para `sessao.json` e `segredos.json`; arquivos cifrados ou, no
-  mínimo, conferir o BitLocker e avisar; termo de responsabilidade da
-  clínica sobre o computador.
+- **Hoje:** a proteção é a do computador: senha no Windows e disco cifrado
+  (BitLocker), recomendados em `docs/SEGURANCA.md`, seção 8.
+- **Falta:** cifrar a cópia local e a sessão, com a chave no cofre do sistema
+  operacional; no mínimo, conferir o BitLocker e avisar; termo de responsabilidade
+  da clínica sobre o computador.
 
 ### 13.2 O que é baixado para o computador — **parcial** · esforço médio
 
 - **Lei:** necessidade (art. 6º, III).
-- **Hoje:** o primeiro login baixa `select=*` de todas as tabelas, para tudo
-  o que a RLS deixa aquele usuário ver (`desktop/lib/sync.cjs:424-480`):
-  todas as clínicas dele, a linha inteira de cada colega em `profissionais`
-  e — se for um super-admin — **todas as clínicas da plataforma**. Não há
-  escolha de clínica nem de período.
-- **Mudar:** baixar só a clínica ativa; colunas mínimas de `profissionais`;
-  recusar o download inicial para super-admin.
+- **Hoje:** o aplicativo baixa o que a pessoa pode ver nas clínicas dela, pela mesma
+  regra do site (clínica e módulo). Da equipe, só as colunas que as telas usam.
+- **Falta:** baixar só a clínica escolhida e um período; decidir o que baixa a conta
+  de suporte.
 
 ### 13.3 Acesso aos dados locais — **parcial** · esforço médio
 
 - **Lei:** art. 46.
-- **Hoje**, o que está bem: os três processos escutam só em 127.0.0.1, em
-  porta sorteada; a API de dados exige segredo de 32 bytes e recusa chamada
-  com `Origin` (`desktop/lib/dbApi.cjs:82-95`); a janela não tem Node e roda
-  isolada (`desktop/main.cjs:138-144`); o instalador recusa levar a chave de
-  serviço (`scripts/desktop-config.mjs:50-56`). Fechado em 18/11/2026: todo o servidor local do aplicativo
-  (`proxy.ts` com `ORTUS_DESKTOP=1`, e de novo em cada rota `/api/local/*`)
-  exige a prova de janela — `Host` local na porta certa, `Origin` próprio e
-  segredo por execução injetado pelo processo principal — e responde 403
-  sem ela; `/sessao/restaurar` e `/entrar` só devolvem token à janela; corpo
-  só em JSON (415). Continua: `/api/local/db` lê e grava qualquer tabela sem regra de clínica, papel ou
-  módulo (`app/api/local/db/route.ts:112-157`) — localmente não existe RLS.
-  O id de quem fez o download é gravado (`desktop/lib/sync.cjs:467`) e nunca
-  conferido: outra pessoa que entre no mesmo usuário do Windows encontra o
-  banco de quem usou antes.
-- **Mudar:** exigir o token e conferir `Origin` e `Host` nas rotas locais;
-  aplicar vínculo e módulo nas consultas locais; ao trocar de usuário,
-  limpar ou separar o banco.
+- **Hoje:** os processos do aplicativo só atendem o próprio computador, e só a
+  janela do Ortus; o instalador recusa levar a chave de serviço. Quando outra pessoa
+  entra, os dados das clínicas em que ela não trabalha saem do computador, e até o
+  acesso dela ser conferido nada é mostrado. Quem perde o acesso a uma clínica deixa
+  de ter os dados e os arquivos dela na sincronização seguinte.
+  Na mesma clínica, cada pessoa vê neste computador só o que os módulos dela
+  liberam, como no site.
+- **Falta:** apagar do disco o que já tinha descido quando a pessoa perde só um
+  módulo.
 
 ### 13.4 Logout — **parcial** · esforço pequeno
 
 - **Lei:** art. 46.
-- **Hoje:** sair apaga `sessao.json`
-  (`app/api/local/sessao/route.ts:77-83`; `desktop/main.cjs:104-106`), a
-  sessão do navegador e os caches (12.2). **Ficam** `ortus.db`, `arquivos/`,
-  os logs e a sessão do WhatsApp — que continua conectado e recebendo
-  mensagens com ninguém logado (`desktop/lib/whatsapp.cjs:15-18`). Sem
-  sessão as rotas locais param de responder, mas os arquivos estão no disco.
-- **Mudar:** opção "sair e apagar os dados deste computador"; dizer na tela
-  que sair não remove a cópia local.
+- **Hoje:** sair encerra a sessão da pessoa e limpa o que a tela guardava (12.2). A
+  cópia local continua no computador, para o próximo uso, e o WhatsApp da clínica
+  continua conectado.
+- **Falta:** opção "sair e apagar os dados deste computador"; dizer na tela que sair
+  não remove a cópia local.
 
 ### 13.5 Desinstalação e descarte do computador — **ausente** · esforço pequeno
 
 - **Lei:** eliminação ao fim do uso (art. 16) e segurança (art. 46).
-- **Hoje:** `deleteAppDataOnUninstall: false`
-  (`desktop/electron-builder.yml:117`). O manual confirma que os dados ficam
-  e manda apagar a pasta à mão (`desktop/README.md:147-149`;
-  `docs/INSTALACAO.md:69-73`). Não há comando no aplicativo para apagar tudo.
-- **Mudar:** "Remover dados deste computador" no aplicativo (banco, arquivos,
-  sessões, logs), pergunta no desinstalador e orientação para troca ou
-  descarte de máquina.
+- **Hoje:** desinstalar não apaga a cópia local, de propósito: reinstalar não pode
+  perder o que ainda não subiu. O manual diz qual pasta apagar
+  (`docs/INSTALACAO.md`).
+- **Falta:** "Remover dados deste computador" no aplicativo, pergunta no
+  desinstalador e orientação para troca, venda ou descarte de máquina.
 
-### 13.6 Sessão do WhatsApp no disco — **parcial** · esforço pequeno
+### 13.6 Sessão do WhatsApp no computador — **parcial** · esforço pequeno
 
 - **Lei:** art. 46.
-- **Hoje:** a pasta `wwebjs/session-<clínica>` dá acesso total ao WhatsApp
-  da clínica a quem a copiar. Sobrevive a logout, atualização e
-  desinstalação; só "Desconectar" na tela encerra
-  (`services/whatsapp/server.mjs:613-622`). O navegador embutido roda com
-  `--no-sandbox` (`:165`).
-- **Mudar:** desconectar junto com "apagar dados"; avisar a clínica; avaliar
-  ligar o sandbox.
+- **Hoje:** o computador em que o WhatsApp foi conectado vale como um aparelho da
+  clínica, até alguém tocar em Desconectar.
+- **Falta:** desconectar junto com "apagar dados"; dizer isso à clínica na hora de
+  conectar; isolar melhor o navegador embutido.
 
 ### 13.7 Logs locais — **parcial** · esforço pequeno
 
 - **Lei:** necessidade (art. 6º, III).
-- **Hoje:** `logs/ortus.log` recebe a saída do servidor local e do WhatsApp
-  (`desktop/lib/nextServer.cjs:94-95`; `desktop/lib/whatsapp.cjs:172-173`) e
-  os erros de sincronização, com até 300 caracteres da resposta do banco
-  (`desktop/lib/sync.cjs:191-194`, `251`) — uma resposta de erro pode trazer
-  o valor de um campo, por exemplo numa chave duplicada. O número do
-  WhatsApp da clínica é impresso (`services/whatsapp/server.mjs:192`). O
-  menu Ajuda abre a pasta (`desktop/main.cjs:199-202`).
-- **Mudar:** passar as mensagens pelo mesmo filtro de `lib/registro.ts`
-  antes de gravar.
+- **Hoje:** os registros do aplicativo ficam no computador, com tamanho limitado, e o
+  menu Ajuda abre a pasta deles para o suporte.
+- **Falta:** passar as mensagens pelo mesmo filtro que o servidor usa para tirar dado
+  pessoal (`lib/registro.ts`) antes de gravar.
 
-### 13.8 Arquivo anexado no desktop fica só naquela máquina — **parcial** · esforço médio
+### 13.8 Arquivo anexado no desktop — **existe** · esforço pequeno (conferir num Windows)
 
 - **Lei:** o art. 46 também cobre perda acidental.
-- **Hoje:** no desktop o envio de arquivo grava em `arquivos/`
-  (`lib/arquivosDesktop.ts:235-250`, `305-332`) e só a linha de
-  `paciente_documentos` sincroniza. O conteúdo não sobe para a nuvem nem
-  chega aos outros computadores: se a máquina quebrar, o documento ou a foto
-  se perdem. É leitura de código — confirmar em teste.
-- **Mudar:** fila de envio dos arquivos para o R2 com o token do usuário.
+- **Hoje:** o arquivo fica em `arquivos/` e sobe para o site com o login de quem
+  anexou, quando há internet; o que foi anexado em outro computador desce na
+  primeira vez que alguém abre (`desktop/lib/arquivos.cjs`). Vale a mesma regra
+  de módulo do site. Até subir, a única cópia é a daquele computador, e a tela
+  de Sincronização mostra o que falta.
+- **Mudar:** nada no código; provar com o aplicativo instalado.
 
 ---
 
@@ -1096,84 +1016,56 @@ Pasta de dados: `%APPDATA%\Ortus` no Windows
 
 ---
 
-## 15. Backup e por quanto tempo ele conserva dado apagado
+## 15. Cópias de segurança e por quanto tempo elas conservam dado apagado
 
-### 15.1 Backup interno (tabela `backups`) — **parcial** · esforço grande
+### 15.1 Cópia do Ortus — **existe** · esforço pequeno (cifra própria)
 
 - **Lei:** proteger contra perda e destruição (art. 46) sem guardar além do
   necessário (art. 6º, III).
-- **Hoje** (`supabase/migrations/20261031_seguranca_geral.sql:299-329`;
-  `lib/backup.ts`):
-  - Cada backup é **uma fotografia inteira de seis tabelas — `pacientes`,
-    `agendamentos`, `despesas`, `clinicas`, `profissionais`, `servicos` — de
-    todas as clínicas juntas**, num JSON gravado em `backups.dados`, no
-    **mesmo banco** (`:310-319`). Não protege contra a perda do banco e não
-    inclui prontuário relacional (tratamentos, anamneses, evoluções,
-    documentos, débitos), vínculos, configurações, WhatsApp nem arquivos.
-  - Só super-admin cria, lê e apaga (`:307-309`;
-    `supabase/migrations/20261114_seguranca_total.sql:561-564`). A função é
-    chamada por todo usuário logado e recusada para quem não é super-admin
-    (`components/AuthGuard.tsx:137-139`).
-  - **Não é agendado.** Dispara quando um super-admin usa o sistema e o
-    último backup tem mais de 12 horas, com checagem no máximo uma vez por
-    hora por navegador (`lib/backup.ts:82-101`). Sem super-admin logado, não
-    há backup. A tela e os textos dizem "automático 2 vezes ao dia"
-    (`app/configuracoes/page.tsx:1202`; `app/privacidade/page.tsx:52`;
-    `app/termos/page.tsx:37`).
-  - Guarda os 30 automáticos e os 10 manuais mais recentes (`:321-326`):
-    **é contagem, não prazo em dias.**
-  - O super-admin pode baixar a fotografia inteira como JSON para o próprio
-    computador (`lib/backup.ts:38-54`; botão em
-    `app/configuracoes/page.tsx:1226`), sem registro.
-  - A aba Backup aparece em Configurações para qualquer usuário que abra a
-    tela; para quem não é super-admin a lista vem vazia e os botões falham.
-- **Mudar:** backup de verdade fora do banco (15.4), com prazo em dias,
-  cifrado e testado; aposentar a tabela `backups` ou reduzi-la a exportação
-  por clínica; tirar o download do navegador; corrigir tela e textos.
+- **Hoje** (`lib/backupServidor.ts`;
+  `supabase/migrations/20261227_backup.sql`; passo a passo em
+  `docs/OPERACAO.md`, 6.1):
+  - uma por dia, feita pelo agendador, com **todas as tabelas de todas as
+    clínicas** no mesmo instante, mais as contas de acesso sem a senha. Não
+    inclui os arquivos;
+  - com o R2 configurado mora fora do banco, no bucket privado, em partes com
+    resumo SHA-256; sem ele, fica no próprio banco e o vigia avisa;
+  - prazo de 30 dias para qualquer cópia, automática ou feita à mão. Se as
+    rotinas pararem, a mais nova fica até a próxima dar certo;
+  - só o dono da plataforma faz, baixa, devolve e exclui, e cada uma dessas
+    ações fica em `audit_log`. O administrador da clínica lê que a cópia existe
+    e a quem pedir;
+  - a proteção das partes é a cifra de disco do fornecedor e o acesso restrito ao
+    bucket.
+- **Falta:** cifrar as partes, e o arquivo baixado, com uma chave própria; avisar os
+  outros donos quando alguém baixar uma cópia (10.2).
 
-### 15.2 Restauração — **parcial** · esforço médio
+### 15.2 Trazer dados de volta — **existe** · esforço pequeno
 
 - **Lei:** integridade e disponibilidade (art. 46).
-- **Hoje:** `restaurar_backup`
-  (`supabase/migrations/20261031_seguranca_geral.sql:331-359`) apaga
-  `agendamentos`, `despesas`, `pacientes`, `servicos`,
-  `profissionais_clinicas`, `profissionais` e `clinicas` **de todas as
-  clínicas** e regrava a partir da fotografia. Efeitos (executada em 18/11/2026 num banco reconstruído;
-  `docs/OPERACAO.md`, 6.1: os efeitos 1 a 4 se confirmaram; além deles, pela
-  tela a restauração falha inteira com PT402 se alguma rede estiver em modo
-  de consulta, pelo SQL Editor conclui mesmo assim, e cada linha apagada
-  entra em `sync_exclusoes`):
-  1. tudo o que qualquer clínica fez depois da fotografia se perde;
-  2. `profissionais_clinicas` é apagada (`:348`) e **não é regravada** — a
-     fotografia não a contém —, de modo que ninguém fica vinculado a clínica
-     nenhuma;
-  3. apagar `pacientes` leva junto, em cascata, tratamentos, anamneses,
-     evoluções, documentos e débitos (7.2), que **não voltam**; apagar
-     `clinicas` leva configurações, catálogos e históricos ligados em
-     cascata;
-  4. pacientes eliminados a pedido voltam (15.3).
+- **Hoje:** `backup_devolver` recoloca o que está na cópia e não existe mais,
+  por clínica ou só de alguns pacientes. Não apaga nada, e no que existe só refaz a
+  ligação que tinha ficado vazia (o débito com o tratamento, o pedido de prótese com
+  o paciente). O que foi tirado de propósito de um registro que continua, como o item
+  de um orçamento, não volta sozinho. A tela mostra antes o que volta, com os nomes,
+  e pede conferir quem foi excluído a pedido. Vínculo, permissão, conexão do Google e
+  TV de chamada só voltam junto com a clínica ou a pessoa que também estava apagada:
+  acesso tirado de alguém não volta por engano. Clínica devolvida volta sem cobrança
+  automática.
+- **Mudar:** segunda pessoa confirmando quando a devolução for de "Todas as
+  clínicas"; ensaiar a recuperação do banco inteiro a partir do R2.
 
-  Se alguma chave das tabelas-base impedir uma dessas exclusões, a função
-  falha inteira e nada muda — também só se vê testando num banco de cópia.
-  A tela pede digitar "RESTAURAR" (`app/configuracoes/page.tsx:237-250`,
-  `1248-1305`) e avisa que apaga "todos os dados atuais" (`:1264`), sem
-  dizer que é de todas as clínicas.
-- **Mudar:** tirar da tela da clínica; restaurar só por procedimento do
-  suporte, por clínica, em ambiente separado, com dupla aprovação e
-  registro; nunca "apagar tudo e regravar".
-
-### 15.3 Dado apagado dentro dos backups — **ausente** · esforço médio
+### 15.3 Dado apagado dentro das cópias — **parcial** · esforço médio
 
 - **Lei:** a eliminação tem de alcançar as cópias em prazo definido e
   informado (art. 16; art. 18).
-- **Hoje:** um paciente (ou profissional) apagado continua em cada
-  fotografia até ela "rodar para fora". Nas automáticas, são 30 backups: de
-  uns 15 dias, se houver dois por dia, até prazo indefinido, se nenhum
-  super-admin entrar. Nas manuais, até serem feitos outros 10 backups
-  manuais — sem limite de tempo. Não há lista de eliminações para reaplicar
-  depois de uma restauração.
-- **Mudar:** prazo máximo em dias para qualquer cópia; registro de
-  eliminações reaplicado depois de restaurar; informar o prazo na Política.
+- **Hoje:** um paciente (ou profissional) apagado continua nas cópias por até
+  30 dias, e o prazo está na Política e nos Termos. Não há lista de eliminações
+  para reaplicar depois de uma devolução: quem devolve confere os nomes. O
+  arquivo que o dono baixou fica fora desse prazo.
+- **Mudar:** registro de eliminações pedidas pelo titular, consultado pela
+  devolução para não oferecer esses pacientes; regra escrita para o arquivo
+  baixado.
 
 ### 15.4 Backup do fornecedor (Supabase) e dos arquivos — **não verificável pelo código**
 
@@ -1192,17 +1084,11 @@ Pasta de dados: `%APPDATA%\Ortus` no Windows
 ### 16.1 Isolamento entre clínicas no banco — **existe** · esforço pequeno (rotina)
 
 - **Lei:** art. 46.
-- **Hoje:** RLS ligada em todas as tabelas de `public`, com regra por comando
-  (`supabase/migrations/20261114_seguranca_total.sql:165-206`, `215-423`);
-  visitante sem acesso a tabela, sequência ou função (`:654-657`;
-  `supabase/migrations/20261121_seguranca_reforco.sql:338-339`); gatilhos
-  contra escalada de privilégio
-  (`supabase/migrations/20261031_seguranca_geral.sql:211-250`); suíte
-  `scripts/testar-rls.mjs`, que cobre isolamento, exclusão de paciente,
-  forja, painel SaaS, convites, agenda e arquivos, em transação desfeita no
-  fim. Ressalvas: foi provada em banco de teste, não em produção
-  (`docs/RELATORIO-LANCAMENTO.md:9-16`), e a migration de 18/11
-  (`20261121_seguranca_reforco.sql`) pode não estar aplicada.
+- **Hoje:** RLS ligada em todas as tabelas de `public`, com regra por comando;
+  visitante sem acesso a tabela, sequência ou função; gatilhos contra escalada de
+  privilégio; registro que não muda de rede e número que é do banco
+  (`docs/SEGURANCA.md`, 2 a 2.2). A suíte `scripts/testar-rls.mjs` cobre tudo isso,
+  em transação desfeita no fim, e reprova tabela nova sem essas proteções.
 - **Mudar:** rodar a suíte contra produção a cada publicação e guardar o
   resultado.
 
@@ -1217,99 +1103,73 @@ Pasta de dados: `%APPDATA%\Ortus` no Windows
   (`lib/r2.ts:61-75`; `lib/assinaturaArquivo.ts`); cabeçalhos `nosniff`,
   `SAMEORIGIN`, `Referrer-Policy`, HSTS e `Permissions-Policy`
   (`next.config.ts:8-15`); rotina de lembretes fechada por segredo
-  (`lib/rotinas.ts:20-29`); chave de serviço fora do desktop. Falta a
-  política de conteúdo (CSP), deixada de fora de propósito
-  (`next.config.ts:3-7`).
-- **Mudar:** CSP, ao menos em modo de relatório.
+  (`lib/rotinas.ts:20-29`); chave de serviço fora do desktop.
+- **Falta:** política de conteúdo (CSP), ao menos em modo de relatório.
 
 ### 16.3 Segundo fator de autenticação — **ausente** · esforço médio
 
 - **Lei:** art. 46 — medida esperada para dado de saúde.
-- **Hoje:** o login é só e-mail e senha (`app/login/page.tsx:285`); não há
-  nenhuma chamada de segundo fator no código; os Termos prometem
-  "multi-fator quando disponível" (`app/termos/page.tsx:38`).
-- **Mudar:** segundo fator do Supabase Auth, obrigatório para super-admin e
+- **Hoje:** a entrada é por e-mail e senha, e os Termos falam em "multi-fator quando
+  disponível" (5.4).
+- **Falta:** segundo fator do Supabase Auth, obrigatório para o dono da plataforma e
   para administrador de clínica.
 
 ### 16.4 Senha e recuperação — **parcial** · esforço pequeno
 
 - **Lei:** art. 46.
-- **Hoje:** mínimo de 8 caracteres com letra e número só na tela do primeiro
-  acesso (`app/primeiro-acesso/page.tsx:48-52`); a troca em Perfil não
-  valida nada nem pede a senha atual (`app/perfil/page.tsx:157-158`); a
-  regra do servidor é a do painel do Supabase, que não dá para ver daqui.
-  Não havia "esqueci a senha" no levantamento; **desde 18/11 há** (link na
-  tela de entrada → `/recuperar-senha` → e-mail com link de uso único →
-  `/redefinir-senha`, com limite de tentativas e a mesma resposta exista ou
-  não a conta). Redefinir pelo suporte continua sendo um script com chave de
-  serviço que imprime a senha nova (`scripts/reset-user-password.mjs`).
-  Ponto bom: senha temporária entregue pelo administrador, com troca
-  obrigatória. As contas nascem com e-mail dado como confirmado, sem
-  verificação.
-- **Mudar:** uma política só, no servidor; pedir a senha atual; recuperação
-  por e-mail; bloquear senha vazada, se o fornecedor oferecer.
+- **Hoje:** senha com pelo menos 8 caracteres, letra e número. Quem é cadastrado pelo
+  administrador recebe senha temporária, com troca obrigatória. "Esqueci a senha" manda
+  um link de uso único, com limite de tentativas e a mesma resposta exista ou não a
+  conta.
+- **Falta:** uma política só, conferida no servidor; pedir a senha atual para trocar;
+  verificar o e-mail de conta nova; bloquear senha vazada, se o fornecedor oferecer;
+  redefinição pelo suporte dentro do sistema.
 
 ### 16.5 Sessão e computador compartilhado — **parcial** · esforço pequeno
 
 - **Lei:** art. 46.
-- **Hoje:** sessão persistente em `localStorage`, com renovação automática
-  (`lib/supabase.ts:7-12`), e marca de 7 dias. Não há bloqueio por
-  inatividade: na recepção, a ficha fica aberta. No desktop, um script
-  estende a validade local por 12 horas para o programa funcionar sem
-  internet (`lib/local/scriptSessaoDesktop.ts:9`). Não há "sair de todos os
-  aparelhos".
-- **Mudar:** bloqueio de tela por inatividade, tempo máximo de sessão e
-  encerramento das sessões de quem sai da equipe.
+- **Hoje:** a sessão se renova sozinha, para a recepção não entrar de novo a cada hora.
+  Senha trocada ou acesso encerrado vale na próxima conexão, e o banco recusa na hora.
+- **Falta:** bloqueio de tela por inatividade, tempo máximo de sessão, "sair de todos
+  os aparelhos" e encerramento das sessões de quem sai da equipe.
 
-### 16.6 Remover alguém da equipe — **ausente** · esforço pequeno
+### 16.6 Remover alguém da equipe — **existe** · esforço pequeno (ajuste)
 
 - **Lei:** art. 46 — tirar o acesso de quem não precisa mais.
-- **Hoje:** não há na tela "remover da clínica". Ajustes → Equipe muda nível
-  e módulos, e nenhuma tela apaga vínculo em `profissionais_clinicas`; o
-  painel SaaS manda revogar justamente lá
-  (`components/saas/RedeEquipe.tsx:167`). Quem sai da clínica continua com
-  vínculo — e, pelo 2.1, com acesso pela API — até alguém apagar a linha no
-  banco. O banco já permite a remoção pelo administrador (testado em
-  `scripts/testar-rls.mjs`, grupo Convites). Esse arquivo estava sendo
-  alterado durante a leitura — conferir.
-- **Mudar:** botão "remover da clínica", que apaga vínculo e permissões e
-  encerra as sessões da pessoa.
+- **Hoje:** Equipe tem o botão de retirar o acesso de uma pessoa numa unidade
+  (`app/ajustes/equipe/RemoverAcesso.tsx`; `equipe_remover_acesso` em
+  `20261223_acesso`): apaga o vínculo e as permissões, passa as tarefas para
+  outra pessoa e fica na trilha. A conta também pode ser desligada: conta
+  desligada não lê nem grava nada, no site, na API ou na rota de arquivos. As
+  consultas futuras dessa pessoa saem do Google dela.
+- **Mudar:** encerrar as sessões abertas na hora (hoje o banco já recusa, mas a
+  tela aberta mostra o que tinha até recarregar); o computador com o aplicativo
+  guarda a cópia local (13.5).
 
 ### 16.7 Criptografia em repouso e de campo — **parcial** · esforço médio
 
 - **Lei:** art. 46.
-- **Hoje:** o que há é a criptografia de disco dos fornecedores, afirmada na
-  Política (`app/privacidade/page.tsx:49`) e não verificável pelo código.
-  CPF, telefone, endereço e respostas de anamnese ficam em texto puro nas
-  colunas; a busca por CPF compara o valor direto
-  (`components/PatientActionModal.tsx:189-207`). Os backups internos são
-  JSON puro. Para o desktop, ver 13.1.
-- **Mudar:** avaliar cifra de campo para CPF (com índice por hash para a
-  busca) e para anamnese e evolução; no mínimo, mascarar CPF em listas e
-  exportações.
+- **Hoje:** vale a criptografia de disco dos fornecedores, afirmada na Política e não
+  verificável pelo código. Para as cópias, ver 15.1; para o desktop, 13.1.
+- **Falta:** avaliar cifra de campo para CPF (com índice por hash para a busca) e para
+  anamnese e evolução; mascarar CPF em listas e exportações.
 
 ### 16.8 Testes e revisão de segurança — **parcial** · esforço médio
 
 - **Lei:** art. 46 — medidas revistas e comprovadas.
-- **Hoje:** suíte de RLS e auditorias de estrutura (`scripts/testar-rls.mjs`,
-  `scripts/audit-db.mjs`, `scripts/audit-seguranca.mjs`) e histórico das
-  brechas corrigidas em `docs/SEGURANCA.md`. Não há teste de invasão
-  externo, varredura de dependências na integração contínua, nem assinatura
-  digital do instalador (`docs/INSTALACAO.md:39-40`).
-- **Mudar:** teste de invasão antes do lançamento; varredura de
-  dependências; assinar o instalador.
+- **Hoje:** suíte de permissões, corridas entre duas pessoas e ensaio da atualização do
+  banco rodam a cada envio; o histórico do que foi corrigido está em
+  `docs/SEGURANCA.md`.
+- **Falta:** teste de invasão externo; varredura de dependências na integração
+  contínua; assinatura digital do instalador.
 
 ### 16.9 WhatsApp por automação do WhatsApp Web — **parcial** · esforço grande
 
 - **Lei:** art. 46.
-- **Hoje:** `whatsapp-web.js` com Puppeteer controla o WhatsApp Web da
-  clínica (`services/whatsapp/server.mjs:10`, `160-167`), com o navegador
-  sem sandbox. Em nuvem, o serviço roda com a chave de serviço do Supabase
-  (`services/whatsapp/lib/repositorioNuvem.mjs:30-33`). É uma sessão com
-  acesso total às conversas, fora da API oficial.
-- **Mudar:** avaliar a API oficial do WhatsApp para os envios automáticos;
-  se ficar como está, isolar o processo, ligar o sandbox e documentar o
-  risco para a clínica.
+- **Hoje:** o envio usa o WhatsApp Web da própria clínica, conectado por ela, e não a
+  API oficial.
+- **Falta:** avaliar a API oficial para os envios automáticos; se ficar como está,
+  isolar o serviço, dar a ele só o acesso de que precisa e explicar o risco à clínica.
 
 ---
 
@@ -1321,55 +1181,30 @@ Pasta de dados: `%APPDATA%\Ortus` no Windows
   ao titular e limite ao necessário; para dado de saúde há restrição própria
   ao compartilhamento entre controladores com fim econômico (art. 11, §4º —
   conferir o enquadramento).
-- **Hoje:** um administrador convida, pelo e-mail, alguém que já tem conta
-  em outra rede
-  (`supabase/migrations/20261114_equipe_convites.sql:93-234`). Ao aceitar, a
-  pessoa ganha vínculo marcado como convidado
-  (`supabase/migrations/20261121_seguranca_reforco.sql:282-288`) e passa a
-  ler **e alterar** todos os pacientes e prontuários da clínica que a
-  convidou — é o comportamento desejado e está na suíte
-  (`scripts/testar-rls.mjs:299`). O que já controla: o convite vence em 14
-  dias, só o convidado aceita, o convidado nunca é administrador ali
-  (`supabase/migrations/20261121_seguranca_reforco.sql:56-72`), entra com os
-  módulos do cargo (`:290-315` — que valem só na tela, 2.1) e o convite é
-  auditado (9.2). O que falta: o paciente não é informado; o vínculo não tem
-  finalidade registrada nem prazo; não há tela para remover o convidado
-  (16.6); nada impede que ele baixe a clínica inteira no desktop dele
-  (13.2); a trilha não distingue acesso de convidado (9.1).
-- **Mudar:** tratar o convidado como acesso de terceiro: escopo (os
-  pacientes que ele atende), prazo com renovação, remoção na tela, trilha
-  marcada, menção no aviso ao paciente e no contrato entre as clínicas.
+- **Hoje:** o administrador convida, pelo e-mail, alguém que já tem conta em outra
+  rede. O convite vence em 14 dias, só o convidado aceita, e vale enquanto quem
+  convidou cuida da unidade. A pessoa entra só com os módulos do convite, que valem no
+  banco (2.1), nunca é administradora ali e não leva registro de uma rede para a
+  outra. Equipe tem o botão de retirar o acesso (16.6), e tudo é auditado (9.2).
+- **Falta:** informar o paciente; finalidade e prazo no vínculo, com renovação;
+  limitar aos pacientes que a pessoa atende; marcar na trilha o acesso de convidado;
+  prever isso no contrato entre as clínicas.
 
-### 17.2 Colegas leem a linha inteira uns dos outros — **parcial** · esforço pequeno
+### 17.2 Dados pessoais da equipe — **parcial** · esforço pequeno
 
 - **Lei:** necessidade (art. 6º, III).
-- **Hoje:** a regra de leitura de `profissionais` libera a **linha inteira**
-  a qualquer pessoa que divida uma clínica com o titular, convidados
-  incluídos, nos dois sentidos
-  (`supabase/migrations/20261114_seguranca_total.sql:118-135`, `428-430`).
-  As telas pedem só nome, cargo, nível, telefone, foto e conselho
-  (`lib/clinicScoped.ts:215`, `239`), mas a API entrega também `cpf`,
-  `email`, `sexo`, `endereco`, `cep`, `cidade`, `is_super_admin` e
-  `exclusao_solicitada_em` (`desktop/lib/esquema.cjs:96-132`), e o desktop
-  copia tudo para cada computador (13.2). Nenhuma tela atual grava CPF ou
-  endereço de profissional (1.2): o que há nessas colunas é o que já estava
-  no banco — conferir.
-- **Mudar:** visão com as colunas públicas (nome, cargo, foto, conselho)
-  para colegas; linha completa só para a própria pessoa e para o
-  administrador da clínica de origem; apagar as colunas sem uso.
+- **Hoje:** o site e o aplicativo pedem da equipe só nome, cargo, nível, foto e
+  conselho. Nenhuma tela grava nem mostra CPF ou endereço de profissional (1.2).
+- **Falta:** o banco entregar às telas só essas colunas, assim que as versões antigas
+  saírem de uso (`docs/SEGURANCA.md`, 7.3); apagar as colunas sem uso.
 
-### 17.3 O convite revela se um e-mail tem conta, e o nome do dono — **parcial** · esforço pequeno
+### 17.3 O que o convite diz a quem convida — **parcial** · esforço pequeno
 
 - **Lei:** necessidade e segurança (art. 6º, III; art. 46).
-- **Hoje:** `equipe_convidar` responde com erro diferente quando o e-mail
-  não tem conta
-  (`supabase/migrations/20261114_equipe_convites.sql:147-157`) e, quando
-  tem, grava no convite o nome da pessoa (`:197-205`), legível por quem
-  convidou (`:56-67`). Qualquer administrador de clínica consegue testar
-  e-mails e obter nomes de usuários de outras redes. A rota de criar
-  funcionário faz parecido ao dizer que já existe conta com aquele e-mail.
-- **Mudar:** resposta única ("se houver conta, o convite foi enviado"); nome
-  só depois do aceite; limite de tentativas.
+- **Hoje:** o convite é para quem já tem conta no Ortus, e quem convidou acompanha se
+  foi aceito. O e-mail do convidado precisa ser confirmado por ele.
+- **Falta:** resposta única, exista ou não a conta ("se houver conta, o convite foi
+  enviado"); nome da pessoa só depois do aceite; limite de tentativas.
 
 ---
 
@@ -1378,12 +1213,9 @@ Pasta de dados: `%APPDATA%\Ortus` no Windows
 ### 18.1 E-mail lembrado no navegador — **parcial** · esforço pequeno
 
 - **Lei:** necessidade (art. 6º, III).
-- **Hoje:** "Lembrar meu e-mail neste dispositivo" vem marcado
-  (`app/login/page.tsx:205`, `502-510`), grava `ortus_login_email` em
-  `localStorage` (`:270`) sem prazo e não é limpo no logout
-  (`lib/sessao.ts:7`). Em computador de recepção, o próximo usuário vê o
-  e-mail do anterior.
-- **Mudar:** desmarcado por padrão; limpar no logout.
+- **Hoje:** "Lembrar meu e-mail neste dispositivo" vem marcado, e o e-mail continua
+  preenchido para a próxima pessoa que abrir o login naquele computador.
+- **Mudar:** desmarcado por padrão, ou limpo ao sair.
 
 ### 18.2 Dado do paciente dentro das mensagens — **parcial** · esforço pequeno
 
@@ -1403,68 +1235,47 @@ Pasta de dados: `%APPDATA%\Ortus` no Windows
 ### 18.3 Conversas de WhatsApp gravadas e enviadas à nuvem — **parcial** · esforço médio
 
 - **Lei:** finalidade, necessidade e transparência (art. 6º; art. 9º).
-- **Hoje:** no desktop, toda mensagem recebida ou enviada pelo WhatsApp
-  conectado — de qualquer contato, paciente ou não — é gravada em
-  `whatsapp_mensagens`, com texto, nome e telefone
-  (`services/whatsapp/server.mjs:213-222`, `581-587`;
-  `services/whatsapp/lib/repositorioLocal.mjs:175-216`), e sobe para o
-  Supabase como cópia de segurança
-  (`supabase/migrations/20261117_desktop_sync.sql:78-94`). Qualquer membro
-  da clínica lê (`:108-121`). Não há prazo, aviso a quem escreve nem
-  separação de conversa pessoal. Na versão em nuvem as mensagens ficam só em
-  memória (`services/whatsapp/lib/repositorioNuvem.mjs:72-83`).
-- **Mudar:** decidir se o histórico precisa ir para a nuvem; guardar só
-  conversa de contato que é paciente; prazo de retenção; aviso no primeiro
-  contato; orientar a clínica a usar número exclusivo.
+- **Hoje:** no desktop, as mensagens do WhatsApp conectado ficam em
+  `whatsapp_mensagens`, com texto, nome e telefone, e sobem para o Supabase como cópia
+  de segurança. Lê quem tem Agenda ou Ficha do paciente naquela clínica. Na versão em
+  nuvem as mensagens ficam só em memória.
+- **Mudar:** decidir se o histórico precisa ir para a nuvem; guardar só conversa de
+  contato que é paciente; prazo de retenção; aviso no primeiro contato; orientar a
+  clínica a usar número exclusivo.
 
 ### 18.4 Dado pessoal em endereço (URL) — **parcial** · esforço pequeno
 
 - **Lei:** art. 46 — o endereço fica no histórico do navegador e nos logs da
   hospedagem.
-- **Hoje:** o botão de WhatsApp navega para
-  `/whatsapp?telefone=…&nome=…&texto=…&paciente=…`
-  (`components/PatientContactButtons.tsx:66-70`); a API recebe
-  `?acao=resolver&telefone=…` (`app/api/whatsapp/route.ts`, bloco `acao=resolver`); o
-  arquivo é pedido com o nome original no caminho
-  (`app/pacientes/[id]/page.tsx:2034`); o token de anamnese vai no caminho
-  (inevitável, e vale só 72 horas).
-- **Mudar:** passar esses dados por estado da tela ou corpo da requisição;
-  nome de arquivo por id; não registrar a parte de consulta do endereço.
+- **Hoje:** a regra é não levar dado de paciente no endereço da página.
+- **Falta:** acabar com o que ainda leva nome, telefone ou nome de arquivo, passando
+  por estado da tela, corpo da requisição ou id; não registrar a parte de consulta do
+  endereço. O link da anamnese é a exceção, e vale 72 horas.
 
-### 18.5 Página de pagamento simulada que pede cartão — **ausente** · esforço pequeno
+### 18.5 Página de pagamento — **existe** · corrigida em 18/11/2026
 
 - **Lei:** não coletar dado sem finalidade (art. 6º, I e III).
-- **Hoje:** `/checkout` é pública (`lib/rotasPublicas.ts:8`), pede nome,
-  número, validade e código do cartão (`app/checkout/page.tsx:46-48`), não
-  envia a lugar nenhum e simula "Pagamento Aprovado" com um temporizador
-  (`:15-18`), sob o selo "Pagamento 100% seguro via SSL" (`:40`). Depois
-  manda para
-  `/cadastro`, que chama uma rota que não existe mais
-  (`app/cadastro/page.tsx:24`). Nada vaza — os campos não saem do navegador
-  —, mas é pedir cartão sem finalidade e fazer uma promessa falsa a quem
-  digita.
-- **Mudar:** tirar do ar até existir o provedor de pagamento; cartão só na
-  página do provedor.
+- **Hoje:** Pix e cartão são digitados na página do Mercado Pago. O Ortus não pede, não
+  recebe nem guarda número de cartão.
+- **Mudar:** manter.
 
 ### 18.6 Exportação em massa pela tela — **parcial** · esforço pequeno
 
 - **Lei:** art. 46 e art. 37.
 - **Hoje:** "Exportar pacientes" gera um CSV com nome, CPF, RG, telefone,
   e-mail, nascimento, sexo e endereço de todas as clínicas do usuário
-  (`app/configuracoes/page.tsx:402-421`), disponível a quem abre
-  Configurações, sem confirmação e sem registro. O mesmo vale para o
-  download de backup (15.1).
-- **Mudar:** restringir a administrador, pedir confirmação, registrar na
-  trilha e alertar (10.2).
+  (`app/configuracoes/page.tsx`), disponível a quem abre Configurações e lê
+  pacientes no banco (2.1). Cada exportação fica em `audit_log`, com a
+  quantidade. O download de cópia de segurança (15.1) é só do dono da
+  plataforma e também fica na trilha.
+- **Mudar:** restringir a administrador, pedir confirmação e alertar (10.2).
 
 ---
 
 ## O que não deu para verificar pelo código
 
-- **Produção.** Se as migrations estão aplicadas (em especial
-  `20261114_seguranca_total`, `20261121_seguranca_reforco` e
-  `20261122_operacao`) e o resultado da suíte de segurança contra o banco
-  real.
+- **Produção.** Quais migrations estão aplicadas (`npm run db:pendentes`) e o
+  resultado da suíte de segurança contra o banco real.
 - **Esquema real das tabelas-base**, criadas pelo painel: o que acontece com
   `agendamentos`, `despesas` e `kanban_cartoes` quando um paciente é apagado;
   se `pacientes.rg` existe (o CSV de pacientes pede essa coluna); o que há de
@@ -1489,22 +1300,14 @@ Pasta de dados: `%APPDATA%\Ortus` no Windows
   são os super-admins.
 - **Uso nas clínicas:** se o WhatsApp conectado é número exclusivo; se os
   computadores têm senha e disco cifrado; quantas máquinas por clínica.
-- **Histórico do git:** não foi examinado. Se algum commit antigo guardou
-  segredo ou dado pessoal (o relatório de lançamento cita um script removido
-  que trazia um e-mail fixo, `docs/RELATORIO-LANCAMENTO.md:62`), isso
-  continua no histórico.
+- **Histórico do git:** não foi examinado.
 - **Pontos de direito:** prazo e norma de guarda do prontuário odontológico;
   prazo de comunicação de incidente; se a empresa conta como agente de
   pequeno porte; base legal das mensagens de relacionamento; enquadramento
   do acesso de convidado de outra clínica; mecanismo de transferência
   internacional por fornecedor.
 - **Comportamento em execução.** Nada foi rodado: nem o sistema, nem a
-  restauração, nem a suíte. Quatro leituras merecem teste antes de virar
-  decisão: o arquivo anexado no desktop
-  que não sobe para a nuvem (13.8); a ausência de "remover da equipe"
-  (16.6); e a checagem de backup dentro do desktop — a tabela `backups` não
-  está no espelho local, então, pela leitura, um super-admin no desktop
-  dispararia um backup a cada checagem, e não a cada 12 horas (15.1).
+  restauração, nem a suíte.
 - **O que estava em construção no dia da leitura:** cobrança, assinaturas e
   provedor de pagamento; `/api/saude` e o "vigia"; e-mails de convite, de
   conta e de lembrete; a publicação em máquina virtual (`deploy/oracle/`).
@@ -1619,3 +1422,80 @@ listados. Reler os pontos citados quando o código estabilizar.
   lendo tudo, mas não grava; nenhum dado é apagado por falta de pagamento.
   Isso entra na Política (o que acontece com os dados quando a assinatura
   vence ou é cancelada) — hoje o texto não fala disso.
+
+---
+
+## Atualização de 23/12/2026
+
+Mudanças no servidor, na cobrança, nas cópias de segurança e no acesso que
+mexem em pontos desta lista. Os itens citados já foram corrigidos no corpo do
+documento.
+
+**Dados novos no mapa (1.1):**
+
+- `backup_partes` — a lista das partes de cada cópia de segurança (tabela,
+  número de linhas, endereço no R2 e resumo). Sem o R2, e durante uma
+  devolução, guarda também as próprias linhas, de todas as clínicas. Só o
+  servidor lê. Sai junto com a cópia, em até 30 dias.
+- `backups/<id>/…` no bucket privado do R2 — as linhas de todas as tabelas,
+  comprimidas, sem cifra própria. Mesmo prazo.
+- `envios/<usuário>/…` no bucket privado — área de espera: a foto ou o
+  documento sobe para cá, é conferido e só então vai para o lugar definitivo.
+  Nenhuma rota abre esse endereço. Envio abandonado sai depois de 10 minutos,
+  quando alguém envia outro arquivo.
+- `alertas_operacao` — passa a ter alerta de pagamento a conferir, compra sem
+  conta e link de acesso que não saiu: só o número do pagamento no provedor ou
+  o identificador da compra, sem nome, e-mail nem telefone.
+- cookie `ortus_google_estado` — 10 minutos, só do servidor, para a volta do
+  consentimento do Google valer apenas no navegador que começou. Não guarda
+  dado da pessoa.
+
+**O que mudou nos pontos da lista:**
+
+- 2.1 e 16.6: a permissão por módulo e a retirada de acesso valem no banco, no
+  armazenamento e na rota de arquivos.
+- 4.3: a clínica liga e desliga o lembrete de cada canal. Continua faltando a
+  escolha de cada paciente.
+- 5.4 e 11.1: Termos e Política foram corrigidos na cópia de segurança (uma por
+  dia, 30 dias), no modo de consulta depois de 7 dias, no pagamento pelo Mercado
+  Pago e na lista de fornecedores. **Falta o dono aprovar e avisar os clientes
+  com 15 dias de antecedência**, como os próprios Termos prometem.
+- 5.4, ainda sem sustentação: exclusão definitiva 90 dias depois do
+  cancelamento, "Exportar Prontuário (LGPD)" como exportação integral, logs com
+  IP, autenticação em dois fatores, relatório de impacto e servidores nos
+  Estados Unidos.
+- 9.1, 13.3 e 13.8: no aplicativo de computador, a trilha e os arquivos sobem
+  para o site, e os dados de uma clínica saem do computador de quem perde o
+  acesso a ela.
+- 15.x: a cópia passou a ser diária, fora do banco e com prazo; trazer de volta
+  deixou de apagar o que existe.
+- Google Agenda: quem sai da clínica ou tem a conta desligada perde os eventos
+  futuros na própria agenda. Quem desliga a conexão fica com os eventos que já
+  estavam lá (a tela avisa); ao ligar de novo, saem os das consultas que
+  deixaram de valer.
+
+---
+
+## Atualização de 24/12/2026
+
+Este documento é público. Nos pontos de segurança ainda abertos saíram o arquivo, a
+linha e o detalhe; ficaram a regra e o que falta decidir ou fazer. Aproveitou-se para
+corrigir o que já não era verdade.
+
+- **2.1 passou de "existe" para "parcial"**: falta levar a ficha clínica para um
+  registro próprio, com a regra de módulo dos outros registros do prontuário. Está em
+  `docs/SEGURANCA.md`, 7.3.
+- **12.2, 12.3 e 18.5 passaram a "existe"**: a ficha clínica não fica mais no
+  navegador, sair limpa o que era da sessão, e o cartão é digitado só na página do
+  provedor.
+- 6.1: a exportação do paciente traz também evoluções, consultas, débitos, orçamentos e
+  próteses. Continua sem os arquivos.
+- 6.2, 7.1 e 9.1: evolução, anamnese e documento emitido não se apagam; valor recebido que é
+  corrigido ou excluído fica na trilha.
+- 16.1 e 17.1: registro não sai da rede em que nasceu, e convite vale enquanto quem
+  convidou cuida da unidade.
+- 17.2: o site e o aplicativo pedem só as colunas da equipe que usam. Falta fechar as
+  outras no banco.
+
+**Dado novo no mapa (1.1):** `lembretes_agenda.lote`, o resumo do lote de e-mails em
+que o lembrete saiu. É um código, sem nome nem endereço, e só o servidor lê.

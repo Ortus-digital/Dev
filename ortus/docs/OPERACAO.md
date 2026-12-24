@@ -1,15 +1,16 @@
-# Operação: saúde, vigia, backup e custos
+# Operação: saúde, vigia, cópia de segurança e custos
 
-Para os donos da plataforma. Diz como saber que algo parou, o que o backup
-faz de verdade, por quanto tempo um dado apagado continua nas cópias e onde
-ver o uso e a cobrança do R2 na Cloudflare.
+Para os donos da plataforma. Diz como saber que algo parou, como funcionam a
+cópia de segurança e a devolução do que foi apagado, por quanto tempo um dado
+apagado continua nas cópias e onde ver o uso e a cobrança do R2 na Cloudflare.
 
-Código citado: `lib/vigia.ts`, `app/api/saude/route.ts`,
-`app/api/saude/vigia/route.ts`, `lib/rotinas.ts`, `lib/registro.ts`,
-`lib/backup.ts`, `vercel.json` e `deploy/oracle/`. A instalação na VM está em
-`docs/ORACLE.md`; o WhatsApp, em `docs/WHATSAPP.md`.
+Código citado: `lib/vigia.ts`, `lib/configServidor.ts`, `lib/alertas.ts`,
+`app/api/saude/route.ts`, `app/api/saude/vigia/route.ts`, `lib/rotinas.ts`,
+`lib/registro.ts`, `lib/backupServidor.ts`, `vercel.json` e `deploy/oracle/`.
+A instalação na VM está em `docs/ORACLE.md`; o WhatsApp, em
+`docs/WHATSAPP.md`.
 
-Escrito em 18/11/2026. Onde aparece **conferir**, a informação não foi
+Escrito em 18/11/2026 e atualizado em 24/12/2026. Onde aparece **conferir**, a informação não foi
 confirmada na fonte (painel ou documentação do fornecedor) ou pode ter mudado.
 
 ---
@@ -21,10 +22,13 @@ confirmada na fonte (painel ou documentação do fornecedor) ou pode ter mudado.
 | O site inteiro (VM desligada, publicação quebrada) | monitor externo em `GET /api/saude` | e-mail do monitor |
 | Banco (Supabase) | `GET /api/saude` responde 503; o vigia também | e-mail do monitor; e-mail do vigia só para `ALERTA_EMAILS` (seção 3.3) |
 | O agendador inteiro (nenhuma rotina roda, nem o vigia) | `GET /api/saude`: `"agendador": "atrasado"` e 503 | e-mail do monitor |
-| Lembretes ou assinaturas | vigia: sem execução dentro da tolerância, execução com erro ou que não terminou | e-mail do vigia |
-| Muitas falhas de servidor | vigia: mais de 20 na última hora | e-mail do vigia |
+| Lembretes, assinaturas, cópia de segurança ou rotina rápida | vigia: sem execução dentro da tolerância, execução com erro ou que não terminou | e-mail do vigia |
+| A cópia de segurança do dia falhou | a própria rotina | e-mail na hora |
+| Falta configurar algo no servidor (endereço, Resend, chave de cifra, R2 pela metade, pagamento) | vigia | e-mail do vigia; `GET /api/saude` responde `"configuracao": "incompleta"` |
+| Pagamento a conferir, compra paga sem conta, link de acesso que não saiu | quem recebeu o pagamento; o vigia confere depois | e-mail na hora |
+| Muitas falhas de servidor | vigia: mais de 20 desde a última conferência | e-mail do vigia |
 | Gateway do WhatsApp (modo servidor) | vigia: o `/saude` do gateway falha duas vezes seguidas | e-mail do vigia |
-| E-mail (Resend) sem configuração | vigia | fica registrado; sem Resend nenhum e-mail sai |
+| E-mail (Resend) sem configuração | vigia | sem Resend nenhum e-mail sai: aparece no painel (aba Operação) e no `GET /api/saude` |
 
 O vigia não confere a si mesmo. Se ele parar, quem percebe é o
 `GET /api/saude` — e só se houver um monitor externo chamando essa rota.
@@ -43,14 +47,14 @@ Pública (o `proxy.ts` libera `/api/saude`), sem segredo e sem login.
 | Campo | Valores | O que quer dizer |
 |---|---|---|
 | `banco` | `ok`, `erro` | uma consulta trivial (uma linha de `ortus_schema_migrations`, limite de 5 s) respondeu ou não |
-| `configuracao` | `ok`, `incompleta` | existem as variáveis sem as quais o site ou as rotinas não funcionam: as três do Supabase, `CRON_SECRET` e, em produção, `NEXT_PUBLIC_APP_URL`. A resposta nunca diz qual falta |
+| `configuracao` | `ok`, `incompleta` | existem as variáveis sem as quais o site ou as rotinas não funcionam (as três do Supabase, `CRON_SECRET` e um endereço público) e o vigia não tem item obrigatório em aberto (`config:…`, seção 3.1). A resposta nunca diz qual falta |
 | `agendador` | `ok`, `atrasado`, `falhou`, `sem_registro`, `desconhecido` | último batimento do vigia em `rotinas_execucoes`: dentro da tolerância; fora dela; terminou com erro ou não terminou; o vigia nunca rodou; não deu para ler |
 | `versao` | ex.: `0.1.0` ou `0.1.0+abc1234` | `version` do `package.json`; na Vercel, mais os 7 primeiros caracteres do commit |
 | `ok` | `true`, `false` | `banco`, `configuracao` e `agendador` em `ok` |
 
-Tolerância do vigia: 1 h na VM (o timer roda a cada 15 minutos;
-`ROTINAS.vigia` em `lib/rotinas.ts`) e 26 h na Vercel (o `vercel.json` chama
-o vigia uma vez por dia; `TOLERANCIA_VIGIA_DIARIO_HORAS` em `lib/vigia.ts`).
+Tolerância do vigia (`ROTINAS.vigia` em `lib/rotinas.ts`): 1 h na VM, onde o
+timer roda a cada 15 minutos, e 16 h na Vercel, onde o `vercel.json` chama o
+vigia três vezes por dia.
 
 | Status | Quando |
 |---|---|
@@ -102,26 +106,41 @@ Como ler o aviso do monitor: abra a rota no navegador.
 
 Só o agendador chama: `Authorization: Bearer <CRON_SECRET>`. Sem o
 cabeçalho certo a resposta é 401; sem a variável no ambiente, 401 para
-qualquer um. Na VM roda a cada 15 minutos; na Vercel, uma vez por dia
+qualquer um. Na VM roda a cada 15 minutos; na Vercel, três vezes por dia
 (seção 4).
 
 ### 3.1 O que confere
 
 | Chave do alerta | Abre quando | Fecha quando |
 |---|---|---|
-| `rotina:lembretes`, `rotina:assinaturas` e `rotina:rapida` | o último batimento em `rotinas_execucoes` não existe, é mais velho que a tolerância (26 h para as três), terminou com `ok = false`, ou começou há mais de 20 min e não terminou | o último batimento está dentro da tolerância e não falhou |
-| `falhas` | mais de 20 linhas em `falhas_servidor` na última hora | 10 ou menos (a folga evita abrir e fechar a cada execução) |
+| `rotina:lembretes`, `rotina:assinaturas`, `rotina:backup`, `rotina:rapida` | o último batimento em `rotinas_execucoes` não existe, é mais velho que a tolerância, terminou com `ok = false`, ou começou há mais de 20 min e não terminou. A rotina rápida só abre se nenhuma execução deu certo dentro da tolerância | o último batimento está dentro da tolerância e não falhou |
+| `config:<item>` | falta algo sem o que uma parte do Ortus não funciona: endereço, Resend, chave de cifra que não abre os segredos guardados, R2 pela metade, pagamento fora (sem credencial, ou com o Access Token recusado pelo Mercado Pago) com rede sendo cobrada | o item foi completado |
+| `aviso:<item>` | o Ortus funciona, mas falta algo: endereço próprio (está valendo o da Vercel), R2, chave de cifra ainda sem uso, venda fechada, Google Agenda ligado sem credencial, SMS pela metade, `ALERTA_EMAILS`, telefone do suporte | o item foi completado |
+| `falhas` | mais de 20 linhas em `falhas_servidor` desde a última conferência (no mínimo 1 h, no máximo 26 h) | 10 ou menos (a folga evita abrir e fechar a cada execução) |
 | `whatsapp` | o `GET /saude` do gateway falha duas vezes seguidas (3 s entre as tentativas, 5 s de limite em cada) | o gateway responde |
-| `email` | falta `RESEND_API_KEY` ou `RESEND_FROM_EMAIL` | as duas existem |
+| `pagamento:<nº>`, `compra:<pedido>`, `acesso:<pedido>`, `cobranca_emails` | a cobrança deixou algo para uma pessoa resolver (seção 9) | foi resolvido no painel |
+
+Tolerâncias (`lib/rotinas.ts`), em horas:
+
+| Rotina | VM | Vercel |
+|---|---|---|
+| Lembretes | 20 | 20 |
+| Assinaturas | 20 | 20 |
+| Cópia de segurança | 26 | 26 |
+| Vigia | 1 | 16 |
+| Rápida | 1 | 14 |
 
 Detalhes:
 
 - **Batimento** é uma linha em `rotinas_execucoes`, gravada por
-  `executarRotina` (`lib/rotinas.ts`) a cada chamada de
-  `/api/lembretes/processar` e de `/api/assinaturas/processar`, inclusive a
-  simulação (sem `enviar=true` ou com `simular=true`). Uma simulação feita à
-  mão conta como execução. A rotina de lembretes termina com `ok = false`
-  quando algum envio deu erro (`resumo.erros > 0`).
+  `executarRotina` (`lib/rotinas.ts`) a cada passada. Simulação (lembretes sem
+  `enviar=true`, assinaturas com `simular=true`) e chamada limitada a uma
+  clínica não gravam batimento: não são a passada do dia.
+- **Passada pela metade não é sucesso.** Se a cota da Resend ou o tempo
+  acabou, a rotina termina com `ok = false`, o alerta diz quantos envios
+  ficaram e a passada seguinte continua dali. Endereço de paciente que a
+  Resend não aceita não conta como falha da rotina: fica em `recusados` e em
+  `falhas_servidor`.
 - **Gateway** só é conferido quando `modoWhatsapp()` é `servidor` e
   `NEXT_PUBLIC_WHATSAPP_ATIVO` não é `0`. Numa VM sem gateway (o
   `ortus.env.exemplo` vem com `WHATSAPP_GATEWAY_SECRET` vazio), o modo é
@@ -130,6 +149,15 @@ Detalhes:
   processo filho, o que conta como `servidor`: o vigia tenta subir o serviço
   e, sem as dependências de `services/whatsapp` instaladas, abre o alerta
   "o serviço não está instalado neste servidor".
+- **Assinaturas** divide o tempo da passada: a conferência com o Mercado Pago
+  usa no máximo a metade, e o que ela não alcançar vai primeiro na passada
+  seguinte (`conferencia_incompleta` no resumo; não conta como falha). Criar a
+  conta de quem pagou e mandar os e-mails têm vez em toda passada. Se o Mercado
+  Pago não responder a três perguntas seguidas, ela para de perguntar e termina
+  com `ok = false` (`provedor_sem_resposta`).
+- **E-mail de cobrança** (`cobranca_emails`) abre quando um aviso gastou as 6
+  tentativas ou não tem para quem ir, e fecha quando ele sai ou perde o sentido
+  (a fatura foi paga, por exemplo). Veja 9.5.
 - **Falhas** contam todas as origens, inclusive as do próprio vigia (uma
   recusa da Resend, por exemplo). A descrição traz as três origens mais
   frequentes, que são nomes de rota, sem dado pessoal.
@@ -140,9 +168,15 @@ Detalhes:
   chave é a primária — dois vigias rodando juntos não duplicam o alerta.
   Fechar é apagar a linha. O histórico fica nos e-mails, em
   `rotinas_execucoes` e em `falhas_servidor`.
-- **Quando um alerta abre:** um e-mail "[Ortus] Atenção: N itens parados",
-  com a descrição de cada item novo. Antes de enviar, o vigia marca
-  `avisado_em`: com duas execuções ao mesmo tempo, só uma manda.
+- **Quando um alerta abre:** um e-mail por assunto (o que parou, o que falta
+  configurar, o que a cobrança deixou), com a descrição de cada item. Antes de
+  enviar, o vigia marca `avisado_em`: com duas execuções ao mesmo tempo, só uma
+  manda.
+- **Enquanto o problema durar**, o e-mail volta uma vez por dia (a cada 20 h,
+  para caber no atraso do agendador). Os itens `aviso:` saem uma vez só.
+- **Na hora:** pagamento a conferir, compra paga sem conta, link de acesso que
+  não saiu e cópia de segurança que falhou não esperam o vigia
+  (`alertarDonos`, em `lib/alertas.ts`). O que não sair na hora, o vigia manda.
 - **Se a Resend recusar ou não responder:** o alerta continua aberto,
   `avisado_em` volta a vazio, a resposta traz `"nao_enviados": 1` em `email`
   e o motivo em `avisos`, e a recusa vai para `falhas_servidor`. A execução
@@ -151,14 +185,16 @@ Detalhes:
   voltou ao normal" se nada mais estiver aberto; "[Ortus] De volta ao normal:
   <item>", com a lista do que continua com problema, se ainda houver alerta
   aberto. Alerta que fecha sem nunca ter sido avisado não gera e-mail de
-  volta. O e-mail de volta que falha não é repetido (a linha já foi apagada);
-  a resposta e `falhas_servidor` registram.
+  volta, e configuração completada ou caso de cobrança resolvido também não. O
+  e-mail de volta que falha não é repetido (a linha já foi apagada); a resposta
+  e `falhas_servidor` registram.
 - **Para quem:** `ALERTA_EMAILS` (separados por vírgula); com ela vazia, o
   e-mail de login de cada profissional com `is_super_admin = true`.
-- **O que o e-mail leva:** nome do item, horário, contagens e nomes de rota.
-  Nada de clínica nem de paciente.
-- O botão do e-mail aponta para `/super-admin?aba=operacao`. Enquanto o
-  painel SaaS não tiver essa aba, use as consultas da seção 5.
+- **O que o e-mail leva:** nome do item, horário, contagens, nomes de rota e,
+  na cobrança, o número do pagamento no provedor. Nada de clínica nem de
+  paciente.
+- O botão do e-mail abre `/super-admin?aba=operacao`; no assunto de cobrança,
+  `/super-admin?aba=assinaturas`.
 
 ### 3.3 Banco fora
 
@@ -167,8 +203,8 @@ batimento. O e-mail dos donos mora no banco, então o aviso só sai para quem
 estiver em `ALERTA_EMAILS` — **defina essa variável** para receber esse
 e-mail. O processo do site lembra que já avisou (na VM, até o site
 reiniciar) e, quando o banco volta, "Banco de dados" entra no e-mail de volta
-ao normal. Na Vercel cada chamada pode cair num processo novo; com o vigia
-diário, isso dá no máximo um e-mail por dia. O caminho que não depende de nada
+ao normal. Na Vercel cada chamada pode cair num processo novo: no máximo três
+e-mails por dia. O caminho que não depende de nada
 disso é o monitor externo, que recebe 503 em `/api/saude`.
 
 ### 3.4 Limpeza
@@ -186,7 +222,7 @@ para junto.
 | `tudo_normal` | nenhum alerta aberto depois desta execução |
 | `alertas_abertos`, `alertas_novos`, `alertas_fechados` | contagens desta execução |
 | `email.configurado`, `email.destinatarios`, `email.enviados`, `email.nao_enviados` | Resend configurada; quantos destinatários (só contados quando havia e-mail a mandar); e-mails que saíram; e-mails que deviam ter saído e não saíram |
-| `conferido.rotinas`, `conferido.whatsapp`, `conferido.falhas_ultima_hora` | quantas rotinas foram olhadas, se o gateway foi conferido, falhas na última hora |
+| `conferido.rotinas`, `conferido.whatsapp`, `conferido.falhas`, `conferido.janela_horas` | quantas rotinas foram olhadas, se o gateway foi conferido, falhas desde a última conferência e de quantas horas foi essa janela |
 | `limpeza.falhas_apagadas`, `limpeza.execucoes_apagadas` | linhas apagadas pela limpeza |
 | `itens` | alertas abertos: `chave`, `rotulo`, `detalhe`, `desde`, `avisado` |
 | `avisos` | frases sobre o que não deu certo (e-mail que não saiu, banco fora) |
@@ -207,9 +243,10 @@ email.enviados=1 itens[]=1`). O texto dos itens não vai para o journal.
 Logo depois de publicar, uma rotina que ainda não rodou aparece como
 "nenhuma execução registrada" e abre alerta. Para não receber esse e-mail,
 rode cada rotina uma vez antes de ligar o vigia (na VM,
-`sudo systemctl start ortus-assinaturas.service` e, para os lembretes, a
-simulação da seção 10.3 do `docs/ORACLE.md`), ou aceite o primeiro aviso: o
-"voltou ao normal" chega quando a rotina rodar no horário dela.
+`sudo systemctl start ortus-assinaturas.service ortus-backup.service
+ortus-rapida.service`; os lembretes escrevem para os pacientes, então deixe a
+primeira execução para o horário dela), ou aceite o primeiro aviso: o "voltou
+ao normal" chega quando a rotina rodar.
 
 ### 3.7 Rodar à mão
 
@@ -241,10 +278,15 @@ rodam tudo duas vezes. Ao ligar os timers da VM, desligue os crons da Vercel
 
 | Rotina | Rota | Quando | Unidades |
 |---|---|---|---|
-| Lembretes de consulta | `/api/lembretes/processar?enviar=true` | todo dia 13:00 UTC (10h de Brasília) | `ortus-lembretes` |
-| Assinaturas e cobranças | `/api/assinaturas/processar` | todo dia 09:00 UTC (6h de Brasília) | `ortus-assinaturas` |
+| Cópia de segurança | `/api/backup/processar` | todo dia 06:00 e 08:00 UTC (3h e 5h de Brasília) | `ortus-backup` |
+| Assinaturas e cobranças | `/api/assinaturas/processar` | todo dia 09:00 e 15:00 UTC (6h e 12h de Brasília) | `ortus-assinaturas` |
+| Lembretes de consulta | `/api/lembretes/processar?enviar=true` | todo dia 13:00, 16:00 e 19:00 UTC (10h, 13h e 16h de Brasília) | `ortus-lembretes` |
 | Vigia da operação | `/api/saude/vigia` | a cada 15 minutos e 3 minutos depois do boot | `ortus-vigia` |
-| Rotina rápida (fila do Google Agenda, horários ocupados lidos do Google e aviso do suporte) | `/api/rotinas/rapida` | a cada 2 minutos | `ortus-rapida` |
+| Rotina rápida (fila do Google Agenda, horários ocupados lidos do Google, aviso do suporte e cópia que parou no meio) | `/api/rotinas/rapida` | a cada 2 minutos | `ortus-rapida` |
+
+A segunda passada de cada rotina só faz o que sobrou da primeira: ninguém
+recebe o mesmo lembrete nem a mesma cobrança duas vezes, e a cópia do dia é
+uma só.
 
 Instalar e ligar: `docs/ORACLE.md`, seção 10. Conferir:
 
@@ -253,17 +295,22 @@ systemctl list-timers 'ortus-*' --no-pager
 ```
 
 ```
-sudo journalctl -u ortus-lembretes.service -u ortus-assinaturas.service -u ortus-vigia.service -u ortus-rapida.service --since "2 days ago" --no-pager
+sudo journalctl -u ortus-backup.service -u ortus-lembretes.service -u ortus-assinaturas.service -u ortus-vigia.service -u ortus-rapida.service --since "2 days ago" --no-pager
 ```
 
 ### 4.2 Na Vercel (`vercel.json`)
 
-| Rotina | Rota | `schedule` (UTC) |
+| Rotina | Rota | Horários (UTC) |
 |---|---|---|
-| Lembretes | `/api/lembretes/processar?enviar=true` | `0 13 * * *` |
-| Assinaturas | `/api/assinaturas/processar` | `0 9 * * *` |
-| Vigia | `/api/saude/vigia` | `0 16 * * *` |
-| Rápida | `/api/rotinas/rapida` | `30 11 * * *` |
+| Cópia de segurança | `/api/backup/processar` | 06:00 e 08:00 |
+| Assinaturas | `/api/assinaturas/processar` | 09:00 e 15:00 |
+| Lembretes | `/api/lembretes/processar?enviar=true` | 13:00, 16:00 e 19:00 |
+| Vigia | `/api/saude/vigia` | 10:30, 15:30 e 21:00 |
+| Rápida | `/api/rotinas/rapida` | 10:45, 13:30, 16:30, 19:30 e 22:30 |
+
+No plano gratuito cada linha do `vercel.json` só roda uma vez por dia. Para
+rodar mais vezes, a mesma rota aparece em várias linhas, com `passada=2`,
+`passada=3`… no fim: o número não muda nada na rota, só torna a linha única.
 
 Limites por plano, segundo
 https://vercel.com/docs/cron-jobs/usage-and-pricing (página de 15/07/2026,
@@ -275,28 +322,28 @@ lida em 18/11/2026):
 | Pro | 100 | uma vez por minuto | dentro do minuto marcado |
 
 No Hobby, uma expressão que roda mais de uma vez por dia **faz a publicação
-falhar**. Por isso o vigia está diário no `vercel.json`.
+falhar**: por isso uma linha para cada horário.
 
-Por que às 16:00 UTC (13h de Brasília): com a folga de até 59 minutos, o vigia
-roda entre 16:00 e 16:59, depois dos lembretes (13:00 a 13:59) e das
-assinaturas (09:00 a 09:59). Se uma das duas não rodou no dia, o último
-batimento dela já passou de 26 h nessa hora, e o alerta sai no mesmo dia.
+Os horários encaixam um no outro, contando até 59 minutos de atraso: o vigia
+das 10:30 confere a cópia (06:00 e 08:00) e as assinaturas (09:00); o das
+15:30, os lembretes das 13:00; o das 21:00, o resto do dia. Uma rotina que não
+rodou aparece no mesmo dia.
 
-O que se perde com o vigia diário: a contagem de falhas olha só a hora
-anterior à execução; o gateway é conferido uma vez por dia; e um agendador
-inteiro parado só aparece no `/api/saude` depois de 26 h.
+O que se perde em relação à VM: um agendador inteiro parado só aparece no
+`/api/saude` depois de 16 h, e o gateway do WhatsApp é conferido três vezes por
+dia.
 
-A rotina rápida diária no Hobby: a consulta salva na web vai para o Google
-na hora (a tela chama `/api/google/empurrar` depois de salvar), e o aviso ao
+A rotina rápida cinco vezes por dia no Hobby: a consulta salva na web vai para
+o Google na hora (a tela chama `/api/google/empurrar` depois de salvar, e com a
+Agenda aberta os horários ocupados são relidos a cada 5 minutos), e o aviso ao
 suporte sai quando a clínica envia a mensagem. O que fica para o horário da
-rotina: a nova tentativa depois de uma falha do Google, as mudanças feitas
-pelo aplicativo de computador, a leitura dos horários ocupados no Google e o
-aviso de mensagem ao suporte mandada pelo aplicativo. No Pro, use
-`*/2 * * * *`.
+rotina: a nova tentativa depois de uma falha do Google, as mudanças feitas pelo
+aplicativo de computador e o aviso de mensagem ao suporte mandada pelo
+aplicativo.
 
-No Pro, troque o `schedule` do vigia para `*/15 * * * *`. O `/api/saude`
-continua com 26 h de tolerância na Vercel; para 1 h, mude
-`TOLERANCIA_VIGIA_DIARIO_HORAS` em `lib/vigia.ts`.
+No Pro, troque as linhas repetidas por uma só: `*/2 * * * *` na rápida e
+`*/15 * * * *` no vigia. As tolerâncias da Vercel ficam em `lib/rotinas.ts`
+(`NA_VERCEL`); com o vigia de 15 em 15 minutos, 1 h basta para as duas.
 
 Na Vercel, segundo https://vercel.com/docs/cron-jobs/manage-cron-jobs (página
 de 11/08/2026):
@@ -305,7 +352,7 @@ de 11/08/2026):
   o valor sozinha, como `Authorization: Bearer <valor>`. Trocou o valor:
   publique de novo, porque cada publicação guarda a cópia que tinha.
 - Cron só roda na publicação de produção, nunca em preview.
-- Cron que falha não é repetido.
+- Cron que falha não é repetido: quem recupera é a passada seguinte.
 - Logs: projeto → **Schedules** → aba **Cron Jobs** → **View Logs**.
 - **Disable Cron Jobs**, na mesma aba, desliga todos e vale até alguém
   religar.
@@ -366,95 +413,123 @@ Cada falha também vai para o stderr, numa linha JSON com `"nivel":"erro"`:
 |---|---|
 | Lembretes ou assinaturas sem execução | VM: `systemctl list-timers 'ortus-*'` e `journalctl -u ortus-lembretes.service -n 50` (ou `ortus-assinaturas`). Vercel: **View Logs** do cron; um 401 ali é `CRON_SECRET` diferente entre o projeto e a publicação |
 | Execução que terminou com erro | o `resumo` do batimento (consulta da seção 5) e `falhas_servidor` com origem `rotina/<nome>` ou a da rota |
+| "O limite de envios da Resend acabou" | o plano da Resend não cobre o volume do dia. O que sobrou sai nas passadas seguintes, quando a cota voltar; se repetir, mude de plano |
+| Cópia de segurança falhou | `falhas_servidor` com origem `backup` ou `rotina/backup`. "Não saiu do banco para o armazenamento": R2 fora ou credencial errada; a cópia está inteira no banco e a próxima passada tenta de novo |
+| Configuração do servidor | o próprio texto do alerta diz qual variável falta. Na Vercel, publique de novo depois de mudar; na VM, reinicie o site |
+| Pagamento a conferir, compra sem conta, link ou e-mail de cobrança que não saiu | painel SaaS → Assinaturas (seção 9) |
+| "O Mercado Pago não aceita o Access Token em uso" | Painel SaaS → Integrações: copie de novo o Access Token das credenciais de produção (a Public Key é outra) e salve. Até lá a venda fica fechada e ninguém entra em modo de consulta por atraso |
 | Execução que não terminou | o processo foi interrompido: tempo limite (`maxDuration` de 60 s na Vercel; `TimeoutStartSec` na VM) ou site reiniciado no meio |
 | Falhas do servidor | a consulta por origem da seção 5 |
 | Gateway do WhatsApp | `systemctl status ortus-whatsapp`, `curl -s http://127.0.0.1:3920/saude` e `docs/WHATSAPP.md`, seções 7 e 8 |
-| E-mail (Resend) | `RESEND_API_KEY` e `RESEND_FROM_EMAIL` no ambiente; reinicie o site depois de mudar |
 | Banco de dados | https://status.supabase.com, o painel do projeto e as credenciais no ambiente |
+
+### 5.2 Qual variável é cada item
+
+A aba Operação do painel diz o que falta em palavras. O nome da variável está
+aqui (e no **Copiar detalhe** de cada alerta):
+
+| Item na tela | Variável |
+|---|---|
+| Ligação com o banco | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` |
+| Rotinas agendadas | `CRON_SECRET` |
+| Endereço do site | `NEXT_PUBLIC_APP_URL` |
+| Envio de e-mail | `RESEND_API_KEY`, `RESEND_FROM_EMAIL` |
+| Segredos guardados | `ORTUS_CHAVE_CIFRA` |
+| Arquivos | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` |
+| SMS | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` |
+| Quem recebe os alertas | `ALERTA_EMAILS` |
+| Contato do suporte | `NEXT_PUBLIC_SUPORTE_WHATSAPP_1` |
+
+Pagamento e Google Agenda se completam em Painel SaaS → Integrações.
 
 ---
 
-## 6. Backup
+## 6. Cópia de segurança
 
-Há três camadas, e nenhuma delas é configurada pelo código para os arquivos:
+Há três camadas:
 
-1. o backup interno do Ortus (tabela `backups`, no próprio banco);
-2. o backup do Supabase, que depende do plano;
+1. a cópia do Ortus, uma por dia, com todas as tabelas (6.1);
+2. o backup do Supabase, que depende do plano (6.2);
 3. a cópia do que mora só na VM (`docs/ORACLE.md`, seção 17).
 
-### 6.1 O backup interno (`lib/backup.ts` e as funções do banco)
+Nenhuma cobre os arquivos (fotos e documentos): veja 6.3.
 
-**O que copia.** `criar_backup_completo`
-(`supabase/migrations/20261031_seguranca_geral.sql:299-329`) monta um JSON
-com seis tabelas inteiras, de **todas as clínicas juntas**: `pacientes`,
-`agendamentos`, `despesas`, `clinicas`, `profissionais` e `servicos`. Não
-entram: tratamentos, evoluções, anamneses, documentos e débitos dos
-pacientes; vínculos da equipe (`profissionais_clinicas`), permissões,
-configurações, planos, tarefas, comissões; redes, assinaturas e faturas;
-WhatsApp; contas de acesso (`auth.users`); e nenhum arquivo.
+### 6.1 A cópia do Ortus (`lib/backupServidor.ts` e a migration `20261227_backup`)
 
-**Onde guarda.** Na coluna `dados` da tabela `public.backups`, **no mesmo
-banco** que ela protege. Se o banco se perder, as cópias vão junto: não é
-backup contra perda do banco.
+**O que copia.** Todas as tabelas de clínica, no mesmo instante, de todas as
+clínicas juntas: `backup_tabelas()` diz quais são, e tabela nova entra
+sozinha. Ficam de fora só registros técnicos (falhas, batimentos, alertas,
+filas do Google, limites, marcas de exclusão do aplicativo) e os links de
+anamnese. As contas de acesso entram sem a senha: servem para refazer os
+logins num banco novo.
 
-**Quantas cópias.** Depois de cada cópia, a função apaga o excedente: ficam as
-30 mais recentes de tipo `automatico…` e as 10 mais recentes dos outros tipos
-(manual). É contagem, não prazo em dias.
+**Onde guarda.** Com o R2 configurado, no bucket privado, em
+`backups/<id>/<tabela>-<parte>.json.gz`; o banco fica só com a lista das
+partes e o resumo (SHA-256) de cada uma. Assim a cópia sobrevive a um problema
+no banco. **Sem o R2, ela fica no próprio banco**: se o banco se perder, a
+cópia vai junto, e o vigia avisa (`aviso:arquivos`).
 
-**Quem dispara.**
+**Quando.** O agendador tira uma por dia, de madrugada. A segunda passada só
+trabalha se a primeira falhou ou parou no meio. O dono da plataforma também
+pode fazer uma na hora: Configurações → Backup → **Fazer cópia agora**.
 
-- O botão **Backup manual** em Configurações → Backup, que só aparece para
-  super-admin.
-- `verificarBackupAutomatico()` (`lib/backup.ts:82-101`), chamada pelo
-  `components/AuthGuard.tsx` no navegador de **qualquer** pessoa logada. Ela
-  olha no máximo uma vez por hora por navegador (guarda a hora em
-  `localStorage`, chave `ortus_ultimo_backup_check`) e cria uma cópia se a
-  última tiver mais de 12 horas. Só funciona para super-admin: para os
-  outros, a RLS esconde a lista e a função recusa com 42501. Na prática, só há
-  cópia automática nos dias em que um dono da plataforma abre o sistema, e no
-  máximo duas por dia.
-- Não há agendamento no banco: nenhuma migration usa `pg_cron`, apesar do
-  comentário em `lib/backup.ts`. **Conferir** no painel do Supabase se alguém
-  criou um job à mão (Database → extensões/Cron).
-- No aplicativo de computador, a leitura da última cópia vai ao banco local,
-  que não tem a tabela `backups`; pela leitura do código, um super-admin no
-  aplicativo dispararia uma cópia a cada checagem de hora em hora (não
-  testado).
+**Quantas ficam.** 30 automáticas no R2 (7 se ficarem no banco) e 10 feitas à
+mão, e nenhuma por mais de 30 dias, que é o que dizem os Termos. A mais nova
+que deu certo nunca sai.
 
-**Quem vê, baixa e apaga.** Só super-admin (RLS de `backups`). **Baixar**
-salva no computador um JSON com os dados de todas as clínicas, sem cifra e sem
-registro. **Excluir** apaga a cópia da tabela.
+**Se o armazenamento falhar.** A cópia fica inteira no banco, a tela mostra
+"não terminou", os donos recebem e-mail e a próxima passada continua dali. Com
+o R2 fora por dias, só a mais nova fica no banco.
 
-**Restauração.** `restaurar_backup`
-(`supabase/migrations/20261031_seguranca_geral.sql:331-359`) apaga
-`agendamentos`, `despesas`, `pacientes`, `servicos`,
-`profissionais_clinicas`, `profissionais` e `clinicas` de **todas as
-clínicas** e regrava o que está na cópia. Provado em 18/11/2026 num Postgres
-em memória com a base reconstruída do ambiente de teste e todas as migrations
-(o banco real pode ter colunas e chaves a mais):
+**Quem usa.** Só o dono da plataforma (`is_super_admin`), pela tela. Fazer,
+baixar, devolver e excluir ficam em `audit_log`. O arquivo baixado tem os dados
+de todas as clínicas, sem cifra: guarde cifrado e fora do repositório.
+
+#### Trazer de volta o que foi apagado
+
+Configurações → Backup → **Trazer dados de volta**, na cópia do dia certo:
+
+1. escolha a clínica (as que foram excluídas aparecem também);
+2. a tela mostra o que falta hoje e pode voltar, com os nomes dos pacientes.
+   Nada é gravado nesta parte;
+3. traga só alguns pacientes, que é por onde a tela começa, ou **Tudo o que
+   falta**. "Tudo" traz também o que foi apagado de propósito, como uma consulta
+   excluída: prefira os pacientes quando souber quem falta.
+
+O que a devolução faz e não faz (`backup_devolver`):
 
 | Situação | Resultado |
 |---|---|
-| Restaurar pela tela (super-admin logado) | conclui |
-| Paciente eliminado depois da cópia | **volta** |
-| Paciente criado depois da cópia | some |
-| Evolução de um paciente que nunca foi apagado | **some e não volta** (a exclusão de `pacientes` leva em cascata tratamentos, evoluções, anamneses, documentos e débitos, que não estão na cópia) |
-| Configurações da clínica | somem (cascata da exclusão de `clinicas`) |
-| Vínculos da equipe | **ficam zerados**: ninguém fica ligado a clínica nenhuma |
-| Cada linha apagada pela restauração | entra em `sync_exclusoes`, o registro que os computadores com o aplicativo usam para apagar a cópia local (o efeito nos computadores não foi testado) |
-| Restaurar pela tela com alguma rede em modo de consulta | **falha inteira** (PT402) e nada muda |
-| Restaurar pelo SQL Editor (sem papel de usuário) | conclui, mesmo com rede em modo de consulta |
+| Registro que está na cópia e foi apagado | volta como estava, com tudo o que depende dele |
+| Registro que existe hoje, mesmo que tenha mudado | fica como está: nada é apagado nem trocado pela versão antiga |
+| Hoje existe outro igual (o mesmo CPF, por exemplo) | não volta, e a tela conta quantos |
+| Registro de hoje que ficou sem a ligação quando o outro foi apagado (a cobrança, sem o tratamento) | se liga de novo ao que voltou, e a tela conta quantos |
+| Item tirado de um orçamento que continua existindo; marca de lembrete de consulta remarcada | não voltam: só vêm junto com o orçamento ou a consulta que também estava apagada |
+| Clínica (rede) apagada | volta com a cobrança automática desligada. E-mail de cobrança que não tinha saído não sai agora |
+| Acesso tirado de alguém da equipe | não volta. Vínculo, permissão e conexão do Google só voltam junto com a clínica ou a pessoa que também estava apagada |
+| Quem perdeu o login | volta sem acesso: convide de novo em Equipe |
+| Fotos e documentos apagados | não voltam: a cópia é só do banco |
+| Paciente eliminado a pedido dele (LGPD) | **também está na cópia**. Confira os nomes antes de trazer |
+| Computadores com o aplicativo | o registro devolvido volta para eles na próxima sincronização |
 
-A tela de restauração já avisa a maior parte disso (Configurações →
-Backup → Restaurar). Como a cópia está no mesmo banco e a restauração apaga o
-prontuário de todas as clínicas, **não restaure por esse caminho** para
-recuperar um dado perdido: use o backup do Supabase (6.2), de preferência
-restaurado num projeto separado, e copie de lá só o que faltar.
+Durante a devolução as partes da cópia vêm do R2 para o banco e saem de lá ao
+fechar a janela; se ela for fechada no meio, a rotina da madrugada limpa. Uma
+clínica de cada vez cabe folgado no tempo do servidor; "Todas as clínicas" num
+banco grande pode passar dele, e aí nada é gravado e a tela pede para escolher
+uma.
 
-**Promessa que o código não cumpre.** A Política de Privacidade
-(`app/privacidade/page.tsx:52`) e os Termos (`app/termos/page.tsx:37`) falam
-em backup automático "ao menos 2 vezes por dia" com "30 versões". O código não
-garante nenhuma das duas coisas (veja "Quem dispara").
+As funções antigas (`criar_backup_completo` e `restaurar_backup`, que apagava
+tudo antes de regravar) recusam com uma frase. As cópias feitas por elas foram
+convertidas e aparecem na lista, com as seis tabelas que tinham.
+
+#### Perdeu o banco inteiro
+
+1. Prefira o backup do Supabase (6.2), que restaura o banco como estava.
+2. Sem ele: crie um projeto novo, aplique as migrations (`npm run
+   db:pendentes -- --aplicar`) e baixe do R2 a pasta `backups/<id>/` da última
+   cópia. Cada arquivo é a lista de linhas de uma tabela, em JSON comprimido;
+   `auth.users` traz as contas sem senha. Não há botão para isto: recolocar as
+   linhas num banco vazio pede um script e **não foi ensaiado**.
 
 ### 6.2 O backup do Supabase
 
@@ -484,18 +559,19 @@ O que conferir no painel (o plano deste projeto não está no repositório):
    dias.
 3. **Database → Backups → Point in Time**: se o PITR está ligado e com quantos
    dias.
-4. Se o plano for o Free: não há cópia do fornecedor. Exporte o banco com
-   frequência pelo CLI do Supabase (`supabase db dump`; **conferir** as
-   opções em https://supabase.com/docs/reference/cli). O arquivo tem o
-   prontuário de todas as clínicas: cifre (como na seção 17 do
-   `docs/ORACLE.md`) e guarde fora do repositório.
+4. Se o plano for o Free: não há cópia do fornecedor, e a do Ortus (6.1) é a
+   única. Confira que ela vai para o R2 e exporte o banco de vez em quando pelo
+   CLI do Supabase (`supabase db dump`; **conferir** as opções em
+   https://supabase.com/docs/reference/cli). O arquivo tem o prontuário de
+   todas as clínicas: cifre (como na seção 17 do `docs/ORACLE.md`) e guarde
+   fora do repositório.
 5. Uma vez, restaure um backup num projeto de teste e confira que abre. Backup
    que nunca foi restaurado não está provado.
 
 ### 6.3 Arquivos e o que mora na VM
 
 - **R2:** o código apaga o objeto na hora (`DeleteObjectCommand`,
-  `lib/r2.ts:132-149`) e não liga versão nem replicação. A página de
+  `lib/r2.ts`) e não liga versão nem replicação. A página de
   compatibilidade S3 do R2 lista `PutBucketVersioning` como não implementado
   (**conferir** em https://developers.cloudflare.com/r2/api/s3/api/). Arquivo
   apagado no R2 não volta, e nenhum backup do Supabase o cobre.
@@ -507,10 +583,10 @@ O que conferir no painel (o plano deste projeto não está no repositório):
 
 | Onde | Até quando |
 |---|---|
-| Cópias internas (tabela `backups`) | até a cópia sair pela rotação: depois de mais 30 cópias automáticas (uns 15 dias, com duas por dia; para sempre, se nenhum super-admin entrar) ou mais 10 manuais; ou até um super-admin excluir a cópia |
+| Cópias do Ortus (R2, ou o próprio banco sem ele) | até 30 dias: é o prazo de todas, automáticas e feitas à mão. Sai antes se a conta de cópias encher ou se o dono excluir a cópia. Exceção: se as rotinas pararem, a mais nova fica até a próxima dar certo |
 | JSON baixado pela tela | para sempre, fora do alcance do sistema |
-| Backups diários do Supabase | 7 (Pro), 14 (Team) ou até 30 dias (Enterprise) depois do último backup que ainda continha o dado. Como esses backups levam junto a tabela `backups`, o prazo real é a soma: rotação das cópias internas + retenção do plano |
-| PITR | a janela contratada (7, 14 ou 28 dias), somada da mesma forma |
+| Backups diários do Supabase | 7 (Pro), 14 (Team) ou até 30 dias (Enterprise) depois do último backup que ainda continha o dado. Com as cópias do Ortus no R2, os dois prazos não se somam. Sem o R2 elas moram no banco e vão junto: some os 30 dias |
+| PITR | a janela contratada (7, 14 ou 28 dias), com a mesma ressalva |
 | R2 | sem versão: o objeto some quando é apagado. Mas o código não apaga os arquivos de paciente excluído (`docs/LGPD-INVENTARIO.md`, 7.2): eles ficam |
 | Computadores com o aplicativo | a exclusão viaja e apaga a linha local, mas a versão apagada é copiada para `sync_conflitos` (`docs/LGPD-INVENTARIO.md`, 7.2) |
 | `falhas_servidor` e `rotinas_execucoes` | 30 e 90 dias (limpeza do vigia). Não guardam dado pessoal |
@@ -549,7 +625,9 @@ Access), segundo https://developers.cloudflare.com/r2/pricing/ (página de
 O armazenamento é a média dos picos diários no ciclo de 30 dias. O que o
 Ortus gasta de cada classe (`lib/r2.ts`):
 
-- **Classe A:** cada envio de arquivo (`PutObject`, pelo link assinado).
+- **Classe A:** cada envio de arquivo (`PutObject`): dois por foto ou
+  documento (a área de espera e o lugar definitivo) e um por parte da cópia de
+  segurança (umas 60 a 100 por dia enquanto o banco for pequeno).
 - **Classe B:** cada leitura (`GetObject`, inclusive a leitura parcial que
   confere o tipo do arquivo) e cada conferência de tamanho (`HeadObject`).
 - **Grátis:** apagar (`DeleteObject`).
@@ -558,23 +636,23 @@ Ortus gasta de cada classe (`lib/r2.ts`):
 
 ## 8. O que ficou para conferir
 
-1. **Produção:** se a migration `20261122_operacao` está aplicada, se
-   `CRON_SECRET` e `ALERTA_EMAILS` estão definidas e quem são os
-   super-admins (são eles que recebem os alertas quando `ALERTA_EMAILS` está
-   vazia).
+1. **Produção:** se as migrations estão todas aplicadas (`npm run
+   db:pendentes`), se `CRON_SECRET`, `NEXT_PUBLIC_APP_URL`, `RESEND_*`,
+   `ORTUS_CHAVE_CIFRA`, as do R2 e `ALERTA_EMAILS` estão definidas e quem são os
+   donos da plataforma (são eles que recebem os alertas quando `ALERTA_EMAILS`
+   está vazia). O primeiro e-mail do vigia lista o que falta.
 2. **Plano do Supabase**, backup diário e PITR (6.2).
-3. **Plano da Vercel** (4.2) e se os três crons apareceram em Schedules →
-   Cron Jobs depois da publicação.
-4. **Monitor externo** apontado para `/api/saude`, e se o plano dele tem
+3. **Plano da Vercel** (4.2) e se os 15 crons apareceram em Schedules → Cron
+   Jobs depois da publicação.
+4. **Plano da Resend:** quantos e-mails por dia ele permite. Lembretes,
+   cobranças, convites e alertas saem da mesma cota.
+5. **Monitor externo** apontado para `/api/saude`, e se o plano dele tem
    palavra-chave (2.1).
-5. **Aba Operação do painel SaaS:** o e-mail de alerta aponta para
-   `/super-admin?aba=operacao`.
-6. **Testado só no ambiente local:** abertura, repetição, volta ao normal,
-   Resend fora, duas execuções juntas, limpeza e o 503 de agendador atrasado
-   foram provados contra o ambiente de teste local. O caminho de banco fora
-   (3.3) e o gateway num servidor de verdade não foram executados.
-7. **Restauração do backup interno** foi provada num banco reconstruído, não
-   no banco real (6.1).
+6. **Provado só fora da produção:** abertura, repetição, volta ao normal,
+   Resend fora e sem cota, duas execuções juntas, limpeza, cópia no R2 falhando
+   no meio, retomada, devolução com prévia e parte danificada foram provados
+   contra bancos e serviços de teste. O caminho de banco fora (3.3), o gateway
+   num servidor de verdade e uma cópia no R2 de verdade não foram executados.
 
 ---
 
@@ -583,18 +661,26 @@ Ortus gasta de cada classe (`lib/r2.ts`):
 ### 9.1 Pagamentos "a conferir" (painel SaaS → Assinaturas)
 
 O sistema nunca devolve dinheiro sozinho. Quando um pagamento não pode ser
-aplicado com segurança, ele fica na lista "a conferir" com o motivo. O que
-fazer em cada caso:
+aplicado com segurança, ele fica na lista "a conferir" com o motivo, os donos
+recebem e-mail na hora e quem pagou lê na tela que o pagamento está em
+conferência e que não deve pagar de novo. Enquanto o caso não for resolvido, a
+rede não entra em modo de consulta por essa fatura. O que fazer em cada caso:
 
 | Motivo | O que aconteceu | O que fazer |
 |---|---|---|
 | `duplicado` | a mesma fatura ou a mesma pessoa foi paga duas vezes (inclusive uma contestação decidida a favor depois de a clínica pagar de novo) | estornar um dos pagamentos no Mercado Pago e dar por conferido com a anotação |
 | `email_em_uso` | o e-mail da compra ganhou conta por outro caminho (ex.: convite) antes de o pagamento chegar; nenhuma conta nova foi criada | falar com a pessoa; estornar ou ligar a assinatura à rede certa à mão |
-| `valor_divergente` | o valor pago não bate com o da compra ou da fatura | conferir no Mercado Pago; estornar e pedir o pagamento certo |
+| `valor_divergente` | o valor pago não bate com o da compra ou da fatura | conferir no Mercado Pago. Se o valor vale, marcar a fatura como paga em Faturas; se não vale, estornar e pedir o pagamento certo. Dar por conferido não quita a fatura: em aberto, ela volta a contar para o modo de consulta |
 | `contestacao_atualizada` | a contestação (chargeback/mediação) mudou de fase | ver o desfecho no Mercado Pago; se o dinheiro ficou com o Ortus, marcar a fatura como paga no painel |
 | `estorno_parcial` | o provedor devolveu parte do valor | decidir se a fatura fica paga ou volta a ficar em aberto |
 | `pagamento_de_teste` | pagamento feito em ambiente de teste chegou ao servidor de produção | conferir a configuração do Mercado Pago (credencial de produção) |
+| `assinatura_encerrada` | a clínica pagou uma fatura em aberto com a assinatura cancelada ou suspensa. A fatura está quitada, mas o acesso não volta sozinho | falar com ela: reativar em Cobrança, se ela quer voltar, ou só dar por conferido |
 | `sem_alvo` / `fatura_cancelada` | pagamento sem compra/fatura conhecida, ou de fatura cancelada | estornar |
+
+Fatura marcada como paga à mão pode ser desfeita: **Reabrir**, em Cobrança →
+Faturas. A que o Mercado Pago aprovou não: o estorno é feito lá e chega sozinho.
+Depois de uma baixa à mão, um pagamento atrasado daquela fatura entra em "a
+conferir", e uma fase nova da contestação antiga não a põe em aberto de novo.
 
 ### 9.2 Compras pela página
 
@@ -605,15 +691,33 @@ em `duplicado`. A rotina diária confere com o provedor, por 10 dias, até as
 compras encerradas que tinham cobrança aberta (Pix ou link pago depois).
 
 Quem pagou e não terminou de criar a senha pode pedir outro link na página de
-retorno ou usar "Esqueci a senha" na tela de login; o painel também reenvia.
+retorno ou usar "Esqueci a senha" na tela de login; o painel também reenvia. Se
+a conta não nasceu ou o link não saiu, os donos recebem e-mail na hora.
+
+Quem paga com cartão que o Mercado Pago põe em análise lê isso na página de
+retorno, sem o botão de pagar de novo: pagar por Pix nesse meio-tempo daria em
+dois pagamentos. A lista do painel mostra primeiro as compras que esperam alguém
+(paga sem conta, ou com o link de acesso que não saiu).
+
+A venda pela página só abre com o Mercado Pago, o endereço público e a Resend
+configurados: sem e-mail, quem comprasse não receberia o acesso. Access Token
+que o Mercado Pago recusa conta como não configurado.
 
 ### 9.3 Rede em modo de consulta
+
+Sem como pagar, ninguém é bloqueado: enquanto o Mercado Pago ou o endereço
+público estiverem sem configuração, ou o Mercado Pago recusar o Access Token, a
+rotina mantém o prazo das redes em atraso sempre 7 dias à frente, e o e-mail de
+fatura espera. O mesmo vale para quem já pagou e aguarda: cartão em análise no
+Mercado Pago ou pagamento na sua conferência. Nesses dois casos o prazo entra na
+hora. Se o banco não responder quando a rotina pergunta pela credencial, ninguém
+ganha prazo por isso, e a passada termina como falha.
 
 No modo de consulta nada é gravado pelo aplicativo, nem pelo dono da
 plataforma: corrigir um dado, atender um pedido de exclusão (LGPD) ou apagar o
 perfil de um ex-funcionário com horários, comissões ou tarefas dá o aviso de
 assinatura suspensa. Para essas tarefas, dê um **prazo extra** curto na aba
-Assinatura da rede (a gravação volta na hora), faça o que precisa e remova o
+Cobrança da clínica (a gravação volta na hora), faça o que precisa e remova o
 prazo. Desvincular um funcionário funciona sem isso.
 
 Ligar a cobrança automática, reativar uma assinatura cancelada ou religar uma
@@ -634,6 +738,31 @@ combinados (essencial, rede, enterprise): sem limite. Os números ficam em
 Para liberar uma rede, mude o plano dela no painel. Quem já está na equipe
 nunca é removido por causa do plano; o limite vale para quem entra.
 
+### 9.5 E-mails de cobrança que não saíram
+
+Painel SaaS → Assinaturas mostra cada um com o motivo, e também a clínica, em
+Cobrança. Consertada a causa, **Tentar de novo** manda na hora.
+
+| O que aconteceu | O que o Ortus faz sozinho |
+|---|---|
+| A Resend recusou o endereço ou o texto | tenta 6 vezes, uma por passada, e para. Depois disso só com **Tentar de novo** |
+| Chave da Resend errada, domínio não verificado, Resend ou rede fora | não gasta as tentativas: continua na fila e sai na primeira passada depois do conserto |
+| Cota do dia no fim | sai na passada seguinte, sem gastar tentativa |
+| A clínica não tem e-mail de contato nem administrador na unidade principal | espera. Ponha o e-mail do contato em Cadastro, e a próxima passada manda |
+| A fatura foi paga, a cobrança foi desligada, a clínica já voltou | o e-mail é dispensado, e a lista da clínica diz "não enviado" e por quê |
+
+### 9.6 Ligar a cobrança automática de quem já é cliente
+
+A primeira fatura é a do mês corrente até 10 dias depois do vencimento, sempre
+com pelo menos 5 dias de prazo; passou disso, é a do mês seguinte. Antes de
+ligar (e ao reativar uma assinatura), a tela diz o mês e a data, que são os
+mesmos de "Próxima cobrança". **Se esse mês já foi pago por fora, lance a fatura
+dele como paga antes de ligar**: mês que já tem fatura é pulado.
+
+Mover a única unidade de uma clínica para outra desliga a cobrança automática da
+que ficou vazia. Fatura que já estava em aberto continua lá, para receber ou
+cancelar.
+
 ---
 
 ## 10. Homologação (build de produção contra serviços falsos)
@@ -642,8 +771,7 @@ Em produção (`NODE_ENV=production`) o site ignora as variáveis
 `ORTUS_TESTE_URL_RESEND`, `ORTUS_TESTE_URL_R2`, `ORTUS_TESTE_URL_PAGAMENTO` e
 `ORTUS_TESTE_URL_GOOGLE` (com `ORTUS_TESTE_URL_GOOGLE_PUBLICA`, o endereço do
 consentimento que o navegador abre; o Google falso só atende Client ID que
-começa com `teste-`):
-um servidor publicado nunca troca o endereço da Resend, do R2 ou do Mercado
+começa com `teste-`): um servidor publicado nunca troca o endereço da Resend, do R2 ou do Mercado
 Pago por descuido. Um servidor de homologação, que roda o build de produção
 contra serviços falsos, liga a exceção com as três juntas:
 

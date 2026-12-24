@@ -30,7 +30,7 @@ Marcadores como `<IP_PUBLICO_DA_VM>` são para você preencher.
 | Site (Next, `next start`) | `/opt/ortus` | `127.0.0.1:3500` | `ortus.service` |
 | Gateway do WhatsApp (opcional) | código em `/opt/ortus/services/whatsapp`, dados em `/var/lib/ortus/whatsapp` | `127.0.0.1:3920` | `ortus-whatsapp.service` |
 | Nginx | `/etc/nginx/sites-available/ortus` | `80` e `443`, públicas | `nginx.service` |
-| Rotinas agendadas | `/usr/local/bin/ortus-chamar-rotina` | não escuta | `ortus-lembretes`, `ortus-assinaturas`, `ortus-vigia`, `ortus-rapida` (`.timer` + `.service`) |
+| Rotinas agendadas | `/usr/local/bin/ortus-chamar-rotina` | não escuta | `ortus-backup`, `ortus-lembretes`, `ortus-assinaturas`, `ortus-vigia`, `ortus-rapida` (`.timer` + `.service`) |
 | Variáveis e segredos | `/etc/ortus/ortus.env` (root, grupo `ortus`, `0640`) | | |
 | Usuário dos processos | `ortus`, sem shell de login, pasta em `/var/lib/ortus` | | |
 
@@ -513,17 +513,17 @@ variável por linha, sem aspas, sem comentário na mesma linha do valor.
 |---|---|
 | `NODE_ENV=production`, `PORT=3500` | processo do site. O Nginx e os timers contam com a 3500 |
 | `HOSTNAME=127.0.0.1` | fica por registro. O `next start` não lê; o endereço é fixado na unidade (seção 8) |
-| `NEXT_PUBLIC_APP_URL` | endereço público, com `https://` e sem barra no fim. Obrigatória na VM (veja abaixo) |
+| `NEXT_PUBLIC_APP_URL` | endereço público, com `https://` e sem caminho no fim. Obrigatória na VM (veja abaixo) |
 | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | projeto Supabase (vão para o navegador) |
 | `SUPABASE_SERVICE_ROLE_KEY` | só servidor. Ignora a RLS |
 | `DATABASE_URL` | só os scripts de banco usam. Deixe vazia se não for rodar script da VM |
 | `CRON_SECRET` | protege as rotinas agendadas |
 | `ORTUS_CHAVE_CIFRA` | cifra o segredo do Google (tela de Integrações) e os tokens dos profissionais. Gere com `openssl rand -hex 32` e guarde uma cópia fora da VM: sem ela, o Google precisa ser configurado e conectado de novo |
-| `RESEND_API_KEY`, `RESEND_FROM_EMAIL` | e-mail (lembrete, convite, alerta) |
+| `RESEND_API_KEY`, `RESEND_FROM_EMAIL` | e-mail (lembrete, convite, cobrança, alerta). Sem as duas a venda pela página também não abre |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | só se usar SMS |
 | `WHATSAPP_GATEWAY_URL=http://127.0.0.1:3920`, `WHATSAPP_GATEWAY_SECRET` | gateway do WhatsApp nesta VM |
 | `NEXT_PUBLIC_WHATSAPP_ATIVO` | `1` quando o gateway roda na VM, `0` quando não existe |
-| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_PUBLICO=ortus-publico`, `R2_BUCKET_PRIVADO=ortus-privado`, `R2_PUBLIC_URL` (opcional) | arquivos no Cloudflare R2 |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_PUBLICO=ortus-publico`, `R2_BUCKET_PRIVADO=ortus-privado`, `R2_PUBLIC_URL` (opcional) | arquivos e cópias de segurança no Cloudflare R2. Sem as três primeiras, as cópias ficam no próprio banco |
 | `PAGAMENTO_PROVEDOR=mercadopago`, `MERCADOPAGO_ACCESS_TOKEN`, `MERCADOPAGO_WEBHOOK_SECRET` | cobrança (também dá para preencher em Painel SaaS → Integrações, que vale mais) |
 | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET` (opcionais) | som da clínica (player). Redirects: `<NEXT_PUBLIC_APP_URL>/api/musica/spotify/retorno` e `<NEXT_PUBLIC_APP_URL>/api/musica/youtube/retorno` |
 | `NEXT_PUBLIC_SUPORTE_WHATSAPP_1`, `NEXT_PUBLIC_SUPORTE_WHATSAPP_2` | números de suporte mostrados no site: só dígitos, com DDI (`lib/suporte.ts`) |
@@ -541,9 +541,9 @@ Três coisas que pegam:
   (seção 7) e reinicie. Só reiniciar não muda nada.
 - **`NEXT_PUBLIC_APP_URL` é obrigatória aqui.** Atrás do Nginx, o Next monta
   a URL da própria requisição com o endereço em que ele escuta
-  (`127.0.0.1:3500`). Sem a variável, o e-mail sai sem link
-  (`origemParaEmail` em `lib/origemApp.ts`) e o link de anamnese depende do
-  cabeçalho `Origin` de quem chamou; na falta dele sai com o endereço interno.
+  (`127.0.0.1:3500`), e o Ortus nunca usa o endereço que veio no cabeçalho de
+  quem chamou (`lib/origemApp.ts`). Sem a variável, o e-mail sai sem link, o
+  link de anamnese e a venda pela página não abrem, e o vigia avisa.
 - **Mudou qualquer linha: reinicie o serviço.** O systemd só lê o arquivo
   quando o processo sobe.
 
@@ -855,24 +855,23 @@ Não rode Nginx e Caddy juntos: os dois querem as portas 80 e 443.
 
 O cron da Vercel vira timer do systemd. Cada timer chama o próprio site em
 `http://127.0.0.1:3500`, sem passar pelo Nginx, com
-`Authorization: Bearer <CRON_SECRET>`.
+`Authorization: Bearer <CRON_SECRET>`. Os horários da cópia, dos lembretes e
+das assinaturas são os mesmos do `vercel.json`.
 
 | Rotina | Rota | Quando | Unidades |
 |---|---|---|---|
-| Lembretes de consulta | `GET /api/lembretes/processar?enviar=true` | todo dia 13:00 UTC (10h de Brasília), igual ao `vercel.json` | `ortus-lembretes` |
-| Assinaturas (gera competência, marca atraso, bloqueia e reabre) | `GET /api/assinaturas/processar` | todo dia 09:00 UTC | `ortus-assinaturas` |
-| Vigia (confere rotinas, falhas do servidor, gateway do WhatsApp e Resend; avisa os donos por e-mail — `docs/OPERACAO.md`, seção 3) | `GET /api/saude/vigia` | a cada 15 minutos | `ortus-vigia` |
-| Rápida (fila do Google Agenda, horários ocupados lidos do Google e aviso de mensagem ao suporte) | `GET /api/rotinas/rapida` | a cada 2 minutos | `ortus-rapida` |
+| Cópia de segurança (`docs/OPERACAO.md`, seção 6) | `GET /api/backup/processar` | todo dia 06:00 e 08:00 UTC (3h e 5h de Brasília) | `ortus-backup` |
+| Assinaturas (gera competência, marca atraso, bloqueia e reabre) | `GET /api/assinaturas/processar` | todo dia 09:00 e 15:00 UTC (6h e 12h) | `ortus-assinaturas` |
+| Lembretes de consulta | `GET /api/lembretes/processar?enviar=true` | todo dia 13:00, 16:00 e 19:00 UTC (10h, 13h e 16h) | `ortus-lembretes` |
+| Vigia (confere rotinas, configuração, falhas do servidor, gateway do WhatsApp e cobrança; avisa os donos por e-mail — `docs/OPERACAO.md`, seção 3) | `GET /api/saude/vigia` | a cada 15 minutos | `ortus-vigia` |
+| Rápida (fila do Google Agenda, horários ocupados lidos do Google, aviso de mensagem ao suporte e cópia que parou no meio) | `GET /api/rotinas/rapida` | a cada 2 minutos | `ortus-rapida` |
 
 `GET /api/saude` é pública, não tem timer e serve ao monitor externo (seção 13).
 
-As três rotas existem no código (`app/api/lembretes/processar`,
-`app/api/assinaturas/processar`, `app/api/saude/vigia`) e respondem 401 sem o
-`CRON_SECRET`. As três podem rodar mais de uma vez no dia sem duplicar nada:
-lembrete tem reserva por agendamento e canal, fatura é uma por competência e
-alerta aberto não é reaberto. A de assinaturas devolve só contagens
-(`faturas_geradas`, `mudancas_de_estado`, `avisos_enviados`, …) e para sozinha
-perto de 45 s; o que sobrar fica para a próxima chamada.
+As cinco rotas respondem 401 sem o `CRON_SECRET` e podem rodar mais de uma vez
+no dia sem duplicar nada: a cópia do dia é uma só, lembrete tem reserva por
+consulta e canal, fatura é uma por competência e alerta aberto não é reaberto.
+A segunda passada do dia só faz o que sobrou da primeira.
 
 ### 10.1 Instalar
 
@@ -885,7 +884,7 @@ sudo install -o root -g root -m 0755 /opt/ortus/deploy/oracle/chamar-rotina.sh /
 As unidades:
 
 ```
-sudo install -o root -g root -m 0644 /opt/ortus/deploy/oracle/ortus-lembretes.service /opt/ortus/deploy/oracle/ortus-lembretes.timer /opt/ortus/deploy/oracle/ortus-assinaturas.service /opt/ortus/deploy/oracle/ortus-assinaturas.timer /opt/ortus/deploy/oracle/ortus-vigia.service /opt/ortus/deploy/oracle/ortus-vigia.timer /opt/ortus/deploy/oracle/ortus-rapida.service /opt/ortus/deploy/oracle/ortus-rapida.timer /etc/systemd/system/
+sudo install -o root -g root -m 0644 /opt/ortus/deploy/oracle/ortus-backup.service /opt/ortus/deploy/oracle/ortus-backup.timer /opt/ortus/deploy/oracle/ortus-lembretes.service /opt/ortus/deploy/oracle/ortus-lembretes.timer /opt/ortus/deploy/oracle/ortus-assinaturas.service /opt/ortus/deploy/oracle/ortus-assinaturas.timer /opt/ortus/deploy/oracle/ortus-vigia.service /opt/ortus/deploy/oracle/ortus-vigia.timer /opt/ortus/deploy/oracle/ortus-rapida.service /opt/ortus/deploy/oracle/ortus-rapida.timer /etc/systemd/system/
 ```
 
 ```
@@ -910,12 +909,12 @@ só com números e verdadeiro/falso da resposta. O corpo nunca é gravado, e
 nenhum texto da resposta entra no resumo. O serviço sai com erro quando a
 resposta não é 2xx.
 
-A rota de lembretes trabalha por cerca de 50 segundos por chamada e devolve
-`interrompido_por_tempo: true` quando sobra lembrete
-(`lib/lembretesServidor.ts`). A unidade `ortus-lembretes.service` chama de
-novo enquanto vier esse aviso, até 6 vezes (`ROTINA_REPETICOES=6`). Não
-duplica envio: cada lembrete é reservado no banco antes de sair, com chave
-única por agendamento e canal.
+As rotas de lembretes, assinaturas e cópia trabalham por cerca de 45 segundos
+por chamada e devolvem `interrompido_por_tempo: true` quando sobra trabalho. O
+script chama de novo enquanto vier esse aviso, até o limite de cada unidade
+(`ROTINA_REPETICOES`: 6 nos lembretes, 4 na cópia). Não duplica envio: cada
+lembrete é reservado no banco antes de sair, e os lotes vão com uma chave que
+a Resend reconhece por 24 horas.
 
 ### 10.3 Testar antes de ligar
 
@@ -933,17 +932,25 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3500/api/assinaturas/
 curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3500/api/saude/vigia
 ```
 
+```
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3500/api/backup/processar
+```
+
+```
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3500/api/rotinas/rapida
+```
+
 Com segredo errado também:
 
 ```
 curl -sS -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer errado' 'http://127.0.0.1:3500/api/lembretes/processar?enviar=true'
 ```
 
-Esperado nos quatro: `401`. Um `404` quer dizer que a rota ainda não existe
+Esperado nos seis: `401`. Um `404` quer dizer que a rota ainda não existe
 nesta versão do código.
 
 Simulação dos lembretes: sem `enviar=true` a rota só conta o que sairia. Não
-envia e não reserva lembrete; fica registrada como uma execução da rotina.
+envia, não reserva lembrete e não vale como a passada do dia para o vigia.
 
 ```
 cd /opt/ortus
@@ -956,13 +963,24 @@ sudo -u ortus /usr/local/bin/ortus-chamar-rotina lembretes-teste /api/lembretes/
 Esperado: uma linha começando com `rotina=lembretes-teste chamada=1 http=200`
 e, no resumo, `enviados_email=0 enviados_sms=0`.
 
+Uma cópia de segurança de verdade, antes de confiar no timer:
+
+```
+sudo -u ortus /usr/local/bin/ortus-chamar-rotina backup-teste /api/backup/processar
+```
+
+Esperado: `http=200` e, no resumo, `ok=true concluida=true fora_do_banco=true`.
+Com `fora_do_banco=false` o R2 não está configurado e a cópia ficou no próprio
+banco. `404` ou `erro` no resumo costuma ser a migration `20261227_backup` que
+falta aplicar.
+
 ### 10.4 Ligar
 
 Se o site ainda roda na Vercel, **não ligue agora**: ligue na virada
 (seção 14), para não ter dois agendadores.
 
 ```
-sudo systemctl enable --now ortus-lembretes.timer ortus-assinaturas.timer ortus-vigia.timer ortus-rapida.timer
+sudo systemctl enable --now ortus-backup.timer ortus-lembretes.timer ortus-assinaturas.timer ortus-vigia.timer ortus-rapida.timer
 ```
 
 Veja a próxima execução de cada um:
@@ -992,10 +1010,10 @@ saídas:
 - a clínica usa o **aplicativo desktop**, que traz o WhatsApp embutido; ou
 - existe um **processo sempre ligado** que faz esse papel. É este serviço.
 
-**Não conecte a mesma clínica nos dois.** O agendador do aplicativo lê o
-banco local e o do servidor lê o Supabase, sem reserva em comum durante a
-sincronização: os dois podem mandar a mesma mensagem automática (conferido no
-código; ver `docs/WHATSAPP.md`, seção 9).
+**A mesma clínica pode estar nos dois.** Antes de cada mensagem, o aplicativo e
+o servidor reservam o envio no banco, e só um manda (`docs/WHATSAPP.md`, seção
+11). Mesmo assim, um basta. Computador com o aplicativo 0.1.0 ainda não faz a
+reserva: atualize antes.
 
 Se nenhuma clínica vai usar o WhatsApp pelo site, pule esta seção, deixe
 `NEXT_PUBLIC_WHATSAPP_ATIVO=0` (esconde a aba) e `WHATSAPP_GATEWAY_SECRET`
@@ -1202,8 +1220,9 @@ sessão.
   cada sessão salva (`restaurarSessoesSalvas`), sem QR.
 - Se o WhatsApp tiver invalidado a sessão (aparelho removido no celular,
   celular muito tempo sem conexão), a clínica escaneia de novo.
-- O vigia (seção 10) é quem deve avisar por e-mail que o gateway parou.
-  **Conferir** quando a rota existir.
+- O vigia (seção 10) avisa por e-mail que o gateway parou.
+- Se só a conexão de uma clínica cair, o gateway religa sozinho, com espera de
+  1 a 30 minutos (`docs/WHATSAPP.md`, seção 7).
 
 ### 11.8 Limites e riscos
 
@@ -1352,8 +1371,8 @@ Crie o monitor depois da virada do DNS. Antes disso ele mediria a Vercel.
 
 ## 14. Virada do DNS e saída da Vercel
 
-Faça fora do horário das rotinas (13:00 UTC e 09:00 UTC) e fora do horário de
-atendimento das clínicas.
+Faça fora do horário das rotinas (06:00, 08:00, 09:00, 13:00, 15:00, 16:00 e
+19:00 UTC) e fora do horário de atendimento das clínicas: de noite serve.
 
 1. **Um dia antes:** baixe o TTL do registro DNS do domínio para 300 segundos.
 2. **Confira a VM** com a seção 12 inteira, incluindo o teste no navegador
@@ -1431,7 +1450,7 @@ atendimento das clínicas.
 12. **Suba o TTL** de volta depois de uns dias estável.
 
 Para voltar atrás enquanto o projeto da Vercel ainda existe: desligue os
-timers da VM (`sudo systemctl disable --now` nos três), reaponte o DNS para a
+timers da VM (`sudo systemctl disable --now` nos cinco), reaponte o DNS para a
 Vercel e religue o cron lá.
 
 ---
@@ -1476,16 +1495,24 @@ Veja se veio arquivo novo em `supabase/migrations/`:
 sudo -u ortus -H git diff --stat 'HEAD@{1}' HEAD -- supabase/migrations
 ```
 
-Se veio, aplique **antes** de subir o site, um arquivo por vez, na ordem dos
-nomes. Pode ser da sua máquina de desenvolvimento
-(`node scripts/apply-migration.mjs <ARQUIVO>.sql`) ou daqui, se
-`DATABASE_URL` estiver preenchida no arquivo de ambiente:
+Se veio, aplique **antes** de subir o site. Um comando só aplica tudo o que
+falta, na ordem, e confere antes. Pode ser da sua máquina de desenvolvimento
+(`npm run db:pendentes -- --aplicar`) ou daqui, se `DATABASE_URL` estiver
+preenchida no arquivo de ambiente. Primeiro, sem `--aplicar`, ele só mostra o
+que falta e escreve na primeira linha o nome do projeto:
 
 ```
-sudo systemd-run --pipe --wait --collect --quiet --uid=ortus --gid=ortus --working-directory=/opt/ortus --property=EnvironmentFile=/etc/ortus/ortus.env /usr/bin/node scripts/apply-migration.mjs <ARQUIVO_DA_MIGRATION>.sql
+sudo systemd-run --pipe --wait --collect --quiet --uid=ortus --gid=ortus --working-directory=/opt/ortus --property=EnvironmentFile=/etc/ortus/ortus.env /usr/bin/node scripts/migrations-pendentes.mjs
 ```
 
-Esperado: `OK — migration aplicada.`
+Depois, com esse nome no lugar de `<PROJETO>`:
+
+```
+sudo systemd-run --pipe --wait --collect --quiet --uid=ortus --gid=ortus --working-directory=/opt/ortus --property=EnvironmentFile=/etc/ortus/ortus.env /usr/bin/node scripts/migrations-pendentes.mjs --aplicar --projeto=<PROJETO>
+```
+
+Esperado: `Pronto. Agora confira tudo com: npm test`. O roteiro completo da
+atualização de dezembro está em `docs/SEGURANCA.md`, 7.1.
 
 Instale:
 
@@ -1581,7 +1608,7 @@ sudo journalctl -u ortus-whatsapp.service -n 100 --no-pager
 Rotinas (uma linha por chamada):
 
 ```
-sudo journalctl -u ortus-lembretes.service -u ortus-assinaturas.service -u ortus-vigia.service -u ortus-rapida.service --since "2 days ago" --no-pager
+sudo journalctl -u ortus-backup.service -u ortus-lembretes.service -u ortus-assinaturas.service -u ortus-vigia.service -u ortus-rapida.service --since "2 days ago" --no-pager
 ```
 
 Quando cada timer rodou e quando roda de novo:
@@ -1645,8 +1672,9 @@ timers sobem sozinhos, e o gateway reabre as sessões salvas.
 
 ## 17. Backup do que mora na VM
 
-Quase nada mora só na VM. O banco está no Supabase, os arquivos no R2 e o
-código no git. O que se perde junto com a VM:
+Quase nada mora só na VM. O banco está no Supabase, os arquivos e as cópias de
+segurança do banco no R2 (`docs/OPERACAO.md`, seção 6) e o código no git. O que
+se perde junto com a VM:
 
 | O quê | Onde | Se perder |
 |---|---|---|
@@ -1720,8 +1748,8 @@ o arquivo de ambiente.
 1. **Nenhum comando deste guia rodou numa VM da Oracle.** As unidades do
    systemd, o `nginx-ortus.conf` e o `Caddyfile` não passaram por
    `systemctl`, `nginx -t` nem `caddy validate`.
-2. **Rotas novas** (`/api/assinaturas/processar`, `/api/saude`,
-   `/api/saude/vigia`, `/api/pagamentos/webhook`) foram escritas depois da
+2. **Rotas novas** (`/api/assinaturas/processar`, `/api/backup/processar`,
+   `/api/saude`, `/api/saude/vigia`, `/api/pagamentos/webhook`) foram escritas depois da
    primeira versão deste guia e testadas no ambiente local; o caminho completo
    na VM (timer → rota → banco real) não rodou.
 3. **Pagamento:** `PAGAMENTO_PROVEDOR`, `MERCADOPAGO_ACCESS_TOKEN` e
@@ -1736,9 +1764,9 @@ o arquivo de ambiente.
 7. **Vigia sem gateway:** com `NEXT_PUBLIC_WHATSAPP_ATIVO=0`, ou sem
    `WHATSAPP_GATEWAY_SECRET` (modo indisponível), o vigia não confere o
    gateway e não manda alerta dele (`lib/vigia.ts`, `conferirGateway`).
-8. **Aplicativo desktop e gateway da VM na mesma clínica:** as mensagens
-   automáticas podem sair em dobro (confirmado no código). Uma clínica, um
-   lugar.
+8. **Aplicativo desktop e gateway da VM na mesma clínica:** a reserva em comum
+   (seção 11) foi provada contra bancos de teste, não com dois WhatsApps de
+   verdade.
 9. **Memória por clínica conectada** não medida.
 10. **Always Free:** os números da seção 1 são os da página da Oracle em
     18/11/2026. As frases sobre instância parada (não apagada), religar e
