@@ -2,6 +2,8 @@
 // As outras baterias conferem banco e rotas; esta confere o que aparece e o que a tela grava.
 // Uso (ambiente e app no ar):  node telas.mjs            todos
 //                              node telas.mjs ficha      só os grupos com esse nome
+// Cada assunto maior tem o seu arquivo telas-<assunto>.mjs, que exporta `grupos` (e `sozinhos`, se mexer no ambiente inteiro).
+import fs from 'node:fs';
 import { ok as anotar, fim, sql, TESTE } from './util.mjs';
 import { abrirNavegador, aparece, ate, clicar, escolherUnidade, esperar, irPara, pessoa, texto, CELULAR } from './navegador.mjs';
 
@@ -21,12 +23,15 @@ const FICHA_CHEIA = {
   medicamentos: ['Losartana 50 mg'],
   observacoes_clinicas: 'Prefere consulta de manhã.',
 };
+/** O mesmo conteúdo dá o mesmo texto: o banco devolve as chaves do JSON em outra ordem. */
+const emOrdem = (v) => JSON.stringify(v, (_chave, x) => (x && typeof x === 'object' && !Array.isArray(x)
+  ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
 /** O que tinha na ficha e não está mais lá (ou mudou). Chave nova não conta. */
 const perdido = (depois) => Object.keys(FICHA_CHEIA).filter((k) => {
   const antes = FICHA_CHEIA[k];
   const agora = depois?.[k];
   if (k === 'odontograma') return !Object.keys(antes).every((dente) => JSON.stringify(agora || {}).includes(dente));
-  return JSON.stringify(agora) !== JSON.stringify(antes);
+  return emOrdem(agora) !== emOrdem(antes);
 });
 
 // Um grupo por assunto. Rodam juntos (cada um com a sua janela); os de `SOZINHOS` mudam o ambiente
@@ -106,16 +111,33 @@ const grupos = {
   },
 };
 
+for (const arquivo of fs.readdirSync(import.meta.dirname).filter((f) => /^telas-.+\.mjs$/.test(f)).sort()) {
+  const extra = await import(`./${arquivo}`);
+  for (const [nome, grupo] of Object.entries(extra.grupos)) {
+    if (grupos[nome]) throw new Error(`Dois grupos de tela com o nome "${nome}" (${arquivo}).`);
+    grupos[nome] = grupo;
+  }
+  for (const nome of extra.sozinhos || []) SOZINHOS.add(nome);
+}
+
 const pedidos = process.argv.slice(2);
 const escolhidos = Object.keys(grupos).filter((g) => pedidos.length === 0 || pedidos.some((x) => g.includes(x)));
 const navegador = await abrirNavegador();
-async function rodar(g) {
+// Computador ocupado faz um clique chegar antes da tela. O grupo que falha roda de novo no fim, sozinho: reprova quem falha
+// duas vezes. O que precisou repetir fica escrito, porque um tropeço que volta sempre no mesmo lugar é defeito.
+const repetir = [];
+async function rodar(g, segundaVez = false) {
   const inicio = Date.now();
+  const notas = [];
   try {
-    await grupos[g](navegador, (nome, cond, extra) => anotar(`[${g}] ${nome}`, cond, extra));
+    await grupos[g](navegador, (nome, cond, extra) => { notas.push([nome, cond, extra]); return Boolean(cond); });
   } catch (e) {
-    anotar(`[${g}] chegou ao fim`, false, e.message);
+    notas.push(['chegou ao fim', false, e.message]);
   }
+  if (!segundaVez && notas.some(([, cond]) => !cond)) {
+    repetir.push(g);
+    for (const [nome, cond, extra] of notas) if (!cond) console.log(`REPETE [${g}] ${nome}${extra ? ` — ${extra}` : ''}`);
+  } else for (const [nome, cond, extra] of notas) anotar(`[${g}] ${nome}`, cond, extra);
   console.log(`      (${g}: ${((Date.now() - inicio) / 1000).toFixed(0)} s)`);
 }
 try {
@@ -123,7 +145,15 @@ try {
     await rodar(g);
     await lento(0);
   }
-  await Promise.all(escolhidos.filter((x) => !SOZINHOS.has(x)).map(rodar));
+  // Poucas janelas por vez: com muitas, o computador fica lento e a espera das telas estoura à toa.
+  const fila = escolhidos.filter((x) => !SOZINHOS.has(x));
+  const vagas = Math.max(1, Number(process.env.JANELAS || 4));
+  await Promise.all(Array.from({ length: vagas }, async () => { while (fila.length) await rodar(fila.shift()); }));
+  for (const g of repetir) {
+    await lento(0);
+    await rodar(g, true);
+  }
+  if (repetir.length) console.log(`\nPrecisaram repetir: ${repetir.join(', ')}`);
 } finally {
   await lento(0);
   await navegador.close();

@@ -50,8 +50,13 @@ export async function pessoa(navegador, email, { janela = COMPUTADOR, fuso = 'Am
   await pagina.emulateTimezone(fuso);
   const erros = [];
   pagina.on('pageerror', (e) => erros.push(String(e?.message || e)));
+  // Sair da página com uma janela preenchida pergunta antes. Aqui a resposta é sempre sair; quem prova a pergunta conta por `perguntas`.
+  const perguntas = [];
+  pagina.on('dialog', (d) => { if (d.type() !== 'beforeunload') return; perguntas.push(pagina.url()); d.accept().catch(() => undefined); });
   await pagina.goto(`${APP}/login`, { waitUntil: 'domcontentloaded' });
   await pagina.waitForSelector('input[type=email]');
+  // O aviso de cookies fica por cima dos botões de baixo. Quem prova o próprio aviso apaga esta resposta.
+  await pagina.evaluate(() => localStorage.setItem('ortus_cookie_consent', JSON.stringify({ level: 'essential', accepted_at: new Date().toISOString() })));
   // O formulário só responde depois de o React assumir a página.
   await ate(async () => pagina.$eval('input[type=email]', (el) => Object.keys(el).some((k) => k.startsWith('__reactProps'))));
   await pagina.type('input[type=email]', email);
@@ -59,7 +64,7 @@ export async function pessoa(navegador, email, { janela = COMPUTADOR, fuso = 'Am
   await pagina.keyboard.press('Enter');
   const entrou = await ate(async () => !new URL(pagina.url()).pathname.startsWith('/login'), { tempo: 20000 });
   if (!entrou) throw new Error(`${email} não entrou: ${(await texto(pagina)).slice(0, 200)}`);
-  return { pagina, contexto, erros, email, fechar: () => contexto.close() };
+  return { pagina, contexto, erros, perguntas, email, fechar: () => contexto.close() };
 }
 
 export const texto = (pagina) => pagina.evaluate(() => document.body.innerText);

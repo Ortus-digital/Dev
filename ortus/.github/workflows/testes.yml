@@ -65,6 +65,46 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
         run: npm test
 
+  banco-de-verdade:
+    name: Banco num Postgres ${{ matrix.versao }} de verdade
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # O banco em memória atende uma conexão só. Aqui dá para provar o que depende de duas
+    # pessoas gravando ao mesmo tempo, nas versões que o Supabase usa.
+    strategy:
+      fail-fast: false
+      matrix:
+        versao: ['15', '17']
+    services:
+      postgres:
+        image: postgres:${{ matrix.versao }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/ortus
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: ortus/package-lock.json
+      - run: npm --prefix ortus ci --ignore-scripts
+      - name: Todas as migrations, as novas duas vezes
+        run: node _ambiente-teste/montar-postgres.mjs
+      - name: Suítes do banco
+        working-directory: ortus
+        run: npm test
+      - name: Duas pessoas ao mesmo tempo
+        run: node _ambiente-teste/concorrencia.mjs
+      - name: Dado antigo não se perde
+        run: node _ambiente-teste/dado-antigo.mjs
+      - name: Atualização de um banco que não nasceu aqui
+        run: node _ambiente-teste/atualizacao.mjs
+
   aplicativo:
     name: Aplicativo de Windows (sincronização)
     runs-on: ubuntu-latest
@@ -78,11 +118,16 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: ortus/package-lock.json
+          cache-dependency-path: |
+            ortus/package-lock.json
+            _ambiente-teste/package-lock.json
       - run: npm ci --ignore-scripts
       # O módulo nativo do SQLite é o único que precisa do passo de instalação.
       - run: npm rebuild better-sqlite3
       - run: npm run desktop:teste
+      - run: npm --prefix ../_ambiente-teste ci
+      - name: O aplicativo com o banco de verdade
+        run: node ../_ambiente-teste/aplicativo-banco.mjs
 
   telas:
     name: Build, rotas e telas

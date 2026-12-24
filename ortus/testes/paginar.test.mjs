@@ -20,3 +20,17 @@ test('lerTudo não devolve lista pela metade quando uma página falha', async ()
     de === 0 ? { data: banco.slice(de, ate + 1), error: null } : { data: null, error: { message: 'caiu' } }
   )));
 });
+
+test('lista maior que o limite vira aviso, nunca um total pela metade', async () => {
+  await assert.rejects(
+    lerTudo(async (de, ate) => ({ data: banco.slice(de, ate + 1), error: null }), { tamanho: 100, maximo: 500 }),
+    /registros demais/,
+  );
+});
+
+test('o código do erro do banco chega a quem escolhe a frase', async () => {
+  await assert.rejects(
+    lerTudo(async () => ({ data: null, error: { message: 'relation "x" does not exist', code: '42P01' } })),
+    (erro) => erro.code === '42P01',
+  );
+});
