@@ -50,7 +50,7 @@ Se algo der errado, **volte o site, não o banco**.
 
 **No Google:** publicar o aplicativo do Google Agenda. Em modo de teste, a conexão de cada profissional cai a cada sete dias.
 
-**No GitHub:** variáveis do instalador (`desktop/README.md`) e, se quiserem que o Windows pare de avisar, um certificado de assinatura.
+**No GitHub:** mover a pasta `ortus/.github` para a raiz do repositório (`git mv ortus/.github .github`, com uma credencial que tenha a permissão `workflow`, ou renomeando os dois arquivos pelo site). Só na raiz ela funciona, e é ela que roda as provas a cada envio e gera o instalador. Depois, as variáveis do instalador (`desktop/README.md`) e, se quiserem que o Windows pare de avisar, um certificado de assinatura.
 
 **Com gente:** um dentista para dizer qual lado é o certo no odontograma e no mapa da face; um teste do WhatsApp com número de teste e dois computadores; aprovar os Termos (versão 12) e a Privacidade (versão 11) e avisar os clientes 15 dias antes; conferir o prazo legal de guarda antes de excluir paciente; um monitor externo em `/api/saude`.
 
@@ -76,6 +76,6 @@ Também esperam decisão: o cartão em branco no meio do Início (existe desde o
 
 ## 6. Como conferir
 
-- A cada envio ao `main`, o GitHub roda tipos, lint, regras, banco em Postgres 15 e 17, aplicativo, build e telas (`.github/workflows/testes.yml`).
+- Com a pasta `.github` na raiz (seção 4), o GitHub roda a cada envio ao `main`: tipos, lint, regras, banco em Postgres 15 e 17, aplicativo, build e telas (`.github/workflows/testes.yml`).
 - No computador: `_ambiente-teste/README.md`. Tudo com serviços de mentira, sem tocar no banco real.
 - Dentro do sistema: a Ajuda diz o que cada tela faz. Quem mudar uma tela muda o texto na mesma entrega.

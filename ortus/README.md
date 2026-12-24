@@ -127,7 +127,8 @@ npm run db:pendentes -- --aplicar
 ```
 
 Os testes de ponta a ponta e de tela ficam em [`../_ambiente-teste`](../_ambiente-teste/README.md)
-e rodam sozinhos a cada envio ao `main` (`.github/workflows/testes.yml`).
+e rodam sozinhos a cada envio ao `main` (`.github/workflows/testes.yml`), assim que a
+pasta `ortus/.github` for movida para a raiz do repositório.
 
 Principais tabelas: `redes` → `clinicas` → `profissionais_clinicas` →
 `profissionais`; dados clínicos em `pacientes`, `agendamentos`,
