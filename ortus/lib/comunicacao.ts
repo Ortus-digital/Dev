@@ -30,6 +30,12 @@ const MAPA_EVENTO_TEMPLATE: Record<EventoComunicacao, { whatsapp?: string; email
 
 
 
+/** Modelos com dono: cada um só serve ao evento dele. */
+
+const IDS_DE_EVENTO = new Set(Object.values(MAPA_EVENTO_TEMPLATE).flatMap((ids) => Object.values(ids)));
+
+
+
 export async function carregarTemplatesComunicacao(clinicaId: string | number): Promise<TemplateComunicacao[]> {
 
   const raw = await carregarConfig<TemplateComunicacao[]>(
@@ -38,7 +44,7 @@ export async function carregarTemplatesComunicacao(clinicaId: string | number): 
 
     'templates_comunicacao',
 
-    'ortus_templates_comunicacao',
+    undefined,
 
     TEMPLATES_COMUNICACAO_PADRAO,
 
@@ -100,7 +106,13 @@ export function resolverTemplate(
 
   }
 
-  return templates.find((t) => t.canal === canal);
+  // O lembrete sem modelo abre com o texto padrão dele, e o genérico só cumprimenta: ele abre a conversa de quem pode nunca
+
+  // ter vindo à clínica. Nos outros vale um modelo que a clínica criou, nunca o de outro evento.
+
+  if (evento === 'lembrete' || evento === 'generico') return undefined;
+
+  return templates.find((t) => t.canal === canal && !IDS_DE_EVENTO.has(t.id));
 
 }
 
@@ -138,21 +150,35 @@ export async function montarMensagemEvento(
 
 
 
-  const fallbacks: Record<EventoComunicacao, string> = {
+  return { mensagem: textoSemModelo(evento, ctx) };
 
-    confirmacao: `Olá ${ctx.paciente_nome || ''}! Confirmamos sua consulta em ${ctx.data_consulta || ''} às ${ctx.hora_consulta || ''}.`,
+}
 
-    lembrete: `Oi ${ctx.paciente_nome || ''}, lembrete da sua consulta amanhã (${ctx.data_consulta || ''}) às ${ctx.hora_consulta || ''}.`,
 
-    pos_consulta: `Olá ${ctx.paciente_nome || ''}! Obrigado por comparecer à ${ctx.clinica_nome || 'clínica'}.`,
 
-    aniversario: `Feliz aniversário, ${ctx.paciente_nome || ''}!`,
+/** A mensagem de cada evento quando a clínica não tem modelo para ele. */
 
-    generico: `Olá ${ctx.paciente_nome || ''}!`,
+export function textoSemModelo(evento: EventoComunicacao, ctx: Partial<DocumentoContexto>): string {
+
+  const nome = (ctx.paciente_nome || '').trim();
+
+  const chamado = nome ? ` ${nome}` : '';
+
+  const textos: Record<EventoComunicacao, string> = {
+
+    confirmacao: `Olá${chamado}! Confirmamos sua consulta em ${ctx.data_consulta || ''} às ${ctx.hora_consulta || ''}.`,
+
+    lembrete: `Oi${chamado}, lembrete da sua consulta amanhã (${ctx.data_consulta || ''}) às ${ctx.hora_consulta || ''}.`,
+
+    pos_consulta: `Olá${chamado}! Obrigado por comparecer à ${ctx.clinica_nome || 'clínica'}.`,
+
+    aniversario: `Feliz aniversário${nome ? `, ${nome}` : ''}!`,
+
+    generico: `Olá${nome ? ` ${nome.split(/\s+/)[0]}` : ''}!`,
 
   };
 
-  return { mensagem: fallbacks[evento] };
+  return textos[evento];
 
 }
 

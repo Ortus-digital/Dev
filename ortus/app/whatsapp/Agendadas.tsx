@@ -3,14 +3,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, X } from 'lucide-react';
 import { dados as tabelas } from '@/lib/local/consulta';
-import { modoDados, listar, inserir, atualizar } from '@/lib/local/cliente';
+import { gravarLote, modoDados, sincronizarAgoraUI } from '@/lib/local/cliente';
 import CampoData from '@/components/ui/CampoData';
 import CampoHora from '@/components/ui/CampoHora';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
+import { fraseDeErro } from '@/lib/fraseDeErro';
+import { useRascunho } from '@/lib/rascunhos';
 import { VARIAVEIS_WHATSAPP } from '@/lib/whatsappAutomacoes';
-import { formatarTelefone } from '@/lib/whatsappTelefone';
+import { envioInterrompido, erroDeEnvio } from '@/lib/whatsappEnvios';
+import { formatarTelefone, telefoneParaMandar } from '@/lib/whatsappTelefone';
 import BuscaPaciente from './BuscaPaciente';
-import { erroDeEnvio, mensagemDeErro, type PacienteBusca } from './api';
+import type { PacienteBusca } from './api';
 
 type Props = { clinicaId: string };
 
@@ -26,9 +29,21 @@ type Agendada = {
   enviar_em: string;
   status: 'pendente' | 'enviando' | 'enviada' | 'falha' | 'cancelada';
   erro: string | null;
+  updated_at: string | null;
 };
 
+const COLUNAS = 'id, nome, telefone, texto, enviar_em, status, erro, updated_at';
+const PROXIMAS = 200;
+const ANTERIORES = 100;
+/** O banco aceita até aqui; o WhatsApp também. */
+const TEXTO_MAXIMO = 4000;
+
 type Destino = { chave: string; paciente_id: string | null; nome: string | null; telefone: string };
+
+const MUDOU = { code: 'P0001', message: 'Esta mensagem mudou enquanto a tela estava aberta. Confira a situação dela na lista.' };
+
+/** O que está sendo preenchido. Continua aqui se a pessoa for a outra aba e voltar. */
+type Formulario = { destinos: Destino[]; telefone: string; data: string; hora: string; texto: string };
 
 const STATUS: Record<Agendada['status'], { rotulo: string; classe: string }> = {
   pendente: { rotulo: 'Agendada', classe: 'bg-amber-50 text-amber-700' },
@@ -38,90 +53,100 @@ const STATUS: Record<Agendada['status'], { rotulo: string; classe: string }> = {
   cancelada: { rotulo: 'Cancelada', classe: 'bg-neutral-100 text-neutral-500' },
 };
 
-function hojeIso() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+/** Começa na hora cheia seguinte. Perto da meia-noite ela já é do outro dia, e a data vai junto. */
+function formularioNovo(): Formulario {
+  const d = new Date(Date.now() + 60 * 60_000);
+  const dois = (n: number) => String(n).padStart(2, '0');
+  return {
+    destinos: [],
+    telefone: '',
+    data: `${d.getFullYear()}-${dois(d.getMonth() + 1)}-${dois(d.getDate())}`,
+    hora: `${dois(d.getHours())}:00`,
+    texto: '',
+  };
 }
 
-function proximaHora() {
-  const d = new Date(Date.now() + 60 * 60_000);
-  return `${String(d.getHours()).padStart(2, '0')}:00`;
+const nadaPreenchido = (f: Formulario) => !f.destinos.length && !f.telefone.trim() && !f.texto.trim();
+
+/** O ano só aparece quando não é este: é como se nota uma data digitada com o ano errado. */
+function quandoSai(iso: string) {
+  const d = new Date(iso);
+  const ano = d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' as const;
+  return d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: ano, hour: '2-digit', minute: '2-digit' });
 }
 
 export default function Agendadas({ clinicaId }: Props) {
   const { showAlert, showConfirm } = useCustomAlert();
-  const [lista, setLista] = useState<Agendada[]>([]);
+  const [proximas, setProximas] = useState<Agendada[]>([]);
+  const [anteriores, setAnteriores] = useState<Agendada[]>([]);
   const [carregando, setCarregando] = useState(true);
   const [erroLista, setErroLista] = useState('');
-  const [destinos, setDestinos] = useState<Destino[]>([]);
-  const [telefone, setTelefone] = useState('');
-  const [data, setData] = useState(hojeIso);
-  const [hora, setHora] = useState(proximaHora);
-  const [texto, setTexto] = useState('');
+  const [form, setForm] = useRascunho<Formulario>(`whatsapp:agendar:${clinicaId}`, formularioNovo, nadaPreenchido);
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState('');
   const [aviso, setAviso] = useState('');
   const campo = useRef<HTMLTextAreaElement>(null);
+  const ultimaLeitura = useRef(0);
+  const { destinos, telefone, texto } = form;
+
+  const mudar = (parcial: Partial<Formulario>) => {
+    setForm({ ...form, ...parcial });
+    setAviso('');
+  };
 
   const carregar = useCallback(async () => {
-    if (await modoDados() === 'local') {
-      try {
-        const linhas = await listar<Agendada>('whatsapp_agendadas', {
-          filtros: [{ col: 'clinica_id', op: 'eq', valor: Number(clinicaId) }],
-          ordem: [{ col: 'enviar_em', asc: false }],
-          limite: 150,
-        });
-        setErroLista('');
-        setLista(linhas);
-      } catch (err) {
-        setErroLista(mensagemDeErro(err, 'Não foi possível carregar as mensagens agendadas.'));
-      }
-      setCarregando(false);
-      return;
-    }
-
-    const { data: linhas, error } = await tabelas.from('whatsapp_agendadas')
-      .select('id, nome, telefone, texto, enviar_em, status, erro')
-      .eq('clinica_id', clinicaId)
-      .order('enviar_em', { ascending: false })
-      .limit(150);
-    if (error) {
-      setErroLista('Não foi possível carregar as mensagens agendadas. Tente de novo em instantes.');
+    const leitura = ++ultimaLeitura.current;
+    const consulta = () => tabelas.from('whatsapp_agendadas').select(COLUNAS).eq('clinica_id', Number(clinicaId));
+    // As próximas vêm da mais cedo para a mais tarde: numa lista só, as de longe esconderiam a de hoje.
+    const [aSair, antigas] = await Promise.all([
+      consulta().in('status', ['pendente', 'enviando']).order('enviar_em', { ascending: true }).limit(PROXIMAS),
+      consulta().in('status', ['enviada', 'falha', 'cancelada']).order('enviar_em', { ascending: false }).limit(ANTERIORES),
+    ]);
+    if (leitura !== ultimaLeitura.current) return;
+    const falha = aSair.error || antigas.error;
+    if (falha) {
+      setErroLista(fraseDeErro(falha, 'Não foi possível carregar as mensagens agendadas. Tente de novo em instantes.'));
     } else {
       setErroLista('');
-      setLista((linhas || []) as Agendada[]);
+      setProximas((aSair.data || []) as Agendada[]);
+      setAnteriores((antigas.data || []) as Agendada[]);
     }
     setCarregando(false);
   }, [clinicaId]);
 
   useEffect(() => {
-    setCarregando(true);
     void carregar();
     const id = window.setInterval(() => { void carregar(); }, 20_000);
     return () => window.clearInterval(id);
   }, [carregar]);
 
   function adicionarPaciente(p: PacienteBusca) {
-    if (!p.telefone) return;
-    setDestinos((atual) => (atual.some((d) => d.paciente_id === p.id) ? atual : [...atual, { chave: p.id, paciente_id: p.id, nome: p.nome, telefone: p.telefone! }]));
+    const numero = telefoneParaMandar(p.telefone);
+    if (!numero) {
+      setErro(`O telefone de ${p.nome} está incompleto. Corrija no cadastro do paciente.`);
+      return;
+    }
+    setErro('');
+    if (destinos.some((d) => d.paciente_id === p.id)) return;
+    mudar({ destinos: [...destinos, { chave: p.id, paciente_id: p.id, nome: p.nome, telefone: numero }] });
   }
 
   function adicionarTelefone() {
-    const digitos = telefone.replace(/\D/g, '');
-    if (digitos.length < 10) {
+    const numero = telefoneParaMandar(telefone);
+    if (!numero) {
       setErro('Digite o telefone com DDD.');
       return;
     }
     setErro('');
-    setDestinos((atual) => (atual.some((d) => d.telefone.replace(/\D/g, '') === digitos) ? atual : [...atual, { chave: `tel:${digitos}`, paciente_id: null, nome: null, telefone: digitos }]));
-    setTelefone('');
+    const jaEsta = destinos.some((d) => d.telefone === numero);
+    mudar({ telefone: '', destinos: jaEsta ? destinos : [...destinos, { chave: `tel:${numero}`, paciente_id: null, nome: null, telefone: numero }] });
   }
 
   function inserirVariavel(chave: string) {
     const token = `{{${chave}}}`;
     const inicio = campo.current?.selectionStart ?? texto.length;
     const fim = campo.current?.selectionEnd ?? texto.length;
-    setTexto(`${texto.slice(0, inicio)}${token}${texto.slice(fim)}`);
+    mudar({ texto: `${texto.slice(0, inicio)}${token}${texto.slice(fim)}` });
     window.setTimeout(() => {
       campo.current?.focus();
       campo.current?.setSelectionRange(inicio + token.length, inicio + token.length);
@@ -130,101 +155,87 @@ export default function Agendadas({ clinicaId }: Props) {
 
   async function agendar() {
     const corpo = texto.trim();
-    if (!destinos.length) return setErro('Escolha pelo menos um destinatário.');
+    if (!destinos.length) {
+      return setErro(telefone.trim() ? 'Toque em Adicionar para incluir o número digitado.' : 'Escolha pelo menos um destinatário.');
+    }
+    if (telefone.trim()) return setErro('Toque em Adicionar para incluir o número digitado, ou apague-o.');
     if (!corpo) return setErro('Escreva a mensagem.');
-    const quando = new Date(`${data}T${hora}:00`);
+    // Data ou hora digitada errado chega vazia: a mensagem não pode sair num dia que ninguém escolheu.
+    if (!form.data) return setErro('Escolha a data.');
+    if (!form.hora) return setErro('Escolha a hora.');
+    const quando = new Date(`${form.data}T${form.hora}:00`);
     if (Number.isNaN(quando.getTime()) || quando.getTime() < Date.now() - 60_000) return setErro('Escolha uma data e hora no futuro.');
     setSalvando(true);
     setErro('');
     setAviso('');
-    // No celular a lista de envios fica abaixo do formulário: o aviso confirma sem precisar rolar.
-    const feito = `${destinos.length > 1 ? `${destinos.length} mensagens agendadas` : 'Mensagem agendada'} para ${quando.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}.`;
 
-    if (await modoDados() === 'local') {
-      try {
-        for (const destino of destinos) {
-          await inserir('whatsapp_agendadas', {
-            clinica_id: Number(clinicaId),
-            paciente_id: destino.paciente_id,
-            nome: destino.nome,
-            telefone: destino.telefone,
-            texto: corpo,
-            enviar_em: quando.toISOString(),
-            // O SQLite local não aplica o DEFAULT do Postgres.
-            status: 'pendente',
-          });
-        }
-        setDestinos([]);
-        setTexto('');
-        setAviso(feito);
-        void carregar();
-      } catch (err) {
-        setErro(mensagemDeErro(err, 'Não foi possível agendar neste computador. Tente de novo.'));
-        // Inserimos um destinatário por vez: recarrega para refletir os que entraram.
-        void carregar();
-      } finally {
-        setSalvando(false);
+    const linhas = destinos.map((d) => ({
+      clinica_id: Number(clinicaId),
+      paciente_id: d.paciente_id,
+      nome: d.nome,
+      telefone: d.telefone,
+      texto: corpo,
+      enviar_em: quando.toISOString(),
+      // O banco do aplicativo não preenche o padrão da coluna.
+      status: 'pendente',
+    }));
+    try {
+      if (await modoDados() === 'local') {
+        // Tudo ou nada: tentar de novo depois de um erro no meio agendaria em dobro para quem já tinha entrado.
+        await gravarLote(linhas.map((dados) => ({ tabela: 'whatsapp_agendadas', op: 'insert' as const, dados })));
+      } else {
+        const { error } = await tabelas.from('whatsapp_agendadas').insert(linhas);
+        if (error) throw error;
       }
-      return;
+      // Dia e hora ficam: quem agenda várias costuma usar os mesmos.
+      setForm({ ...form, destinos: [], telefone: '', texto: '' });
+      // No celular a lista de envios fica abaixo do formulário: o aviso confirma sem precisar rolar.
+      setAviso(`${linhas.length > 1 ? `${linhas.length} mensagens agendadas` : 'Mensagem agendada'} para ${quandoSai(quando.toISOString())}.`);
+      void sincronizarAgoraUI();
+    } catch (err) {
+      setErro(fraseDeErro(err, 'Não foi possível agendar. Nenhuma mensagem foi guardada: tente de novo em instantes.'));
+    } finally {
+      setSalvando(false);
+      void carregar();
     }
+  }
 
-    const { error } = await tabelas.from('whatsapp_agendadas').insert(
-      destinos.map((d) => ({
-        clinica_id: Number(clinicaId),
-        paciente_id: d.paciente_id,
-        nome: d.nome,
-        telefone: d.telefone,
-        texto: corpo,
-        enviar_em: quando.toISOString(),
-      })),
-    );
-    setSalvando(false);
-    if (error) {
-      setErro('Não foi possível agendar. Tente de novo em instantes.');
-      return;
+  /** Muda só se a mensagem ainda está como a tela mostra: ela pode ter saído, ou outra pessoa pode ter mexido. */
+  async function mudarSituacao(item: Agendada, dados: Partial<Agendada>, falhou: string) {
+    try {
+      if (await modoDados() === 'local') {
+        await gravarLote([{ tabela: 'whatsapp_agendadas', op: 'update', id: item.id, dados, esperado: { status: item.status } }]);
+      } else {
+        const { data, error } = await tabelas.from('whatsapp_agendadas')
+          .update(dados)
+          .eq('id', item.id)
+          .eq('clinica_id', Number(clinicaId))
+          .eq('status', item.status)
+          .select('id');
+        if (error) throw error;
+        if (!data?.length) throw MUDOU;
+      }
+      // No aplicativo, o outro computador só sabe depois de sincronizar.
+      void sincronizarAgoraUI();
+    } catch (err) {
+      void showAlert(fraseDeErro(err, falhou), { type: 'warning' });
     }
-    setDestinos([]);
-    setTexto('');
-    setAviso(feito);
     void carregar();
   }
 
   async function cancelar(item: Agendada) {
-    if (!(await showConfirm('Cancelar esta mensagem agendada?', { title: 'Cancelar envio', type: 'warning', confirmLabel: 'Cancelar envio' }))) return;
-
-    if (await modoDados() === 'local') {
-      try {
-        // Mesmo update condicional da nuvem: só cancela o que ainda está pendente.
-        const pendentes = await listar<Agendada>('whatsapp_agendadas', {
-          filtros: [
-            { col: 'id', op: 'eq', valor: item.id },
-            { col: 'clinica_id', op: 'eq', valor: Number(clinicaId) },
-            { col: 'status', op: 'eq', valor: 'pendente' },
-          ],
-          limite: 1,
-        });
-        if (pendentes.length > 0) {
-          await atualizar('whatsapp_agendadas', item.id, { status: 'cancelada' });
-        }
-        void carregar();
-      } catch (err) {
-        showAlert('Erro ao cancelar: ' + mensagemDeErro(err, 'banco local indisponível.'), { type: 'error' });
-      }
-      return;
-    }
-
-    const { error } = await tabelas.from('whatsapp_agendadas')
-      .update({ status: 'cancelada' })
-      .eq('id', item.id)
-      .eq('clinica_id', clinicaId)
-      .eq('status', 'pendente');
-    // Cancelamento que falha em silêncio deixaria a mensagem sair para o paciente.
-    if (error) showAlert('Não foi possível cancelar o envio. Tente de novo.', { type: 'error' });
-    void carregar();
+    if (!(await showConfirm('Cancelar esta mensagem agendada?', { title: 'Cancelar envio', type: 'warning', confirmLabel: 'Cancelar envio', cancelLabel: 'Manter' }))) return;
+    await mudarSituacao(item, { status: 'cancelada' }, 'Não foi possível cancelar o envio. Tente de novo.');
   }
 
-  const pendentes = lista.filter((item) => item.status === 'pendente' || item.status === 'enviando');
-  const anteriores = lista.filter((item) => item.status !== 'pendente' && item.status !== 'enviando');
+  async function mandarDeNovo(item: Agendada) {
+    const duvida = item.status === 'enviando' || /interrompido/.test(item.erro || '');
+    const pergunta = duvida
+      ? 'O envio parou no meio e a mensagem pode ter chegado. Confira na conversa antes de mandar de novo.'
+      : 'A mensagem volta para a fila e sai em seguida, pelo número conectado.';
+    if (!(await showConfirm(pergunta, { title: 'Mandar de novo?', type: 'warning', confirmLabel: 'Mandar de novo' }))) return;
+    await mudarSituacao(item, { status: 'pendente', erro: null, enviar_em: new Date().toISOString() }, 'Não foi possível mandar de novo. Tente em instantes.');
+  }
 
   return (
     <div className="mx-auto grid w-full max-w-5xl gap-3 pb-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:pb-6">
@@ -239,7 +250,7 @@ export default function Agendadas({ clinicaId }: Props) {
             <div className="flex gap-2">
               <input
                 value={telefone}
-                onChange={(e) => setTelefone(e.target.value)}
+                onChange={(e) => mudar({ telefone: e.target.value })}
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); adicionarTelefone(); } }}
                 inputMode="tel"
                 aria-label="Número com DDD"
@@ -260,7 +271,7 @@ export default function Agendadas({ clinicaId }: Props) {
                       <span className="min-w-0 break-words">{rotulo}</span>
                       <button
                         type="button"
-                        onClick={() => setDestinos((atual) => atual.filter((x) => x.chave !== d.chave))}
+                        onClick={() => mudar({ destinos: destinos.filter((x) => x.chave !== d.chave) })}
                         aria-label={`Remover ${rotulo}`}
                         className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-neutral-400 hover:bg-neutral-200 hover:text-neutral-700 sm:h-auto sm:w-auto sm:p-0.5"
                       >
@@ -276,11 +287,11 @@ export default function Agendadas({ clinicaId }: Props) {
           <div className="grid grid-cols-2 gap-2">
             <div>
               <p className={ROTULO}>Data <span className="text-red-500">*</span></p>
-              <CampoData value={data} onChange={setData} />
+              <CampoData value={form.data} onChange={(data) => mudar({ data })} />
             </div>
             <div>
               <p className={ROTULO}>Hora <span className="text-red-500">*</span></p>
-              <CampoHora value={hora} onChange={setHora} passo={5} />
+              <CampoHora value={form.hora} onChange={(hora) => mudar({ hora })} passo={5} permiteVazio />
             </div>
           </div>
 
@@ -289,7 +300,8 @@ export default function Agendadas({ clinicaId }: Props) {
             <textarea
               ref={campo}
               value={texto}
-              onChange={(e) => setTexto(e.target.value)}
+              onChange={(e) => mudar({ texto: e.target.value })}
+              maxLength={TEXTO_MAXIMO}
               rows={4}
               aria-label="Mensagem"
               placeholder="Olá {{paciente_nome}}, ..."
@@ -324,19 +336,22 @@ export default function Agendadas({ clinicaId }: Props) {
           <div aria-busy="true" aria-label="Carregando os envios" className="mt-3 space-y-2">
             {Array.from({ length: 3 }).map((_, i) => <div key={i} className="h-14 animate-pulse rounded-md bg-neutral-50" />)}
           </div>
-        ) : erroLista ? (
-          <p className="mt-3 text-sm text-rose-600">{erroLista}</p>
         ) : (
           <>
-            {pendentes.length === 0 && <p className="mt-3 text-sm text-neutral-400">Nada agendado.</p>}
+            {/* Falhou ao reler: o que já estava na tela continua, com o aviso. */}
+            {erroLista && <p role="alert" className="mt-3 text-sm text-rose-600">{erroLista}</p>}
+            {proximas.length === 0 && !erroLista && <p className="mt-3 text-sm text-neutral-400">Nada agendado.</p>}
             <ul className="mt-2 divide-y divide-black/[0.05]">
-              {pendentes.map((item) => <Linha key={item.id} item={item} onCancelar={() => cancelar(item)} />)}
+              {proximas.map((item) => (envioInterrompido(item)
+                ? <Linha key={item.id} item={item} onMandarDeNovo={() => mandarDeNovo(item)} />
+                : <Linha key={item.id} item={item} onCancelar={() => cancelar(item)} />))}
             </ul>
+            {proximas.length === PROXIMAS && <p className="mt-2 text-xs text-neutral-400">Aparecem as {PROXIMAS} primeiras a sair.</p>}
             {anteriores.length > 0 && (
               <>
                 <h3 className="mt-5 text-xs font-medium text-neutral-400">Anteriores</h3>
                 <ul className="mt-1 divide-y divide-black/[0.05]">
-                  {anteriores.map((item) => <Linha key={item.id} item={item} />)}
+                  {anteriores.map((item) => <Linha key={item.id} item={item} onMandarDeNovo={() => mandarDeNovo(item)} />)}
                 </ul>
               </>
             )}
@@ -347,35 +362,38 @@ export default function Agendadas({ clinicaId }: Props) {
   );
 }
 
-function Linha({ item, onCancelar }: { item: Agendada; onCancelar?: () => void }) {
-  const status = STATUS[item.status];
-  const motivo = erroDeEnvio(item.erro);
-  const cancelavel = Boolean(onCancelar) && item.status === 'pendente';
+const ACAO_NO_CELULAR = 'mt-2 inline-flex h-10 items-center rounded-md border border-neutral-200 px-3 text-sm font-medium text-neutral-700 active:bg-neutral-50 sm:hidden';
+
+function Linha({ item, onCancelar, onMandarDeNovo }: { item: Agendada; onCancelar?: () => void; onMandarDeNovo?: () => void }) {
+  const interrompida = envioInterrompido(item);
+  const status = interrompida ? STATUS.falha : STATUS[item.status];
+  const motivo = interrompida ? 'O envio foi interrompido. Confira na conversa se a mensagem chegou.' : erroDeEnvio(item.erro);
+  const falhou = interrompida || item.status === 'falha';
+  const acao = onCancelar && item.status === 'pendente'
+    ? { rotulo: 'Cancelar', inteiro: 'Cancelar envio', fazer: onCancelar, classe: 'hover:text-rose-600' }
+    : onMandarDeNovo && falhou
+      ? { rotulo: 'Mandar de novo', inteiro: 'Mandar de novo', fazer: onMandarDeNovo, classe: 'hover:text-neutral-900' }
+      : null;
   return (
     <li className="py-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           {/* No celular o nome quebra em vez de cortar. */}
           <p className="break-words text-sm font-medium text-neutral-900 sm:truncate">{item.nome || formatarTelefone(item.telefone)}</p>
-          <p className="text-xs text-neutral-400">
-            {new Date(item.enviar_em).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
-          </p>
+          <p className="text-xs text-neutral-400">{quandoSai(item.enviar_em)}</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${status.classe}`}>{status.rotulo}</span>
-          {cancelavel && (
-            <button type="button" onClick={onCancelar} className="hidden text-xs text-neutral-400 hover:text-rose-600 sm:inline">Cancelar</button>
+          {acao && (
+            <button type="button" onClick={acao.fazer} className={`hidden text-xs text-neutral-400 sm:inline ${acao.classe}`}>{acao.rotulo}</button>
           )}
         </div>
       </div>
       <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-xs text-neutral-600">{item.texto}</p>
-      {motivo && <p className="mt-1 text-xs text-rose-600">{motivo}</p>}
-      {cancelavel && (
-        // Celular: ao lado do selo a ação teria 16px de altura; aqui embaixo ela tem 40px.
-        <button type="button" onClick={onCancelar} className="mt-2 inline-flex h-10 items-center rounded-md border border-neutral-200 px-3 text-sm font-medium text-neutral-700 active:bg-neutral-50 sm:hidden">
-          Cancelar envio
-        </button>
-      )}
+      {/* A que ainda vai ser refeita não é uma falha: o aviso fica na cor da espera. */}
+      {motivo && (falhou || item.status === 'pendente') && <p className={`mt-1 text-xs ${falhou ? 'text-rose-600' : 'text-amber-700'}`}>{motivo}</p>}
+      {/* Celular: ao lado do selo a ação teria 16px de altura; aqui embaixo ela tem 40px. */}
+      {acao && <button type="button" onClick={acao.fazer} className={ACAO_NO_CELULAR}>{acao.inteiro}</button>}
     </li>
   );
 }

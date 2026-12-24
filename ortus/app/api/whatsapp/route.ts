@@ -10,8 +10,9 @@ import { chaveTelefone } from '@/lib/whatsappTelefone';
 import { consultarLocal, desktopAtivo, lerSessaoLocal } from '@/lib/local/ponte';
 import { conteudoConfere, inicioDoBase64, tipoLimpo, tipoVerificavel } from '@/lib/assinaturaArquivo';
 import { ERRO_INTERNO, registrarFalha } from '@/lib/registro';
-import { ehAdminDaClinica, identificarChamador, temAcessoAClinica, type Chamador } from '@/lib/chamadorApi';
+import { ehAdminDaClinica, identificarChamador, temAcessoAClinica, temAlgumModulo, type Chamador } from '@/lib/chamadorApi';
 import { escritaBarrada } from '@/lib/escritaLiberada';
+import { lerTudo } from '@/lib/paginar';
 import { moduleForPath } from '@/lib/permissionPresets';
 import type { ModuleName } from '@/lib/types/permissions';
 
@@ -41,6 +42,8 @@ type Acesso = Permissoes & {
 const ARQUIVO_MAXIMO_BASE64 = 4_200_000;
 const cachePacientes = new Map<string, { em: number; mapa: Map<string, PacienteResumo> }>();
 const ESTADOS_DA_SESSAO = new Set(['desconectado', 'iniciando', 'qr', 'conectado', 'falha']);
+/** Por que as mensagens automáticas e agendadas estão esperando (services/whatsapp/lib/agendador.mjs). */
+const PAUSAS = new Set(['sem_sinal', 'sem_nuvem', 'login', 'permissao', 'consulta']);
 const LEITURAS = new Set(['conversas', 'mensagens', 'midia', 'resolver']);
 const ultimaFalha = new Map<string, number>();
 // O módulo que abre a tela /whatsapp (ROUTE_MODULE_MAP) é o mesmo que libera ler e enviar por esta rota.
@@ -85,19 +88,24 @@ function usuarioDoToken(token: string): string | null {
   }
 }
 
-/** Permissões no aplicativo de computador, pelo SQLite. null = sem vínculo com a clínica. */
-async function acessoPeloBancoLocal(token: string, clinicaId: string): Promise<Permissoes | null> {
+/** Permissões no aplicativo de computador, pelo SQLite. null = sem vínculo com a clínica; 'conferindo' = outra pessoa acabou de entrar. */
+async function acessoPeloBancoLocal(token: string, clinicaId: string): Promise<Permissoes | 'conferindo' | null> {
   if (!desktopAtivo()) return null;
   const sessao = await lerSessaoLocal();
-  if (!sessao?.user?.id) return null;
+  // `precisa_entrar`: a nuvem recusou este login (senha trocada, acesso encerrado).
+  if (!sessao?.user?.id || sessao.precisa_entrar) return null;
   const mesmoUsuario = token === sessao.access_token || usuarioDoToken(token) === sessao.user.id;
   if (!mesmoUsuario) return null;
+  // O que está no computador ainda é de quem usava antes (mesma regra de lib/local/rota.ts).
+  if (sessao.acesso_pronto === false) return 'conferindo';
 
-  const profs = await consultarLocal<{ id: number; nivel_acesso?: string | null; is_super_admin?: boolean | null }>('profissionais', {
+  const profs = await consultarLocal<{ id: number; nivel_acesso?: string | null; is_super_admin?: boolean | null; ativo?: boolean | null }>('profissionais', {
     filtros: [{ col: 'user_id', op: 'eq', valor: sessao.user.id }],
     limite: 1,
   });
   const prof = profs[0];
+  // Conta desligada pela clínica: a mesma regra de identificarChamador, no site.
+  if (prof?.ativo === false) return null;
   if (prof?.is_super_admin === true) return TUDO;
   if (prof) {
     const vinculos = await consultarLocal<{ convidado?: boolean | null }>('profissionais_clinicas', {
@@ -129,29 +137,17 @@ async function acessoPeloBancoLocal(token: string, clinicaId: string): Promise<P
   return null;
 }
 
-async function temModuloDoWhatsapp(chamador: Chamador, clinicaId: string) {
-  const { data, error } = await chamador.admin
-    .from('permissoes_modulos')
-    .select('pode_acessar')
-    .eq('profissional_id', chamador.prof.id)
-    .eq('clinica_id', clinicaId)
-    .eq('modulo', MODULO_DO_WHATSAPP)
-    .maybeSingle();
-  if (error) throw error;
-  return data?.pode_acessar === true;
-}
-
 async function exigirClinica(req: Request, clinicaIdPedido: string): Promise<{ negado: NextResponse } | Acesso> {
   const authHeader = req.headers.get('authorization') || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
-  if (!token) return negar(401, 'Não autenticado.');
+  if (!token) return negar(401, 'Sua sessão expirou. Entre de novo.');
   const clinicaId = chaveDaClinica(clinicaIdPedido);
   if (!clinicaId) return negar(400, 'Clínica inválida.');
 
   // No aplicativo o banco é o SQLite. A chave de administrador da nuvem não
   // vem no programa, então um fallback para ela derruba a tela do WhatsApp.
   if (desktopAtivo()) {
-    let permissoes: Permissoes | null;
+    let permissoes: Permissoes | 'conferindo' | null;
     try {
       permissoes = await acessoPeloBancoLocal(token, clinicaId);
     } catch (error) {
@@ -159,54 +155,52 @@ async function exigirClinica(req: Request, clinicaIdPedido: string): Promise<{ n
       return negar(503, 'Não foi possível confirmar a sessão neste computador.');
     }
     if (!permissoes) return negar(403, 'Sem permissão para esta clínica.');
+    if (permissoes === 'conferindo') return negar(503, 'Conferindo o seu acesso. Espere alguns segundos e tente de novo.');
     return { admin: null, clinicaId, ...permissoes };
   }
 
-  const chamador = await identificarChamador(req);
-  if (!chamador) return negar(401, 'Sessão inválida.');
-  // Administrador da clínica (regra de ehAdminDaClinica, a mesma do banco) enxerga todos os módulos, como na tela.
-  if (await ehAdminDaClinica(chamador, clinicaId)) return { admin: chamador.admin, clinicaId, ...TUDO };
-  if (!(await temAcessoAClinica(chamador, clinicaId))) return negar(403, 'Sem permissão para esta clínica.');
-  return {
-    admin: chamador.admin,
-    clinicaId,
-    podeConectar: false,
-    podeConversar: await temModuloDoWhatsapp(chamador, clinicaId),
-  };
+  try {
+    const chamador = await identificarChamador(req);
+    if (!chamador) return negar(401, 'Sua sessão expirou. Entre de novo.');
+    // Administrador da clínica (regra de ehAdminDaClinica, a mesma do banco) enxerga todos os módulos, como na tela.
+    if (await ehAdminDaClinica(chamador, clinicaId)) return { admin: chamador.admin, clinicaId, ...TUDO };
+    const podeConversar = await temAlgumModulo(chamador, clinicaId, [MODULO_DO_WHATSAPP]);
+    if (!podeConversar && !(await temAcessoAClinica(chamador, clinicaId))) return negar(403, 'Sem permissão para esta clínica.');
+    return { admin: chamador.admin, clinicaId, podeConectar: false, podeConversar };
+  } catch (error) {
+    await registrar('identificar', clinicaId, error);
+    return negar(503, ERRO_INTERNO);
+  }
 }
 
 async function pacientesPorTelefone(admin: Admin | null, clinicaId: string) {
   const cache = cachePacientes.get(clinicaId);
   if (cache && Date.now() - cache.em < 60_000) return cache.mapa;
   const mapa = new Map<string, PacienteResumo>();
-  if (!admin) {
-    const linhas = await consultarLocal<{ id: string; nome: string; telefone: string | null }>('pacientes', {
+  const linhas = await lerTudo<PacienteResumo & { telefone: string | null }>(async (de, ate) => {
+    if (admin) {
+      return admin
+        .from('pacientes')
+        .select('id, nome, telefone')
+        .eq('clinica_id', clinicaId)
+        .not('telefone', 'is', null)
+        .order('id')
+        .range(de, ate);
+    }
+    const data = await consultarLocal<PacienteResumo & { telefone: string | null }>('pacientes', {
       filtros: [
         { col: 'clinica_id', op: 'eq', valor: Number(clinicaId) },
         { col: 'telefone', op: 'notnull' },
       ],
-      limite: 5000,
+      ordem: [{ col: 'id', asc: true }],
+      limite: ate - de + 1,
+      offset: de,
     });
-    for (const p of linhas) {
-      const chave = chaveTelefone(p.telefone);
-      if (chave && !mapa.has(chave)) mapa.set(chave, { id: p.id, nome: p.nome });
-    }
-    cachePacientes.set(clinicaId, { em: Date.now(), mapa });
-    return mapa;
-  }
-  for (let inicio = 0; inicio < 20_000; inicio += 1000) {
-    const { data } = await admin
-      .from('pacientes')
-      .select('id, nome, telefone')
-      .eq('clinica_id', clinicaId)
-      .not('telefone', 'is', null)
-      .order('id')
-      .range(inicio, inicio + 999);
-    for (const p of data || []) {
-      const chave = chaveTelefone(p.telefone);
-      if (chave && !mapa.has(chave)) mapa.set(chave, { id: p.id, nome: p.nome });
-    }
-    if (!data || data.length < 1000) break;
+    return { data, error: null };
+  });
+  for (const p of linhas) {
+    const chave = chaveTelefone(p.telefone);
+    if (chave && !mapa.has(chave)) mapa.set(chave, { id: p.id, nome: p.nome });
   }
   cachePacientes.set(clinicaId, { em: Date.now(), mapa });
   return mapa;
@@ -237,6 +231,9 @@ function resumoDaSessao(dados: unknown, podeConectar: boolean) {
     nome: typeof d.nome === 'string' ? d.nome.slice(0, 120) : null,
     erro: fraseDoServico(d.erro) || (d.erro ? AVISOS_WHATSAPP.servico : null),
     agendador: d.agendador !== false,
+    religando: d.religando === true,
+    pausa: typeof d.pausa === 'string' && PAUSAS.has(d.pausa) ? d.pausa : null,
+    outro: d.outro === true,
   };
 }
 

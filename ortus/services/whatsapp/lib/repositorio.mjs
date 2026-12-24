@@ -14,7 +14,7 @@
  *   verificar(): Promise<void>      teste de saúde no boot (nuvem é no-op)
  *
  *   clinicaExiste(clinicaId) → boolean|null   null = sem banco neste processo
- *   clinica(clinicaId) → { nome, telefone }
+ *   clinica(clinicaId) → { nome, telefone, fuso_horario }
  *   configAutomacoes(clinicaId) → objeto|null
  *   aceitaEscrita(clinicaId) → boolean      false = modo de consulta: nada sai em nome dela
  *
@@ -22,22 +22,32 @@
  *   listarMensagens(clinicaId, chatId, limite) → mensagem[]
  *   listarConversas(clinicaId) → conversa[]
  *
- *   agendadasPendentes(clinicaId, agoraISO, limite)
- *   reservarAgendada(id) → boolean
- *   concluirAgendada(id, erro)
- *   reservarEnvio(clinicaId, chave, dados) → { id }|null
+ *   agendadasPendentes(clinicaId, agoraISO)
+ *   reservarAgendada(clinicaId, id) → boolean
+ *   concluirAgendada(id, { status, erro })
+ *   enviosDoTipo(clinicaId, tipo ou tipos, desdeISO) → { chave, status, erro, paciente_id, created_at, updated_at }[]
+ *   enviosDasConsultas(clinicaId, { id, created_at }[]) → os que dizem o horário delas (mesmo formato, mais texto)
+ *   contarEnvios(clinicaId, tipo, desdeISO) → number
+ *   reservarEnvio(clinicaId, chave, dados) → { id }|null   null = outro já tem
  *   concluirEnvio(id, erro)
+ *   soltarPresas(clinicaId, antesISO)       "enviando" antigo vira falha
+ *   outroComputador(clinicaId) → boolean    outro lugar também mandou nas últimas 24 h
  *
- *   agendamentosParaConfirmacao(clinicaId, desdeISO, ateISO, limite)
- *   agendamentosParaLembrete(clinicaId, deISO, ateISO, limite)
- *   agendamentosParaPosConsulta(clinicaId, deISO, ateISO, limite)
+ *   agendamentosParaConfirmacao(clinicaId, desdeISO, agoraISO)
+ *   agendamentosParaLembrete(clinicaId, deISO, ateISO)
+ *   agendamentosMudados(clinicaId, desdeISO, agoraISO) → sem o paciente, só `paciente_id`
+ *   agendamentosParaPosConsulta(clinicaId, deISO, ateISO)
  *   agendamentosParaRetorno(clinicaId, inicioISO)
- *   lembretesEnviados(clinicaId, agendamentoIds) → Set<string>
+ *   porEmDia()                              busca o que mudou na nuvem, onde há cópia própria; `false` = não conseguiu
+ *   agendamentoAgora(clinicaId, id) → { status, data_hora, paciente_id, updated_at }|null
+ *   lembretesEnviados(clinicaId, { id, data_hora }[], horasDaMarca) → Map<id, ms>   quando foi lembrada
  *   marcarLembrete(clinicaId, agendamentoId)
- *   pacientesParaAniversario(clinicaId)
+ *   aniversariantes(clinicaId, ['MM-DD'])
  *   pacientesPorIds(clinicaId, ids)
- *   chavesDeEnvio(clinicaId, tipo) → Set<string>
  *
+ * As duas reservas podem lançar um erro com `espere: true` e `motivo`
+ * ('sem_nuvem', 'login', 'permissao' ou 'consulta'): nada pode sair agora.
+ * As listas vêm inteiras. Quem limita é o agendador, depois de tirar o que já foi.
  * Os agendamentos vêm sempre normalizados como `{ ...agendamento, paciente }`.
  */
 

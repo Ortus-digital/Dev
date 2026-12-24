@@ -1,12 +1,10 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Loader2, Search } from 'lucide-react';
-import { dados as tabelas } from '@/lib/local/consulta';
-import { listar, modoDados } from '@/lib/local/cliente';
+import { buscarPacientes } from '@/lib/buscaPaciente';
 import { formatarTelefone } from '@/lib/whatsappTelefone';
-import { useCustomAlert } from '@/components/ui/CustomAlert';
-import { mensagemDeErro, type PacienteBusca } from './api';
+import type { PacienteBusca } from './api';
 
 type Props = {
   clinicaId: string;
@@ -15,82 +13,30 @@ type Props = {
   autoFocus?: boolean;
 };
 
+const NADA: PacienteBusca[] = [];
+
+/** Pacientes com telefone, por nome, telefone ou CPF. A busca é a mesma das outras telas (lib/buscaPaciente.ts). */
 export default function BuscaPaciente({ clinicaId, onEscolher, ignorar = [], autoFocus }: Props) {
-  const { showAlert } = useCustomAlert();
   const [termo, setTermo] = useState('');
-  const [resultados, setResultados] = useState<PacienteBusca[]>([]);
-  const [buscando, setBuscando] = useState(false);
-  const cacheLocal = useRef<{ clinicaId: string; pacientes: PacienteBusca[] } | null>(null);
-
-  // O SQLite local não tem OR/embeds: listamos os pacientes com telefone da
-  // clínica uma vez e filtramos nome ou telefone no cliente.
-  async function buscarNoBancoLocal(busca: string): Promise<PacienteBusca[]> {
-    if (!cacheLocal.current || cacheLocal.current.clinicaId !== clinicaId) {
-      const pacientes = await listar<PacienteBusca>('pacientes', {
-        filtros: [
-          { col: 'clinica_id', op: 'eq', valor: Number(clinicaId) },
-          { col: 'telefone', op: 'notnull' },
-        ],
-        ordem: [{ col: 'nome', asc: true }],
-      });
-      cacheLocal.current = {
-        clinicaId,
-        pacientes: pacientes.map((p) => ({ id: p.id, nome: p.nome, telefone: p.telefone })),
-      };
-    }
-
-    const trechoNome = busca.toLowerCase();
-    const digitos = busca.replace(/\D/g, '');
-    return cacheLocal.current.pacientes
-      .filter((paciente) => {
-        if (String(paciente.nome || '').toLowerCase().includes(trechoNome)) return true;
-        if (digitos.length < 2) return false;
-        return (paciente.telefone || '').replace(/\D/g, '').includes(digitos);
-      })
-      .slice(0, 12);
-  }
+  const [resposta, setResposta] = useState<{ termo: string; lista: PacienteBusca[]; falhou: boolean }>({ termo: '', lista: NADA, falhou: false });
+  const busca = termo.trim();
 
   useEffect(() => {
-    const busca = termo.trim();
-    if (busca.length < 2) {
-      setResultados([]);
-      return;
-    }
-    let cancelado = false;
-    setBuscando(true);
-    const timer = window.setTimeout(async () => {
-      if (await modoDados() === 'local') {
-        try {
-          const encontrados = await buscarNoBancoLocal(busca);
-          if (cancelado) return;
-          setResultados(encontrados);
-        } catch (err) {
-          if (cancelado) return;
-          setResultados([]);
-          showAlert('Erro ao buscar pacientes: ' + mensagemDeErro(err, 'banco local indisponível.'), { type: 'error' });
-        }
-        if (!cancelado) setBuscando(false);
-        return;
-      }
-
-      const { data } = await tabelas.from('pacientes')
-        .select('id, nome, telefone')
-        .eq('clinica_id', clinicaId)
-        .not('telefone', 'is', null)
-        .ilike('nome', `%${busca.replace(/[%_]/g, '')}%`)
-        .order('nome')
-        .limit(12);
-      if (cancelado) return;
-      setResultados((data || []) as PacienteBusca[]);
-      setBuscando(false);
+    if (busca.length < 2) return;
+    let vale = true;
+    const timer = window.setTimeout(() => {
+      buscarPacientes({ termo: busca, clinicaIds: [clinicaId], limite: 12, comTelefone: true })
+        .then((lista) => ({ lista: lista as PacienteBusca[], falhou: false }), () => ({ lista: NADA, falhou: true }))
+        .then((r) => { if (vale) setResposta({ termo: busca, ...r }); });
     }, 250);
     return () => {
-      cancelado = true;
+      vale = false;
       window.clearTimeout(timer);
     };
-  }, [termo, clinicaId]);
+  }, [busca, clinicaId]);
 
-  const visiveis = resultados.filter((p) => !ignorar.includes(p.id));
+  const buscando = busca.length >= 2 && resposta.termo !== busca;
+  const visiveis = resposta.lista.filter((p) => !ignorar.includes(p.id));
 
   return (
     <div className="relative">
@@ -100,15 +46,21 @@ export default function BuscaPaciente({ clinicaId, onEscolher, ignorar = [], aut
           value={termo}
           onChange={(e) => setTermo(e.target.value)}
           autoFocus={autoFocus}
-          aria-label="Buscar paciente pelo nome"
-          placeholder="Buscar paciente pelo nome"
+          // Procurar não é preencher: fechar o popup com um termo aqui não perde nada.
+          data-sem-rascunho
+          aria-label="Buscar paciente"
+          placeholder="Buscar por nome, telefone ou CPF"
           className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-neutral-400"
         />
         {buscando && <Loader2 size={14} className="shrink-0 animate-spin text-neutral-400" />}
       </div>
-      {termo.trim().length >= 2 && !buscando && (
+      {busca.length >= 2 && !buscando && (
         <div className="mt-1 max-h-60 overflow-y-auto rounded-md border border-neutral-200 bg-white">
-          {visiveis.length === 0 && <p className="px-3 py-2.5 text-sm text-neutral-400">Nenhum paciente com telefone encontrado.</p>}
+          {resposta.falhou ? (
+            <p role="alert" className="px-3 py-2.5 text-sm text-rose-600">Não foi possível buscar. Confira a internet e tente de novo.</p>
+          ) : visiveis.length === 0 && (
+            <p className="px-3 py-2.5 text-sm text-neutral-400">Nenhum paciente com telefone encontrado.</p>
+          )}
           {visiveis.map((paciente) => (
             <button
               key={paciente.id}

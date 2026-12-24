@@ -18,9 +18,11 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { useCustomAlert } from '@/components/ui/CustomAlert';
 import Modal from '@/components/ui/Modal';
 import { carregarTemplatesComunicacao, montarMensagemTemplate } from '@/lib/comunicacao';
 import type { TemplateComunicacao } from '@/lib/configDefaults';
+import { useRascunho } from '@/lib/rascunhos';
 import { formatarTelefone } from '@/lib/whatsappTelefone';
 import { tipoVerificavel } from '@/lib/assinaturaArquivo';
 import BuscaPaciente from './BuscaPaciente';
@@ -57,6 +59,11 @@ type Props = {
 };
 
 type ChatAvulso = { id: string; nome: string; telefone: string | null; paciente: { id: string; nome: string } | null };
+
+/** O que foi escrito e ainda não enviado, por conversa: o texto de um paciente nunca aparece no campo de outro. */
+type Textos = Record<string, string>;
+const semTextos = (): Textos => ({});
+const nadaEscrito = (textos: Textos) => Object.keys(textos).length === 0;
 
 function hora(ms: number) {
   return ms ? new Date(ms).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '';
@@ -107,15 +114,17 @@ function Confirmacao({ ack }: { ack: number | null }) {
 }
 
 export default function Conversas({ clinicaId, clinicaNome, rascunho, onRascunhoUsado, onConversaAberta }: Props) {
+  const { showAlert } = useCustomAlert();
   const [conversas, setConversas] = useState<Conversa[]>([]);
   const [carregando, setCarregando] = useState(true);
+  const [erroLista, setErroLista] = useState('');
   const [filtro, setFiltro] = useState('');
   const [soNaoLidas, setSoNaoLidas] = useState(false);
   const [chatId, setChatId] = useState<string | null>(null);
   const [avulso, setAvulso] = useState<ChatAvulso | null>(null);
   const [mensagens, setMensagens] = useState<Mensagem[]>([]);
   const [carregandoChat, setCarregandoChat] = useState(false);
-  const [texto, setTexto] = useState('');
+  const [textos, guardarTextos] = useRascunho<Textos>(`whatsapp:conversas:${clinicaId}`, semTextos, nadaEscrito);
   const [arquivo, setArquivo] = useState<File | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [erro, setErro] = useState('');
@@ -132,7 +141,15 @@ export default function Conversas({ clinicaId, clinicaNome, rascunho, onRascunho
   const chatAberto = useRef<string | null>(null);
   const ultimoTotal = useRef(0);
   const versaoMensagens = useRef(0);
+  const textosAtuais = useRef(textos);
   chatAberto.current = chatId;
+  const texto = (chatId && textos[chatId]) || '';
+
+  const escrever = useCallback((id: string, novo: string) => {
+    const { [id]: _anterior, ...outros } = textosAtuais.current;
+    textosAtuais.current = novo ? { ...outros, [id]: novo } : outros;
+    guardarTextos(textosAtuais.current);
+  }, [guardarTextos]);
 
   const aplicarMensagens = useCallback((id: string, lista: Mensagem[], versao: number) => {
     if (versao !== versaoMensagens.current || chatAberto.current !== id) return;
@@ -158,13 +175,27 @@ export default function Conversas({ clinicaId, clinicaNome, rascunho, onRascunho
 
   useEffect(() => {
     let ativo = true;
+    let ocupado = false;
+    let falhas = 0;
     const ciclo = async () => {
+      // Internet lenta: sem esperar a volta anterior, os pedidos se empilhariam. Janela escondida não precisa atualizar.
+      if (ocupado || document.visibilityState === 'hidden') return;
+      ocupado = true;
       try {
         await carregarConversas();
         const aberto = chatAberto.current;
         if (aberto) await carregarMensagens(aberto);
-      } catch {
-        if (ativo) setCarregando(false);
+        falhas = 0;
+        if (ativo) setErroLista('');
+      } catch (err) {
+        falhas += 1;
+        // Uma falha solta passa sozinha na volta seguinte.
+        if (ativo && falhas >= 2) {
+          setCarregando(false);
+          setErroLista(mensagemDeErro(err, 'Não foi possível atualizar as conversas.'));
+        }
+      } finally {
+        ocupado = false;
       }
     };
     void ciclo();
@@ -197,13 +228,16 @@ export default function Conversas({ clinicaId, clinicaNome, rascunho, onRascunho
     setRespostasAbertas(false);
     ultimoTotal.current = 0;
     setCarregandoChat(true);
+    let falha = '';
     try {
       await carregarMensagens(id);
     } catch (err) {
-      setErro(mensagemDeErro(err, 'Não foi possível abrir a conversa.'));
-    } finally {
-      setCarregandoChat(false);
+      falha = mensagemDeErro(err, 'Não foi possível abrir a conversa.');
     }
+    // Já foi para outra conversa: o resultado desta não diz nada sobre ela.
+    if (chatAberto.current !== id) return;
+    if (falha) setErro(falha);
+    setCarregandoChat(false);
   }, [carregarMensagens]);
 
   const abrirPorTelefone = useCallback(async (telefone: string, paciente: PacienteBusca | null) => {
@@ -214,6 +248,7 @@ export default function Conversas({ clinicaId, clinicaNome, rascunho, onRascunho
       telefone,
       paciente: paciente?.id ? { id: paciente.id, nome: paciente.nome } : null,
     });
+    return id;
   }, [abrirConversa, clinicaId]);
 
   useEffect(() => {
@@ -225,12 +260,14 @@ export default function Conversas({ clinicaId, clinicaNome, rascunho, onRascunho
         ? { id: rascunho.pacienteId || '', nome: rascunho.nome, telefone: rascunho.telefone }
         : null,
     )
-      .then(() => {
-        setTexto(rascunho.texto);
+      .then((id) => {
+        // O que já estava escrito para esta pessoa continua, com a mensagem pronta embaixo.
+        const escrito = textosAtuais.current[id] || '';
+        if (rascunho.texto && !escrito.includes(rascunho.texto)) escrever(id, escrito ? `${escrito}\n${rascunho.texto}` : rascunho.texto);
         window.setTimeout(() => campoRef.current?.focus(), 50);
       })
       .catch((err) => setErro(mensagemDeErro(err, 'Não foi possível abrir a conversa.')));
-  }, [rascunho, onRascunhoUsado, abrirPorTelefone]);
+  }, [rascunho, onRascunhoUsado, abrirPorTelefone, escrever]);
 
   useEffect(() => {
     const el = listaRef.current;
@@ -281,6 +318,9 @@ export default function Conversas({ clinicaId, clinicaNome, rascunho, onRascunho
     if ((!corpo && !arquivo) || !chatId || enviando) return;
     setEnviando(true);
     setErro('');
+    const inicio = Date.now();
+    // Saiu: o campo esvazia, a não ser que a pessoa já tenha escrito outra coisa.
+    const esvaziar = () => { if ((textosAtuais.current[chatId] || '').trim() === corpo) escrever(chatId, ''); };
     const otimista: Mensagem = {
       id: `local-${Date.now()}`,
       chatId,
@@ -297,25 +337,29 @@ export default function Conversas({ clinicaId, clinicaNome, rascunho, onRascunho
       const anexo = arquivo
         ? { mimetype: arquivo.type || 'application/octet-stream', data: await lerBase64(arquivo), nome: arquivo.name }
         : null;
-      const aberta = conversas.find((item) => item.id === chatId) || avulso;
       const resposta = await chamarWhatsapp<{ ok?: boolean; chatId?: string }>('/api/whatsapp', {
         clinicaId,
         acao: 'enviar',
         chatId,
-        telefone: aberta?.telefone || null,
+        // O número da lista já vem com o código do país; o digitado, não.
+        telefone: conversa?.telefone ? `+${conversa.telefone}` : avulso?.telefone || null,
         texto: corpo,
         arquivo: anexo,
       });
       const aberto = resposta.chatId || chatId;
-      if (aberto !== chatId) {
-        chatAberto.current = aberto;
-        setChatId(aberto);
-        setAvulso((item) => (item ? { ...item, id: aberto } : item));
+      esvaziar();
+      // A pessoa pode ter ido para outra conversa enquanto esta mensagem saía.
+      if (chatAberto.current === chatId) {
+        if (aberto !== chatId) {
+          chatAberto.current = aberto;
+          setChatId(aberto);
+          setAvulso((item) => (item ? { ...item, id: aberto } : item));
+        }
+        setArquivo(null);
+        // Já saiu: se a releitura falhar, a próxima volta traz. Tratar como erro de envio faria a pessoa mandar de novo.
+        await carregarMensagens(aberto).catch(() => {});
       }
-      setTexto('');
-      setArquivo(null);
-      await carregarMensagens(aberto);
-      void carregarConversas();
+      void carregarConversas().catch(() => {});
     } catch (err) {
       const mensagem = mensagemDeErro(err, 'Não foi possível enviar.');
       let apareceu = false;
@@ -324,18 +368,24 @@ export default function Conversas({ clinicaId, clinicaNome, rascunho, onRascunho
         const lista = await chamarWhatsapp<Mensagem[]>(urlWhatsapp(clinicaId, { acao: 'mensagens', chat: chatId, lida }));
         if (Array.isArray(lista)) {
           aplicarMensagens(chatId, lista, versaoMensagens.current);
-          apareceu = lista.some((item) => item.deMim && item.texto === corpo && Date.now() - item.em < 20000);
+          apareceu = lista.some((item) => item.deMim && item.texto === corpo && item.temMidia === Boolean(arquivo) && item.em > inicio - 20_000);
         }
       } catch {
         // Mantém a conversa que já estava na tela.
       }
+      const aindaAqui = chatAberto.current === chatId;
       if (apareceu) {
-        setTexto('');
-        setArquivo(null);
-        setErro('');
-      } else {
+        esvaziar();
+        if (aindaAqui) {
+          setArquivo(null);
+          setErro('');
+        }
+      } else if (aindaAqui) {
         setMensagens((atual) => atual.filter((item) => item.id !== otimista.id));
         setErro(mensagem);
+      } else {
+        // O texto continua na conversa dela, esperando.
+        void showAlert(`A mensagem para ${nomeAtual} não saiu. ${mensagem}`, { type: 'warning' });
       }
     } finally {
       setEnviando(false);
@@ -366,7 +416,7 @@ export default function Conversas({ clinicaId, clinicaNome, rascunho, onRascunho
       paciente_nome: primeiroNome(atual?.paciente?.nome || atual?.nome),
       clinica_nome: clinicaNome,
     }).replace(/\{\{[^}]+\}\}/g, '').replace(/[ ]{2,}/g, ' ').replace(/\s+([,!.?])/g, '$1').trim();
-    setTexto((anterior) => (anterior.trim() ? `${anterior}\n${textoPronto}` : textoPronto));
+    if (chatId) escrever(chatId, texto.trim() ? `${texto}\n${textoPronto}` : textoPronto);
     setRespostasAbertas(false);
     window.setTimeout(() => campoRef.current?.focus(), 30);
   }
@@ -435,7 +485,8 @@ export default function Conversas({ clinicaId, clinicaNome, rascunho, onRascunho
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-2">
           {carregando && <div className="flex justify-center py-8 text-neutral-400"><Loader2 size={18} className="animate-spin" /></div>}
-          {!carregando && visiveis.length === 0 && (
+          {erroLista && <p role="alert" className="px-4 py-3 text-xs text-rose-600">{erroLista} O Ortus tenta de novo sozinho.</p>}
+          {!carregando && !erroLista && visiveis.length === 0 && (
             <p className="px-4 py-6 text-sm text-neutral-400">{filtro || soNaoLidas ? 'Nenhuma conversa encontrada.' : 'Nenhuma conversa ainda.'}</p>
           )}
           {visiveis.map((item) => {
@@ -458,7 +509,9 @@ export default function Conversas({ clinicaId, clinicaNome, rascunho, onRascunho
                   </span>
                   <span className="mt-0.5 flex items-center justify-between gap-2">
                     <span className="truncate text-[13px] text-neutral-500">
-                      {item.ultimaDeMim ? 'Você: ' : ''}{item.ultima || (item.grupo ? 'Grupo' : 'Conversa')}
+                      {textos[item.id] && item.id !== chatId
+                        ? <><span className="font-medium text-amber-700">Não enviada: </span>{textos[item.id]}</>
+                        : <>{item.ultimaDeMim ? 'Você: ' : ''}{item.ultima || (item.grupo ? 'Grupo' : 'Conversa')}</>}
                     </span>
                     {item.naoLidas > 0 && (
                       <span className="flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-[#c8f053] px-1 text-[10px] font-bold text-neutral-900">
@@ -518,7 +571,7 @@ export default function Conversas({ clinicaId, clinicaNome, rascunho, onRascunho
               {carregandoChat && mensagens.length === 0 && (
                 <div className="flex justify-center py-8 text-neutral-500"><Loader2 size={18} className="animate-spin" /></div>
               )}
-              {!carregandoChat && mensagens.length === 0 && (
+              {!carregandoChat && !erro && mensagens.length === 0 && (
                 <p className="mx-auto mt-8 max-w-xs rounded-lg bg-white/80 px-4 py-3 text-center text-sm text-neutral-500 shadow-sm">Nenhuma mensagem ainda. Escreva a primeira abaixo.</p>
               )}
               <div className="mx-auto flex max-w-3xl flex-col gap-1">
@@ -654,7 +707,7 @@ export default function Conversas({ clinicaId, clinicaNome, rascunho, onRascunho
                 <textarea
                   ref={campoRef}
                   value={texto}
-                  onChange={(e) => setTexto(e.target.value)}
+                  onChange={(e) => escrever(chatId, e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey && window.matchMedia('(pointer: fine)').matches) {
                       e.preventDefault();
@@ -688,7 +741,7 @@ export default function Conversas({ clinicaId, clinicaNome, rascunho, onRascunho
         )}
       </section>
 
-      <Modal open={novaAberta} onClose={() => setNovaAberta(false)} maxWidth="md" panelClassName="rounded-2xl bg-white">
+      <Modal open={novaAberta} onClose={() => setNovaAberta(false)} perguntarAoFechar={Boolean(telefoneNovo.trim())} maxWidth="md" panelClassName="rounded-2xl bg-white">
         <div className="min-h-0 space-y-4 overflow-y-auto p-5">
           <div className="pr-8">
             <h2 className="text-base font-semibold text-neutral-900">Nova conversa</h2>

@@ -1,21 +1,33 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarCheck, Cake, Clock, HeartHandshake, Loader2, RotateCcw } from 'lucide-react';
 import Switch from '@/components/ui/Switch';
 import CampoHora from '@/components/ui/CampoHora';
-import { carregarConfig, salvarConfig } from '@/lib/configClinica';
+import { carregarConfigComErro, mensagemErroConfig, salvarConfig } from '@/lib/configClinica';
+import { useRascunho } from '@/lib/rascunhos';
 import {
   AUTOMACOES_PADRAO,
   CHAVE_AUTOMACOES_WHATSAPP,
   VARIAVEIS_WHATSAPP,
   aplicarVariaveisWhatsapp,
+  juntarAutomacoes,
   normalizarAutomacoes,
   type AutomacoesWhatsapp,
   type TipoAutomacao,
 } from '@/lib/whatsappAutomacoes';
 
-type Props = { clinicaId: string; clinicaNome: string };
+type Props = {
+  clinicaId: string;
+  clinicaNome: string;
+  /** Só o administrador da clínica grava: os outros veem o que está ligado. */
+  podeMudar: boolean;
+};
+
+/** Mudanças ainda não salvas, e a partir de que configuração foram feitas. Ficam se a pessoa for a outra aba e voltar. */
+type Rascunho = { salvo: string; config: AutomacoesWhatsapp } | null;
+const semRascunho = (): Rascunho => null;
+const nadaMudou = (r: Rascunho) => !r || JSON.stringify(r.config) === r.salvo;
 
 const ROTULO = 'mb-1.5 block text-xs font-medium text-neutral-500';
 // Etiqueta de variável: 40px de toque no celular, compacta no computador.
@@ -38,41 +50,79 @@ const CARTOES: { tipo: TipoAutomacao; titulo: string; descricao: string; icone: 
 ];
 
 function CampoNumero({ valor, onChange, min, max, sufixo }: { valor: number; onChange: (v: number) => void; min: number; max: number; sufixo: string }) {
+  /** O que está sendo digitado: apagar para escrever outro número não pode virar 1 no meio do caminho. */
+  const [texto, setTexto] = useState<string | null>(null);
+  const antes = useRef(valor);
+  const dentro = (n: number) => Math.min(max, Math.max(min, Math.trunc(n)));
   return (
     <label className="flex h-10 items-center gap-2 rounded-md border border-neutral-200 bg-white px-3 text-sm">
       <input
         type="number"
         min={min}
         max={max}
-        value={valor}
-        onChange={(e) => onChange(Math.min(max, Math.max(min, Number(e.target.value) || min)))}
-        className="w-12 bg-transparent text-neutral-900 outline-none"
+        value={texto ?? valor}
+        onFocus={() => { antes.current = valor; }}
+        onChange={(e) => {
+          const n = Number(e.target.value);
+          setTexto(e.target.value);
+          if (n >= min && n <= max) onChange(dentro(n));
+        }}
+        onBlur={() => {
+          // Fora do limite vai para o mais perto; vazio volta ao que era.
+          if (texto !== null) onChange(texto.trim() ? dentro(Number(texto)) : antes.current);
+          setTexto(null);
+        }}
+        className="w-12 bg-transparent text-neutral-900 outline-none disabled:text-neutral-500"
       />
       <span className="text-neutral-500">{sufixo}</span>
     </label>
   );
 }
 
-export default function Automacoes({ clinicaId, clinicaNome }: Props) {
-  const [config, setConfig] = useState<AutomacoesWhatsapp | null>(null);
-  const [salvo, setSalvo] = useState('');
+export default function Automacoes({ clinicaId, clinicaNome, podeMudar }: Props) {
+  /** O que está gravado, em JSON. null = ainda não leu. */
+  const [salvo, setSalvo] = useState<string | null>(null);
+  const [erroLeitura, setErroLeitura] = useState('');
+  const [rascunho, setRascunho, limparRascunho] = useRascunho<Rascunho>(`whatsapp:automaticas:${clinicaId}`, semRascunho, nadaMudou);
   const [salvando, setSalvando] = useState(false);
   const [aviso, setAviso] = useState('');
   const campos = useRef<Partial<Record<TipoAutomacao, HTMLTextAreaElement | null>>>({});
 
-  useEffect(() => {
-    let cancelado = false;
-    setConfig(null);
-    carregarConfig<unknown>(clinicaId, CHAVE_AUTOMACOES_WHATSAPP, undefined, null).then((valor) => {
-      if (cancelado) return;
-      const normalizado = normalizarAutomacoes(valor);
-      setConfig(normalizado);
-      setSalvo(JSON.stringify(normalizado));
-    });
-    return () => { cancelado = true; };
-  }, [clinicaId]);
+  const ler = useCallback(
+    async () => JSON.stringify(normalizarAutomacoes(await carregarConfigComErro<unknown>(clinicaId, CHAVE_AUTOMACOES_WHATSAPP, null))),
+    [clinicaId],
+  );
+  const carregar = useCallback(async () => {
+    setErroLeitura('');
+    try {
+      setSalvo(await ler());
+    } catch (err) {
+      // Sem ler não mostra o padrão: salvar por cima desligaria o que a clínica deixou ligado.
+      setErroLeitura(mensagemErroConfig(err));
+    }
+  }, [ler]);
 
-  if (!config) {
+  useEffect(() => { void carregar(); }, [carregar]);
+
+  const config = useMemo<AutomacoesWhatsapp | null>(() => {
+    if (salvo === null) return null;
+    const gravada = JSON.parse(salvo) as AutomacoesWhatsapp;
+    // Outra pessoa salvou enquanto este rascunho esperava: valem as partes que cada uma mudou.
+    return rascunho ? juntarAutomacoes(JSON.parse(rascunho.salvo) as AutomacoesWhatsapp, rascunho.config, gravada) : gravada;
+  }, [salvo, rascunho]);
+
+  if (erroLeitura) {
+    return (
+      <div className="mx-auto w-full max-w-3xl rounded-[1.25rem] border border-black/[0.06] bg-white p-4">
+        <p role="alert" className="text-sm text-rose-600">{erroLeitura}</p>
+        <button type="button" onClick={() => void carregar()} className="mt-3 inline-flex h-10 items-center rounded-md border border-neutral-200 px-4 text-sm font-medium text-neutral-800 hover:bg-neutral-50">
+          Tentar de novo
+        </button>
+      </div>
+    );
+  }
+
+  if (!config || salvo === null) {
     return (
       <div aria-busy="true" aria-label="Carregando as automações" className="mx-auto w-full max-w-3xl space-y-3 pb-4">
         {Array.from({ length: 4 }).map((_, i) => (
@@ -84,9 +134,13 @@ export default function Automacoes({ clinicaId, clinicaNome }: Props) {
 
   const alterado = JSON.stringify(config) !== salvo;
 
-  function atualizar<T extends TipoAutomacao>(tipo: T, parcial: Partial<AutomacoesWhatsapp[T]>) {
-    setConfig((atual) => (atual ? { ...atual, [tipo]: { ...atual[tipo], ...parcial } } : atual));
+  function mudar(nova: AutomacoesWhatsapp) {
+    setRascunho({ salvo: salvo!, config: nova });
     setAviso('');
+  }
+
+  function atualizar<T extends TipoAutomacao>(tipo: T, parcial: Partial<AutomacoesWhatsapp[T]>) {
+    mudar({ ...config!, [tipo]: { ...config![tipo], ...parcial } });
   }
 
   function alternar(tipo: TipoAutomacao, ativo: boolean) {
@@ -112,34 +166,51 @@ export default function Automacoes({ clinicaId, clinicaNome }: Props) {
   }
 
   async function salvar() {
-    if (!config) return;
+    if (!config || salvando) return;
+    const semTexto = CARTOES.find(({ tipo }) => config[tipo].ativo && !config[tipo].texto.trim());
+    if (semTexto) {
+      setAviso(`Escreva o texto de ${semTexto.titulo} ou desligue essa mensagem.`);
+      return;
+    }
     setSalvando(true);
     try {
-      await salvarConfig(clinicaId, CHAVE_AUTOMACOES_WHATSAPP, config);
-      setSalvo(JSON.stringify(config));
+      // Lê de novo antes de gravar: a configuração é uma só, e a outra pessoa pode ter mudado outra mensagem.
+      const gravada = await ler();
+      const nova = juntarAutomacoes(JSON.parse(salvo!) as AutomacoesWhatsapp, config, JSON.parse(gravada) as AutomacoesWhatsapp);
+      await salvarConfig(clinicaId, CHAVE_AUTOMACOES_WHATSAPP, nova);
+      setSalvo(JSON.stringify(nova));
+      limparRascunho();
       setAviso('Automações salvas.');
-    } catch (e) {
-      setAviso(e instanceof Error && e.message ? e.message : 'Não foi possível salvar.');
+    } catch (err) {
+      setAviso(mensagemErroConfig(err));
     } finally {
       setSalvando(false);
     }
   }
 
+  const { inicio, fim } = config.janela;
+
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-3 pb-4 lg:pb-6">
+    // Quem não administra vê o que está ligado; os campos ficam parados.
+    <fieldset disabled={!podeMudar} className="mx-auto w-full min-w-0 max-w-3xl space-y-3 pb-4 lg:pb-6">
+      {!podeMudar && <p className="rounded-xl bg-neutral-100 px-3 py-2 text-xs text-neutral-600">Só o administrador da clínica muda as mensagens automáticas.</p>}
       <section className="rounded-[1.25rem] border border-black/[0.06] bg-white p-4">
         <h2 className="text-base font-semibold text-neutral-900">Horário de envio</h2>
         <p className="mt-0.5 text-xs text-neutral-500">As automações só saem dentro deste horário. O que cair fora espera o próximo horário permitido.</p>
+        <p className="mt-1 text-xs text-neutral-500">Se a consulta mudar de horário depois da confirmação ou do lembrete, o paciente recebe outra mensagem com o horário novo.</p>
         <div className="mt-3 grid max-w-xs grid-cols-2 gap-2">
           <div>
             <p className={ROTULO}>De</p>
-            <CampoHora value={config.janela.inicio} onChange={(inicio) => setConfig({ ...config, janela: { ...config.janela, inicio } })} passo={15} />
+            <CampoHora value={inicio} onChange={(v) => mudar({ ...config, janela: { ...config.janela, inicio: v } })} passo={15} disabled={!podeMudar} />
           </div>
           <div>
             <p className={ROTULO}>Até</p>
-            <CampoHora value={config.janela.fim} onChange={(fim) => setConfig({ ...config, janela: { ...config.janela, fim } })} passo={15} />
+            <CampoHora value={fim} onChange={(v) => mudar({ ...config, janela: { ...config.janela, fim: v } })} passo={15} disabled={!podeMudar} />
           </div>
         </div>
+        {fim <= inicio && fim !== '00:00' && (
+          <p className="mt-2 text-xs text-amber-700">Este horário passa da meia-noite: as mensagens também saem de madrugada.</p>
+        )}
       </section>
 
       {CARTOES.map(({ tipo, titulo, descricao, icone: Icone, consulta }) => {
@@ -155,7 +226,7 @@ export default function Automacoes({ clinicaId, clinicaNome }: Props) {
                 <p className="mt-0.5 text-xs text-neutral-500">{descricao}</p>
               </div>
               {/* O desenho da chave tem 20px de altura; no toque ela ganha área de 44px. */}
-              <Switch checked={regra.ativo} onChange={(v) => alternar(tipo, v)} className="alvo-toque">
+              <Switch checked={regra.ativo} onChange={(v) => alternar(tipo, v)} disabled={!podeMudar} className="alvo-toque">
                 <span className="sr-only">{regra.ativo ? `Desligar ${titulo}` : `Ligar ${titulo}`}</span>
               </Switch>
             </div>
@@ -177,7 +248,7 @@ export default function Automacoes({ clinicaId, clinicaNome }: Props) {
                 {tipo === 'aniversario' && (
                   <div className="flex flex-wrap items-center gap-2 text-sm text-neutral-600">
                     Enviar às
-                    <div className="w-28"><CampoHora value={config.aniversario.hora} onChange={(hora) => atualizar('aniversario', { hora })} passo={15} /></div>
+                    <div className="w-28"><CampoHora value={config.aniversario.hora} onChange={(hora) => atualizar('aniversario', { hora })} passo={15} disabled={!podeMudar} /></div>
                   </div>
                 )}
                 {tipo === 'retorno' && (
@@ -196,9 +267,9 @@ export default function Automacoes({ clinicaId, clinicaNome }: Props) {
                     onChange={(e) => atualizar(tipo, { texto: e.target.value })}
                     rows={3}
                     aria-label={`Texto de ${titulo}`}
-                    className="w-full resize-y rounded-md border border-neutral-200 bg-white px-3 py-2 text-sm leading-5 outline-none focus:border-neutral-400"
+                    className="w-full resize-y rounded-md border border-neutral-200 bg-white px-3 py-2 text-sm leading-5 outline-none focus:border-neutral-400 disabled:bg-neutral-50 disabled:text-neutral-500"
                   />
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {podeMudar && <div className="mt-1.5 flex flex-wrap gap-1.5">
                     {VARIAVEIS_WHATSAPP.filter((v) => consulta || !v.soConsulta).map((v) => (
                       <button
                         key={v.chave}
@@ -218,7 +289,7 @@ export default function Automacoes({ clinicaId, clinicaNome }: Props) {
                         Restaurar texto
                       </button>
                     )}
-                  </div>
+                  </div>}
                 </div>
 
                 <div className="rounded-xl bg-neutral-50 px-3 py-2.5">
@@ -234,7 +305,7 @@ export default function Automacoes({ clinicaId, clinicaNome }: Props) {
       })}
 
       {/* A casca do celular já reserva o espaço da barra flutuante: o botão fica no fim da área de rolagem. */}
-      <div className="sticky bottom-2 flex items-center justify-end gap-3">
+      {podeMudar && <div className="sticky bottom-2 flex items-center justify-end gap-3">
         {aviso && <span role="status" className="rounded-full bg-white px-3 py-1 text-xs text-neutral-600 shadow-sm">{aviso}</span>}
         <button
           type="button"
@@ -245,7 +316,7 @@ export default function Automacoes({ clinicaId, clinicaNome }: Props) {
           {salvando && <Loader2 size={15} className="animate-spin" />}
           Salvar automações
         </button>
-      </div>
-    </div>
+      </div>}
+    </fieldset>
   );
 }

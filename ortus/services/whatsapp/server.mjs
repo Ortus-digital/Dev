@@ -2,8 +2,12 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { criarAgendador } from './lib/agendador.mjs';
+import { FRASE_INTERROMPIDO, QUEDA_DO_NAVEGADOR, digitosTelefone } from './lib/regras.mjs';
+import { criarReligacao } from './lib/religacao.mjs';
 import { criarRepositorio } from './lib/repositorio.mjs';
 
 const require = createRequire(import.meta.url);
@@ -39,7 +43,6 @@ const CHROME_EXPLICITO = process.env.PUPPETEER_EXECUTABLE_PATH || '';
 const CHROME = CHROME_EXPLICITO && !CHROME_EXPLICITO.includes('cursor-sandbox-cache') && existsSync(CHROME_EXPLICITO)
   ? CHROME_EXPLICITO
   : undefined;
-const FUSO = 'America/Sao_Paulo';
 const CORPO_MAXIMO = 64_000;
 const CORPO_MAXIMO_MIDIA = 6_000_000;
 // Cada sessão é um Chromium aberto. O teto protege a máquina, e com ela o
@@ -60,6 +63,9 @@ if (!AGENDADOR_ATIVO) {
 
 /** @type {Map<string, any>} */
 const sessoes = new Map();
+const religacao = criarReligacao();
+/** Clínicas que estão saindo da conta agora: quem conectar em seguida espera a pasta da sessão ser apagada. */
+const saindo = new Map();
 
 function carregarEnvLocal() {
   const arquivo = path.resolve(RAIZ, '../../.env.local');
@@ -91,6 +97,15 @@ function espera(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** O navegador pode travar sem responder nem falhar. Passado o prazo, quem espera segue em frente. */
+function comLimite(promessa, ms) {
+  let relogio;
+  const prazo = new Promise((_, reject) => {
+    relogio = setTimeout(() => reject(Object.assign(new Error(`sem resposta em ${ms / 1000} s`), { demorou: true })), ms);
+  });
+  return Promise.race([promessa, prazo]).finally(() => clearTimeout(relogio));
+}
+
 /**
  * Chave da sessão: só o id canônico da clínica passa. '012' e '12' são a mesma
  * linha no banco, mas seriam duas sessões aqui, cada uma com o próprio
@@ -113,14 +128,6 @@ const RESUMO_DO_SEGREDO = createHash('sha256').update(SEGREDO).digest();
 function segredoOk(recebido) {
   const resumo = createHash('sha256').update(String(recebido || '')).digest();
   return timingSafeEqual(resumo, RESUMO_DO_SEGREDO);
-}
-
-function digitosTelefone(telefone) {
-  let digitos = String(telefone || '').replace(/\D/g, '');
-  if (digitos.startsWith('00')) digitos = digitos.slice(2);
-  if (!digitos.startsWith('55') && (digitos.length === 10 || digitos.length === 11)) digitos = `55${digitos}`;
-  if (digitos.length < 12 || digitos.length > 15) return null;
-  return digitos;
 }
 
 function chatValido(id) {
@@ -164,25 +171,116 @@ function normalizarChatId(id) {
 // Sessões
 // ---------------------------------------------------------------------
 
-function criarSessao(clinicaId) {
-  const sessao = {
+/** Quanto esperar por uma abertura sem sinal de vida, e pelo download das conversas depois do QR lido. */
+const TEMPO_PARA_ABRIR_MS = 3 * 60_000;
+const TEMPO_PARA_BAIXAR_MS = 10 * 60_000;
+/** QR sem ninguém na tela: o código se renova sem parar, com um navegador aberto à toa. */
+const QR_SEM_NINGUEM_MS = 5 * 60_000;
+
+/** O que a tela diz quando só uma pessoa resolve. Motivo fora da lista: a conexão não voltou depois de algumas tentativas. */
+const FRASE_DA_QUEDA = {
+  LOGOUT: 'A sessão foi encerrada no celular.',
+  UNPAIRED: 'A sessão foi encerrada no celular.',
+  UNPAIRED_IDLE: 'A sessão foi encerrada no celular.',
+  CONFLICT: 'O WhatsApp desta clínica foi aberto em outro lugar. Conecte de novo para usar por aqui.',
+  TOS_BLOCK: 'O WhatsApp bloqueou este número. Veja o motivo no celular da clínica.',
+  SMB_TOS_BLOCK: 'O WhatsApp bloqueou este número. Veja o motivo no celular da clínica.',
+  DEPRECATED_VERSION: 'O WhatsApp pede uma versão mais nova do Ortus. Avise o suporte.',
+};
+const FRASE_NAO_VOLTOU = 'O WhatsApp desconectou e não voltou sozinho. Conecte de novo.';
+const FRASE_PEDIU_DE_NOVO = 'O WhatsApp pediu para conectar de novo.';
+
+/** @param {any} [anterior] sessão que esta substitui: se a conta é a mesma, as conversas da tela continuam. */
+function criarSessao(clinicaId, anterior) {
+  return {
     clinicaId,
     status: 'iniciando',
     qr: null,
     numero: null,
     nome: null,
     erro: null,
-    vistos: new Set(),
-    mensagens: new Map(),
-    conversas: [],
+    vistos: anterior?.vistos || new Set(),
+    mensagens: anterior?.mensagens || new Map(),
+    conversas: anterior?.conversas || [],
     conversasEm: 0,
-    lids: new Map(),
-    diario: {},
+    lids: anterior?.lids || new Map(),
+    // Memória do agendador: sobrevive à troca de sessão.
+    diario: anterior?.diario || {},
+    pausa: anterior?.pausa || null,
+    outro: anterior?.outro || false,
+    outroEm: 0,
     client: null,
+    // Ligada a um celular, confirmado neste processo.
+    pareada: anterior?.pareada || false,
+    // Se cair, volta sozinha. Na primeira conexão não: há uma pessoa na tela.
+    insiste: anterior?.insiste || false,
+    autenticou: false,
+    caida: false,
+    fechando: false,
+    avisoDoQr: null,
+    sinalEm: Date.now(),
+    qrDesde: 0,
+    vistaEm: Date.now(),
+    semResposta: 0,
     // Fila de gravação no banco: mantém a ordem e não perde mensagem quando o
     // WhatsApp entrega várias de uma vez.
-    gravacao: Promise.resolve(),
+    gravacao: anterior?.gravacao || Promise.resolve(),
   };
+}
+
+/** Evento de sessão que já foi trocada, ou que está sendo fechada, não muda mais nada. */
+const ehAtual = (sessao) => sessoes.get(sessao.clinicaId) === sessao && !sessao.fechando;
+
+function marcarConectado(sessao, numero, nome) {
+  if (sessao.status === 'conectado' || !ehAtual(sessao)) return;
+  sessao.status = 'conectado';
+  sessao.qr = null;
+  sessao.erro = null;
+  sessao.pareada = true;
+  sessao.insiste = true;
+  sessao.caida = false;
+  sessao.semResposta = 0;
+  if (numero) sessao.numero = numero;
+  if (nome) sessao.nome = nome;
+  religacao.conectou(sessao.clinicaId);
+  console.log(`[${sessao.clinicaId}] conectado (número com final ${String(sessao.numero || '').slice(-4) || 'desconhecido'})`);
+}
+
+/** A conexão caiu, ou nem chegou a abrir. Diz na tela o que vai acontecer. */
+function marcarQueda(sessao, motivo) {
+  // A mesma queda chega por mais de um caminho (o aviso, a abertura que falhou, a conferência): conta uma vez.
+  if (!ehAtual(sessao) || sessao.caida) return;
+  const { clinicaId } = sessao;
+  const abrindo = sessao.status === 'iniciando' && motivo === QUEDA_DO_NAVEGADOR;
+  sessao.caida = true;
+  sessao.sinalEm = Date.now();
+  sessao.qr = null;
+  sessao.numero = null;
+  if (!sessao.insiste) {
+    sessao.status = 'falha';
+    sessao.erro = 'Não foi possível abrir o WhatsApp. Tente de novo; se continuar, avise o suporte.';
+    return;
+  }
+  sessao.status = 'desconectado';
+  if (religacao.caiu(clinicaId, motivo)) {
+    sessao.erro = abrindo
+      ? 'Não foi possível abrir o WhatsApp. O Ortus vai tentar de novo sozinho.'
+      : 'O WhatsApp desconectou. O Ortus está tentando reconectar.';
+  } else {
+    sessao.erro = FRASE_DA_QUEDA[String(motivo || '').toUpperCase()] || FRASE_NAO_VOLTOU;
+  }
+  console.warn(`[${clinicaId}] desconectado (${String(motivo || 'sem motivo').slice(0, 40)}): ${religacao.esperando(clinicaId) ? 'vai religar sozinho' : 'espera uma pessoa'}`);
+}
+
+/**
+ * Abre o navegador da sessão. Espera o anterior fechar: dois na mesma pasta
+ * brigam pelo perfil, e o segundo não abre.
+ */
+async function abrirNavegador(sessao, anterior) {
+  const { clinicaId } = sessao;
+  await fecharNavegador(anterior);
+  await saindo.get(clinicaId);
+  if (!ehAtual(sessao)) return; // desconectaram no meio do caminho
 
   const client = new Client({
     authStrategy: new LocalAuth({ clientId: clinicaId, dataPath: PASTA_SESSAO }),
@@ -193,10 +291,22 @@ function criarSessao(clinicaId) {
     },
   });
   sessao.client = client;
+  sessao.sinalEm = Date.now();
 
   client.on('qr', async (qr) => {
+    if (!ehAtual(sessao)) return;
+    // O WhatsApp quer um celular: insistir não resolve.
+    religacao.esquecer(clinicaId);
+    if (sessao.insiste) {
+      // Estava ligado e não está mais: a tela conta o motivo junto do código.
+      sessao.avisoDoQr = sessao.pareada ? FRASE_DA_QUEDA.LOGOUT : FRASE_PEDIU_DE_NOVO;
+      esquecerConta(sessao);
+    }
+    if (sessao.status !== 'qr') sessao.qrDesde = Date.now();
     sessao.status = 'qr';
-    sessao.erro = null;
+    sessao.erro = sessao.avisoDoQr;
+    sessao.caida = false;
+    sessao.sinalEm = Date.now();
     try {
       sessao.qr = await QRCode.toDataURL(qr, { margin: 1, width: 280 });
     } catch (err) {
@@ -205,37 +315,37 @@ function criarSessao(clinicaId) {
     }
   });
 
-  client.on('authenticated', () => {
-    if (sessao.status !== 'conectado') sessao.status = 'iniciando';
-    sessao.qr = null;
-  });
+  client.on('loading_screen', () => { sessao.sinalEm = Date.now(); });
 
-  function marcarConectado(numero, nome) {
-    if (sessao.status === 'conectado') return;
-    sessao.status = 'conectado';
+  client.on('authenticated', () => {
+    if (!ehAtual(sessao)) return;
     sessao.qr = null;
     sessao.erro = null;
-    if (numero) sessao.numero = numero;
-    if (nome) sessao.nome = nome;
-    console.log(`[${clinicaId}] conectado (número com final ${String(sessao.numero || '').slice(-4) || 'desconhecido'})`);
-  }
+    sessao.autenticou = true;
+    sessao.pareada = true;
+    sessao.insiste = true;
+    sessao.caida = false;
+    sessao.sinalEm = Date.now();
+    if (sessao.status === 'conectado') return;
+    sessao.status = 'iniciando';
+    vigiarAbertura(sessao);
+  });
 
   client.on('ready', () => {
     void garantirOuvintes(sessao);
-    marcarConectado(client.info?.wid?.user || null, client.info?.pushname || null);
+    marcarConectado(sessao, client.info?.wid?.user || null, client.info?.pushname || null);
   });
 
   client.on('auth_failure', () => {
+    if (!ehAtual(sessao)) return;
+    religacao.esquecer(clinicaId);
     sessao.status = 'falha';
     sessao.qr = null;
     sessao.erro = 'Não foi possível autenticar. Gere o QR de novo.';
   });
 
   client.on('disconnected', (motivo) => {
-    sessao.status = 'desconectado';
-    sessao.qr = null;
-    sessao.numero = null;
-    sessao.erro = motivo === 'LOGOUT' ? 'A sessão foi encerrada no celular.' : 'O WhatsApp desconectou.';
+    marcarQueda(sessao, motivo);
   });
 
   client.on('message', (msg) => {
@@ -249,20 +359,41 @@ function criarSessao(clinicaId) {
     }
   });
 
+  observarNovas(sessao);
+  vigiarAbertura(sessao);
   console.log(`[${clinicaId}] abrindo navegador`);
-  client.initialize().catch((err) => {
-    sessao.status = 'falha';
+  try {
+    await client.initialize();
+  } catch (err) {
     // A mensagem do navegador traz caminho da máquina e nome de processo: fica só no log.
-    sessao.erro = 'Não foi possível abrir o WhatsApp. Tente de novo; se continuar, avise o suporte.';
     console.error(`[${clinicaId}] navegador não abriu: ${paraLog(err)}`);
-  });
+    if (sessao.status === 'conectado') return;
+    marcarQueda(sessao, QUEDA_DO_NAVEGADOR);
+    await fecharNavegador(sessao);
+  }
+}
 
-  // O WhatsApp às vezes termina a sincronização antes do evento ready.
-  const vigia = setInterval(async () => {
-    if (sessao.status !== 'iniciando') {
-      clearInterval(vigia);
+/** Outra conta pode entrar no lugar desta: a conversa de uma não aparece na outra. */
+function esquecerConta(sessao) {
+  sessao.pareada = false;
+  sessao.insiste = false;
+  sessao.nome = null;
+  sessao.numero = null;
+  sessao.vistos = new Set();
+  sessao.mensagens = new Map();
+  sessao.conversas = [];
+  sessao.lids = new Map();
+}
+
+/** O WhatsApp às vezes termina a sincronização sem o evento ready. */
+function vigiarAbertura(sessao) {
+  clearInterval(sessao.vigia);
+  sessao.vigia = setInterval(async () => {
+    if (sessao.status === 'conectado') {
+      clearInterval(sessao.vigia);
       return;
     }
+    if (sessao.status !== 'iniciando') return;
     try {
       const pagina = sessao.client?.pupPage;
       if (!pagina) return;
@@ -273,18 +404,34 @@ function criarSessao(clinicaId) {
         const pn = me.getMaybeMePnUser?.() || me.getMaybeMeLidUser?.();
         return { numero: pn?.user || null };
       });
-      if (!info) return;
+      if (!info || sessao.status !== 'iniciando') return;
       await garantirOuvintes(sessao);
-      marcarConectado(info.numero, null);
-      clearInterval(vigia);
+      marcarConectado(sessao, info.numero, null);
     } catch {
       // A página ainda está abrindo.
     }
   }, 2000);
-  setTimeout(() => clearInterval(vigia), 120000);
-  observarNovas(sessao);
+}
 
-  return sessao;
+/** Fecha o navegador e para os relógios da sessão, sem sair da conta: a pasta dela fica no disco. */
+async function fecharNavegador(sessao) {
+  if (!sessao) return;
+  sessao.fechando = true;
+  clearInterval(sessao.vigia);
+  clearInterval(sessao.observador);
+  const { client } = sessao;
+  if (!client?.pupBrowser) return;
+  const processo = client.pupBrowser.process?.() || null;
+  try {
+    await comLimite(client.destroy(), 15_000);
+  } catch (err) {
+    console.warn(`[${sessao.clinicaId}] navegador não fechou por bem: ${paraLog(err)}`);
+  }
+  // Travado, ele continuaria segurando a pasta da sessão, e a próxima abertura falharia.
+  if (processo && processo.exitCode === null && processo.signalCode === null) {
+    try { processo.kill('SIGKILL'); } catch { /* já tinha fechado */ }
+    await espera(500);
+  }
 }
 
 async function garantirOuvintes(sessao) {
@@ -463,7 +610,7 @@ async function instalarHook(sessao) {
 }
 
 function observarNovas(sessao) {
-  if (sessao.observador) return;
+  clearInterval(sessao.observador);
   sessao.observador = setInterval(() => {
     void drenarNovas(sessao);
   }, 1000);
@@ -635,19 +782,27 @@ function resumo(sessao) {
     nome: sessao?.nome || null,
     erro: sessao?.erro || null,
     agendador: AGENDADOR_ATIVO,
+    // Caiu e volta sozinho: a tela não pede o QR.
+    religando: Boolean(sessao) && sessao.status !== 'conectado' && religacao.esperando(sessao.clinicaId),
+    // Por que as automáticas e agendadas estão paradas, quando estão.
+    pausa: sessao?.pausa || null,
+    // Outro computador também manda mensagens desta clínica.
+    outro: Boolean(sessao?.outro),
   };
 }
 
-function iniciar(clinicaId) {
+function iniciar(clinicaId, { restaurada = false } = {}) {
   const atual = sessoes.get(clinicaId);
   if (atual && (atual.status === 'conectado' || atual.status === 'qr' || atual.status === 'iniciando')) {
     return resumo(atual);
   }
-  if (atual?.client) {
-    atual.client.destroy().catch(() => {});
-  }
-  const sessao = criarSessao(clinicaId);
+  const sessao = criarSessao(clinicaId, atual);
+  if (restaurada) sessao.insiste = true;
   sessoes.set(clinicaId, sessao);
+  abrirNavegador(sessao, atual).catch((err) => {
+    console.error(`[${clinicaId}] sessão não aberta: ${paraLog(err)}`);
+    marcarQueda(sessao, QUEDA_DO_NAVEGADOR);
+  });
   return resumo(sessao);
 }
 
@@ -664,18 +819,83 @@ async function abrirSessao(clinicaId) {
     console.warn(`[${clinicaId}] sessão recusada: ${sessoes.size} de ${MAX_SESSOES} em uso (WHATSAPP_MAX_SESSOES)`);
     throw erroHttp(503, 'Este servidor chegou ao limite de clínicas com o WhatsApp ligado. Avise o suporte.');
   }
+  // A pessoa assumiu: se não abrir agora, a espera entre as tentativas recomeça do início.
+  religacao.esquecer(clinicaId);
   return iniciar(clinicaId);
 }
 
+/** A pessoa desconectou na tela: sai da conta e apaga a sessão do disco. É o único lugar em que o serviço sai da conta. */
 async function encerrar(clinicaId) {
   const sessao = sessoes.get(clinicaId);
   sessoes.delete(clinicaId);
-  if (sessao) {
-    if (sessao.observador) clearInterval(sessao.observador);
-    try { await sessao.client.logout(); } catch { /* sessão já caída */ }
-    try { await sessao.client.destroy(); } catch { /* navegador já fechado */ }
-  }
+  religacao.esquecer(clinicaId);
+  const saida = sairDaConta(clinicaId, sessao, saindo.get(clinicaId));
+  saindo.set(clinicaId, saida);
+  await saida;
+  if (saindo.get(clinicaId) === saida) saindo.delete(clinicaId);
   return resumo(undefined);
+}
+
+async function sairDaConta(clinicaId, sessao, saidaAnterior) {
+  await saidaAnterior;
+  if (sessao?.client) {
+    try { await comLimite(sessao.client.logout(), 20_000); } catch { /* sessão já caída */ }
+  }
+  await fecharNavegador(sessao);
+  // Sem internet o celular não fica sabendo, mas a clínica pediu para sair: a sessão não pode voltar na próxima abertura.
+  await rm(path.join(PASTA_SESSAO, `session-${clinicaId}`), { recursive: true, force: true, maxRetries: 5, retryDelay: 300 })
+    .catch((err) => console.warn(`[${clinicaId}] pasta da sessão não apagada: ${paraLog(err)}`));
+}
+
+/** Uma volta por minuto em cada sessão: solta a que travou e fecha navegador que ficou aberto à toa. */
+async function conferirSessao(sessao) {
+  if (sessao.fechando) return;
+  const agora = Date.now();
+  if (sessao.status === 'iniciando') {
+    if (agora - sessao.sinalEm < (sessao.autenticou ? TEMPO_PARA_BAIXAR_MS : TEMPO_PARA_ABRIR_MS)) return;
+    console.warn(`[${sessao.clinicaId}] abertura sem resposta`);
+    marcarQueda(sessao, QUEDA_DO_NAVEGADOR);
+    await fecharNavegador(sessao);
+    return;
+  }
+  if (sessao.status === 'qr') {
+    if (agora - sessao.qrDesde < QR_SEM_NINGUEM_MS || agora - sessao.vistaEm < 60_000) return;
+    sessao.status = 'desconectado';
+    sessao.qr = null;
+    await fecharNavegador(sessao);
+    return;
+  }
+  if (sessao.status !== 'conectado') {
+    // Caída e à espera: o navegador antigo já teve tempo de mostrar o código novo, se fosse o caso.
+    if (agora - sessao.sinalEm > QR_SEM_NINGUEM_MS) await fecharNavegador(sessao);
+    return;
+  }
+  const viva = await comLimite(paginaViva(sessao.client?.pupPage), 10_000).catch(() => false)
+    || await comLimite(religarPagina(sessao, true), 30_000).catch(() => false);
+  if (sessao.status !== 'conectado' || !ehAtual(sessao)) return;
+  sessao.semResposta = viva ? 0 : sessao.semResposta + 1;
+  // Duas voltas seguidas: uma só pode ser a página recarregando.
+  if (sessao.semResposta < 2) return;
+  marcarQueda(sessao, QUEDA_DO_NAVEGADOR);
+  await fecharNavegador(sessao);
+}
+
+let conferindoSessoes = false;
+
+async function religarCaidas() {
+  if (conferindoSessoes) return;
+  conferindoSessoes = true;
+  try {
+    await Promise.all([...sessoes.values()].map((sessao) => conferirSessao(sessao).catch((err) => {
+      console.error(`[${sessao.clinicaId}] conferência da sessão: ${paraLog(err)}`);
+    })));
+    for (const clinicaId of religacao.naHora()) {
+      if (!sessoes.has(clinicaId)) religacao.esquecer(clinicaId);
+      else iniciar(clinicaId);
+    }
+  } finally {
+    conferindoSessoes = false;
+  }
 }
 
 async function restaurarSessoesSalvas() {
@@ -708,7 +928,7 @@ async function restaurarSessoesSalvas() {
       continue;
     }
     console.log(`[${clinicaId}] restaurando sessão salva`);
-    iniciar(clinicaId);
+    iniciar(clinicaId, { restaurada: true });
   }
 }
 
@@ -953,7 +1173,11 @@ async function destinoEnvio(sessao, chatId, telefone) {
   const digitos = digitosTelefone(telefone);
   if (!digitos) throw erroHttp(400, 'Conversa inválida.');
   const wid = await sessao.client.getNumberId(digitos);
-  if (!wid?._serialized) throw erroHttp(404, 'Este número não tem WhatsApp.');
+  if (!wid?._serialized) {
+    // Sem falar com o servidor do WhatsApp, todo número parece não existir.
+    if (!(await comSinal(sessao))) throw erroHttp(409, 'WhatsApp desconectado.');
+    throw erroHttp(404, 'Este número não tem WhatsApp.');
+  }
   const serial = normalizarChatId(wid._serialized);
   if (!serial.endsWith('@lid')) return serial;
   const pn = await telefoneDoLid(sessao, serial);
@@ -962,6 +1186,15 @@ async function destinoEnvio(sessao, chatId, telefone) {
     return pn;
   }
   return `${digitos}@c.us`;
+}
+
+/** Estados em que o WhatsApp Web está aberto, mas não fala com o servidor dele (internet caiu, por exemplo). */
+const SEM_SINAL = new Set(['TIMEOUT', 'OPENING', 'UNLAUNCHED', 'PAIRING', 'PROXYBLOCK', 'UNPAIRED', 'UNPAIRED_IDLE']);
+
+/** Sem resposta clara vale sim: quem decide é o próprio envio. */
+async function comSinal(sessao) {
+  const estado = await comLimite(Promise.resolve(sessao.client?.getState?.()), 5_000).catch(() => null);
+  return !SEM_SINAL.has(String(estado || '').toUpperCase());
 }
 
 async function resolverChat(sessao, telefone) {
@@ -980,9 +1213,42 @@ async function confirmarEnvio(client, destino, conteudo, opcoes) {
   }
 }
 
-function textoJaNaConversa(lista, corpo) {
+function textoJaNaConversa(lista, corpo, haMs = 20_000) {
   const agora = Date.now();
-  return lista.some((item) => item.deMim && item.texto === corpo && agora - item.em < 20000);
+  // O WhatsApp pode ajeitar espaços e quebras de linha do que recebe.
+  const limpo = (texto) => String(texto || '').replace(/\s+/g, ' ').trim();
+  return lista.some((item) => item.deMim && agora - item.em < haMs && limpo(item.texto) === limpo(corpo));
+}
+
+/** Relê a conversa pelos dois endereços do contato (o número e o id interno do WhatsApp) e devolve os dois. */
+async function relerConversa(sessao, chatId) {
+  await garantirPagina(sessao);
+  const ids = new Set(idsRelacionados(sessao, chatId));
+  if (!chatId.endsWith('@g.us')) {
+    for (const par of await sessao.client.getContactLidAndPhone([chatId]) || []) {
+      for (const id of [par?.lid, par?.pn]) if (id) ids.add(normalizarChatId(id));
+    }
+  }
+  for (const id of ids) {
+    for (const item of await buscarMensagens(sessao.client, id)) guardarMensagem(sessao, item);
+  }
+  return [...ids];
+}
+
+/**
+ * O envio deu erro no meio: a mensagem está na conversa? Lança quando não dá
+ * para saber, e aí quem chama não pode mandar de novo.
+ */
+async function estaNaConversa(sessao, chatId, texto, haMs) {
+  let ids;
+  try {
+    sessao.hook = false;
+    ids = await comLimite(relerConversa(sessao, chatId), 60_000);
+  } catch (err) {
+    console.error(`[${sessao.clinicaId}] conversa não conferida: ${paraLog(err)}`);
+    throw erroHttp(503, FRASE_INTERROMPIDO);
+  }
+  return textoJaNaConversa(juntarMensagens(sessao, ...ids), texto, haMs);
 }
 
 async function enviar(sessao, { chatId, telefone, texto, arquivo }) {
@@ -1005,19 +1271,14 @@ async function enviar(sessao, { chatId, telefone, texto, arquivo }) {
   };
 
   let msg;
+  const inicio = Date.now();
   try {
     msg = await mandar();
   } catch (err) {
     if (!erroDePagina(err)) throw err;
-    sessao.hook = false;
-    await garantirPagina(sessao);
-    const recentes = corpo ? await buscarMensagens(sessao.client, destino).catch(() => []) : [];
-    for (const item of recentes) guardarMensagem(sessao, item);
-    const jaFoi = corpo && textoJaNaConversa(
-      juntarMensagens(sessao, ...idsRelacionados(sessao, origem || destino), ...idsRelacionados(sessao, destino)),
-      corpo,
-    );
-    if (!jaFoi) msg = await mandar();
+    // Só manda de novo o que se sabe que não foi. Anexo sem legenda não dá para procurar: a pessoa confere.
+    if (!corpo) throw erroHttp(503, FRASE_INTERROMPIDO);
+    if (!(await estaNaConversa(sessao, destino, corpo, Date.now() - inicio + 20_000))) msg = await mandar();
   }
   if (msg) guardarMensagem(sessao, msg);
   if (!msg) await espera(800);
@@ -1047,309 +1308,71 @@ async function enviar(sessao, { chatId, telefone, texto, arquivo }) {
 }
 
 // ---------------------------------------------------------------------
-// Horários (sempre no fuso de Brasília)
+// Agendador (as regras estão em lib/agendador.mjs)
 // ---------------------------------------------------------------------
 
-function agoraSP(data = new Date()) {
-  const partes = Object.fromEntries(
-    new Intl.DateTimeFormat('en-CA', {
-      timeZone: FUSO,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    }).formatToParts(data).map((p) => [p.type, p.value]),
-  );
-  return {
-    dia: `${partes.year}-${partes.month}-${partes.day}`,
-    ano: Number(partes.year),
-    mes: partes.month,
-    diaMes: partes.day,
-    hm: `${partes.hour}:${partes.minute}`,
-  };
-}
+/** Texto igual ao que acabou de sair só pode ser ele mesmo; a folga cobre a diferença entre os relógios. */
+const MESMA_MENSAGEM_MS = 10 * 60_000;
 
-function dataConsulta(iso) {
-  return new Date(iso).toLocaleDateString('pt-BR', { timeZone: FUSO, day: '2-digit', month: '2-digit' });
-}
-
-function horaConsulta(iso) {
-  return new Date(iso).toLocaleTimeString('pt-BR', { timeZone: FUSO, hour: '2-digit', minute: '2-digit' });
-}
-
-function dentroDaJanela(janela) {
-  const hm = agoraSP().hm;
-  const inicio = janela?.inicio || '08:00';
-  const fim = janela?.fim || '20:00';
-  return hm >= inicio && hm < fim;
-}
-
-const ROTULOS = {
-  'nome do paciente': 'paciente_nome',
-  'nome da clínica': 'clinica_nome',
-  'telefone da clínica': 'clinica_telefone',
-  'data da consulta': 'data_consulta',
-  'hora da consulta': 'hora_consulta',
-};
-
-function aplicarVariaveis(texto, ctx) {
-  return String(texto || '')
-    .replace(/\{\{\s*([a-z_]+)\s*\}\}/gi, (inteiro, chave) => (ctx[chave.toLowerCase()] ?? inteiro))
-    .replace(/【\s*([^】]+?)\s*】/g, (inteiro, rotulo) => {
-      const chave = ROTULOS[rotulo.toLowerCase()];
-      return chave && ctx[chave] != null ? ctx[chave] : inteiro;
-    });
-}
-
-function primeiroNome(nome) {
-  return String(nome || '').trim().split(/\s+/)[0] || '';
-}
-
-// ---------------------------------------------------------------------
-// Agendador
-// ---------------------------------------------------------------------
-
+/**
+ * Manda uma mensagem automática ou agendada. Quando lança, a mensagem não saiu
+ * e pode ser refeita, a não ser que a frase seja a de envio interrompido: aí
+ * não deu para saber, e ninguém repete.
+ */
 async function enviarAutomatico(sessao, telefone, texto) {
   // Intervalo entre envios automáticos para o número não ser marcado como spam.
   await espera(4000 + Math.random() * 5000);
-  await garantirPagina(sessao);
-  const chatId = await resolverChat(sessao, telefone);
-  const msg = await confirmarEnvio(sessao.client, chatId, texto, {});
-  guardarMensagem(sessao, msg);
+  const chatId = await comLimite(garantirPagina(sessao).then(() => resolverChat(sessao, telefone)), 60_000);
+  let msg = null;
+  try {
+    msg = await comLimite(confirmarEnvio(sessao.client, chatId, texto, {}), 90_000);
+  } catch (err) {
+    console.error(`[${sessao.clinicaId}] envio sem confirmação: ${paraLog(err)}`);
+    if (!(await estaNaConversa(sessao, chatId, texto, MESMA_MENSAGEM_MS))) {
+      // Passou do prazo sem responder: ainda pode sair a qualquer momento, mesmo não estando na conversa.
+      if (err?.demorou) throw erroHttp(503, FRASE_INTERROMPIDO);
+      throw err;
+    }
+  }
+  if (msg) guardarMensagem(sessao, msg);
   sessao.conversasEm = 0;
 }
 
-async function dispararAutomacao(sessao, clinicaId, chave, tipo, paciente, texto) {
-  const telefone = paciente?.telefone;
-  if (!telefone || !digitosTelefone(telefone)) return false;
-  const reserva = await repositorio.reservarEnvio(clinicaId, chave, {
-    tipo,
-    paciente_id: paciente.id || null,
-    nome: paciente.nome || null,
-    telefone,
-    texto,
-  });
-  if (!reserva) return false;
-  try {
-    await enviarAutomatico(sessao, telefone, texto);
-    await repositorio.concluirEnvio(reserva.id, null);
-    return true;
-  } catch (err) {
-    // A coluna `erro` aparece no Histórico da tela: só frase nossa entra nela.
-    console.error(`[${clinicaId}] ${tipo} não enviado: ${paraLog(err)}`);
-    await repositorio.concluirEnvio(reserva.id, fraseParaTela(err, 'Não foi possível enviar.'));
-    return false;
-  }
-}
+const agendador = criarAgendador({
+  repositorio,
+  enviar: (c, telefone, texto) => enviarAutomatico(c.sessao, telefone, texto),
+  // A frase aparece no Histórico da tela: só entra nela o que foi escrito para pessoas.
+  fraseDaFalha: (err) => fraseParaTela(err, 'Não foi possível enviar.'),
+  registrar: (clinicaId, etapa, err) => console.error(`[${clinicaId}] ${etapa}: ${paraLog(err)}`),
+});
 
-async function processarAgendadas(sessao, clinicaId, clinica) {
-  const fila = await repositorio.agendadasPendentes(clinicaId, new Date().toISOString(), 20);
-  for (const item of fila) {
-    if (sessao.status !== 'conectado') return;
-    if (!(await repositorio.reservarAgendada(item.id))) continue;
-    const texto = aplicarVariaveis(item.texto, {
-      paciente_nome: primeiroNome(item.nome),
-      clinica_nome: clinica.nome || '',
-      clinica_telefone: clinica.telefone || '',
-    });
-    try {
-      await enviarAutomatico(sessao, item.telefone, texto);
-      await repositorio.concluirAgendada(item.id, null);
-    } catch (err) {
-      console.error(`[${clinicaId}] agendada não enviada: ${paraLog(err)}`);
-      await repositorio.concluirAgendada(item.id, fraseParaTela(err, 'Não foi possível enviar.'));
-    }
-  }
-}
-
-function ctxAgendamento(ag, clinica) {
-  const paciente = ag.paciente || null;
-  return {
-    paciente_nome: primeiroNome(paciente?.nome),
-    clinica_nome: clinica.nome || '',
-    clinica_telefone: clinica.telefone || '',
-    data_consulta: dataConsulta(ag.data_hora),
-    hora_consulta: horaConsulta(ag.data_hora),
-    procedimento: ag.procedimento || '',
-  };
-}
-
-async function automacaoConfirmacao(sessao, clinicaId, clinica, cfg) {
-  const regra = cfg.confirmacao;
-  if (!regra?.ativo || !regra.texto || !regra.desde) return;
-  const limite = new Date(Math.max(new Date(regra.desde).getTime(), Date.now() - 48 * 3600_000)).toISOString();
-  const agora = new Date().toISOString();
-  const lista = await repositorio.agendamentosParaConfirmacao(clinicaId, limite, agora, 30);
-  for (const ag of lista) {
-    if (sessao.status !== 'conectado') return;
-    await dispararAutomacao(sessao, clinicaId, `confirmacao:${ag.id}`, 'confirmacao', ag.paciente, aplicarVariaveis(regra.texto, ctxAgendamento(ag, clinica)));
-  }
-}
-
-async function automacaoLembrete(sessao, clinicaId, clinica, cfg) {
-  const regra = cfg.lembrete;
-  if (!regra?.ativo || !regra.texto) return;
-  const horas = Math.min(Math.max(Number(regra.horasAntes) || 24, 1), 72);
-  const de = new Date(Date.now() + 30 * 60_000).toISOString();
-  const ate = new Date(Date.now() + horas * 3600_000).toISOString();
-  const lista = await repositorio.agendamentosParaLembrete(clinicaId, de, ate, 60);
-  if (!lista.length) return;
-  const lembrados = await repositorio.lembretesEnviados(clinicaId, lista.map((ag) => ag.id));
-  const confirmacaoLigada = !!(cfg.confirmacao?.ativo && cfg.confirmacao?.desde);
-
-  for (const ag of lista) {
-    if (sessao.status !== 'conectado') return;
-    if (lembrados.has(String(ag.id))) continue;
-    // Agendado já dentro da janela do lembrete: a confirmação acabou de avisar.
-    if (confirmacaoLigada && ag.created_at && new Date(ag.created_at).getTime() > new Date(ag.data_hora).getTime() - horas * 3600_000) continue;
-    const enviado = await dispararAutomacao(sessao, clinicaId, `lembrete:${ag.id}`, 'lembrete', ag.paciente, aplicarVariaveis(regra.texto, ctxAgendamento(ag, clinica)));
-    if (enviado) await repositorio.marcarLembrete(clinicaId, ag.id);
-  }
-}
-
-async function automacaoPosConsulta(sessao, clinicaId, clinica, cfg) {
-  const regra = cfg.pos_consulta;
-  if (!regra?.ativo || !regra.texto || !regra.desde) return;
-  const horas = Math.min(Math.max(Number(regra.horasDepois) || 2, 1), 72);
-  const ate = new Date(Date.now() - horas * 3600_000);
-  const de = new Date(Math.max(new Date(regra.desde).getTime(), ate.getTime() - 48 * 3600_000));
-  if (de >= ate) return;
-  const lista = await repositorio.agendamentosParaPosConsulta(clinicaId, de.toISOString(), ate.toISOString(), 40);
-  for (const ag of lista) {
-    if (sessao.status !== 'conectado') return;
-    await dispararAutomacao(sessao, clinicaId, `pos_consulta:${ag.id}`, 'pos_consulta', ag.paciente, aplicarVariaveis(regra.texto, ctxAgendamento(ag, clinica)));
-  }
-}
-
-function anoBissexto(ano) {
-  return (ano % 4 === 0 && ano % 100 !== 0) || ano % 400 === 0;
-}
-
-async function automacaoAniversario(sessao, clinicaId, clinica, cfg) {
-  const regra = cfg.aniversario;
-  if (!regra?.ativo || !regra.texto) return;
-  const hoje = agoraSP();
-  if (hoje.hm < (regra.hora || '09:00')) return;
-  if (sessao.diario.aniversario === hoje.dia) return;
-
-  const pacientes = await repositorio.pacientesParaAniversario(clinicaId);
-  const alvo = `${hoje.mes}-${hoje.diaMes}`;
-  const incluir29 = alvo === '02-28' && !anoBissexto(hoje.ano);
-  for (const paciente of pacientes) {
-    if (sessao.status !== 'conectado') return;
-    const md = String(paciente.data_nascimento).slice(5, 10);
-    if (md !== alvo && !(incluir29 && md === '02-29')) continue;
-    const texto = aplicarVariaveis(regra.texto, {
-      paciente_nome: primeiroNome(paciente.nome),
-      clinica_nome: clinica.nome || '',
-      clinica_telefone: clinica.telefone || '',
-    });
-    await dispararAutomacao(sessao, clinicaId, `aniversario:${paciente.id}:${hoje.ano}`, 'aniversario', paciente, texto);
-  }
-  sessao.diario.aniversario = hoje.dia;
-}
-
-async function automacaoRetorno(sessao, clinicaId, clinica, cfg) {
-  const regra = cfg.retorno;
-  if (!regra?.ativo || !regra.texto) return;
-  const hoje = agoraSP();
-  if (sessao.diario.retorno === hoje.dia) return;
-
-  const meses = Math.min(Math.max(Number(regra.meses) || 6, 1), 36);
-  const limiteDia = Math.min(Math.max(Number(regra.limiteDia) || 20, 1), 100);
-  const corte = new Date();
-  corte.setMonth(corte.getMonth() - meses);
-  const inicio = new Date(corte);
-  inicio.setMonth(inicio.getMonth() - 12);
-
-  const agendamentos = await repositorio.agendamentosParaRetorno(clinicaId, inicio.toISOString());
-  const porPaciente = new Map();
-  for (const ag of agendamentos) {
-    const atual = porPaciente.get(ag.paciente_id);
-    if (!atual || new Date(ag.data_hora) > new Date(atual.data_hora)) porPaciente.set(ag.paciente_id, ag);
-  }
-  const candidatos = [...porPaciente.values()].filter(
-    (ag) => ag.status !== 'agendado' && new Date(ag.data_hora) <= corte,
-  );
-  if (!candidatos.length) {
-    sessao.diario.retorno = hoje.dia;
-    return;
-  }
-
-  const jaFeitos = await repositorio.chavesDeEnvio(clinicaId, 'retorno');
-  const pendentes = candidatos
-    .filter((ag) => !jaFeitos.has(`retorno:${ag.paciente_id}:${ag.id}`))
-    .slice(0, limiteDia);
-  if (!pendentes.length) {
-    sessao.diario.retorno = hoje.dia;
-    return;
-  }
-
-  const pacientes = await repositorio.pacientesPorIds(clinicaId, pendentes.map((ag) => ag.paciente_id));
-  const mapa = new Map(pacientes.map((p) => [p.id, p]));
-  for (const ag of pendentes) {
-    if (sessao.status !== 'conectado') return;
-    const paciente = mapa.get(ag.paciente_id);
-    if (!paciente) continue;
-    const texto = aplicarVariaveis(regra.texto, {
-      paciente_nome: primeiroNome(paciente.nome),
-      clinica_nome: clinica.nome || '',
-      clinica_telefone: clinica.telefone || '',
-    });
-    await dispararAutomacao(sessao, clinicaId, `retorno:${ag.paciente_id}:${ag.id}`, 'retorno', paciente, texto);
-  }
-  sessao.diario.retorno = hoje.dia;
-}
-
-async function processarClinica(clinicaId, sessao) {
-  // Clínica em modo de consulta (assinatura bloqueada, suspensa ou cancelada): nenhuma mensagem
-  // automática sai em nome dela, como nos lembretes do site (lib/lembretesServidor.ts). Se a
-  // conferência falhar, a clínica fica de fora só nesta rodada.
-  let liberada = false;
-  try {
-    liberada = await repositorio.aceitaEscrita(clinicaId);
-  } catch (err) {
-    console.error(`[${clinicaId}] assinatura:`, paraLog(err));
-    return;
-  }
-  if (liberada !== true) return;
-
-  const [dadosClinica, cfg] = await Promise.all([
-    repositorio.clinica(clinicaId),
-    repositorio.configAutomacoes(clinicaId),
-  ]);
-  // Offline não existe a tabela `clinicas`: cai no nome/telefone do próprio
-  // WhatsApp conectado para as variáveis {{clinica_nome}}/{{clinica_telefone}}.
-  const clinica = {
-    nome: dadosClinica?.nome || sessao.nome || '',
-    telefone: dadosClinica?.telefone || sessao.numero || '',
-  };
-  await processarAgendadas(sessao, clinicaId, clinica);
-
-  if (!cfg || typeof cfg !== 'object' || !dentroDaJanela(cfg.janela)) return;
-  const etapas = [automacaoConfirmacao, automacaoLembrete, automacaoPosConsulta, automacaoAniversario, automacaoRetorno];
-  for (const etapa of etapas) {
-    if (sessao.status !== 'conectado') return;
-    try {
-      await etapa(sessao, clinicaId, clinica, cfg);
-    } catch (err) {
-      console.error(`[${clinicaId}] ${etapa.name}:`, paraLog(err));
-    }
-  }
-}
-
+const OUTRO_COMPUTADOR_A_CADA_MS = 10 * 60_000;
 let agendadorRodando = false;
 
 async function rodarAgendador() {
   if (!AGENDADOR_ATIVO || agendadorRodando) return;
   agendadorRodando = true;
   try {
-    for (const [clinicaId, sessao] of sessoes) {
-      if (sessao.status !== 'conectado' || !/^\d+$/.test(clinicaId)) continue;
+    for (const [clinicaId, sessao] of [...sessoes]) {
+      if (!/^\d+$/.test(clinicaId)) continue;
       try {
-        await processarClinica(clinicaId, sessao);
+        if (sessao.status !== 'conectado') {
+          await agendador.soltarPresas(clinicaId);
+          continue;
+        }
+        // Sem internet o envio falharia três vezes e a mensagem se perderia: espera o WhatsApp voltar a responder.
+        const ligado = async () => sessao.status === 'conectado' && ehAtual(sessao) && comSinal(sessao);
+        const pausa = await ligado()
+          ? (await agendador.processarClinica(clinicaId, {
+            sessao, ligado, reserva: { nome: sessao.nome, telefone: sessao.numero }, memoria: sessao.diario,
+          })).espera
+          : 'sem_sinal';
+        if (pausa !== sessao.pausa) console.log(`[${clinicaId}] automáticas e agendadas: ${pausa ? `esperando (${pausa})` : 'em dia'}`);
+        sessao.pausa = pausa;
+        if (Date.now() - sessao.outroEm > OUTRO_COMPUTADOR_A_CADA_MS) {
+          sessao.outroEm = Date.now();
+          sessao.outro = await repositorio.outroComputador(clinicaId);
+        }
       } catch (err) {
         console.error(`[${clinicaId}] agendador:`, paraLog(err));
       }
@@ -1432,7 +1455,10 @@ const servidor = createServer(async (req, res) => {
     const sessao = sessoes.get(clinicaId);
 
     if (req.method === 'POST' && acao === 'iniciar') return responder(res, 200, await abrirSessao(clinicaId));
-    if (req.method === 'GET' && !acao) return responder(res, 200, resumo(sessao));
+    if (req.method === 'GET' && !acao) {
+      if (sessao) sessao.vistaEm = Date.now();
+      return responder(res, 200, resumo(sessao));
+    }
     if (req.method === 'DELETE' && !acao) return responder(res, 200, await encerrar(clinicaId));
 
     if (req.method === 'GET' && acao === 'conversas') {
@@ -1491,5 +1517,14 @@ servidor.listen(PORTA, HOST, () => {
   void restaurarSessoesSalvas().catch((err) => {
     console.error('Sessões salvas não restauradas:', paraLog(err));
   });
-  setInterval(() => { void rodarAgendador(); }, 60_000);
+  setInterval(() => {
+    void religarCaidas();
+    void rodarAgendador();
+  }, 60_000);
+});
+
+// A biblioteca do WhatsApp deixa promessas soltas que falham quando um navegador fecha (no Windows, até ao
+// apagar a pasta da sessão). Uma clínica que desconecta não pode derrubar o serviço das outras.
+process.on('unhandledRejection', (err) => {
+  console.error('falha fora de hora:', paraLog(err));
 });

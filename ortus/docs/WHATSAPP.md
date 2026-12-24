@@ -212,42 +212,62 @@ Consequências:
 O serviço também grava `.wwebjs_cache/` na pasta de trabalho: é só uma cópia
 da página do WhatsApp Web e pode ser apagada.
 
-## 7. Se o processo cair
+## 7. Se a conexão ou o processo cair
 
-O que para:
+Enquanto está fora:
 
-- A tela de Conversas mostra "O WhatsApp não respondeu", com uma frase fixa, e
-  volta sozinha quando o serviço responder (ela consulta a cada 3 segundos).
-- **Mensagens agendadas e automáticas param.** As agendadas continuam
+- A tela de Conversas diz o que houve. Se o Ortus vai voltar sozinho, ela
+  mostra "Reconectando o WhatsApp", sem pedir o código; quem administra pode
+  tocar em **Tentar agora**. Se o serviço inteiro não responde, mostra "O
+  WhatsApp não respondeu" e consulta de novo a cada 3 segundos.
+- **Mensagens agendadas e automáticas esperam.** As agendadas continuam
   guardadas no banco como "Agendada".
-- A cópia das conversas que estava na memória do serviço se perde. No
-  aplicativo o histórico volta do banco local; no servidor volta só o que o
-  WhatsApp Web recarregar.
+- A cópia das conversas que estava na memória do serviço se perde se o processo
+  cair. No aplicativo o histórico volta do banco local; no servidor volta só o
+  que o WhatsApp Web recarregar.
 
-O que religa:
+### O que religa sozinho
+
+O **processo**:
 
 | Modo | Quem religa |
 |---|---|
-| Aplicativo | o Electron tenta de novo até 4 vezes, com 2 segundos de intervalo. Depois disso, só fechando e abrindo o Ortus. |
+| Aplicativo | o Electron, enquanto o programa estiver aberto. A espera começa em 2 segundos e dobra a cada queda seguida, até 5 minutos. |
 | VM (systemd) | `Restart=always`: o sistema sobe de novo sozinho (10 segundos na unidade do projeto). |
 | Autostart ou desenvolvimento | o site sobe de novo no próximo pedido da tela do WhatsApp, esperando 30 segundos depois de uma queda. |
 
-Ao subir, o serviço **reabre sozinho** cada sessão salva (pastas `session-*`),
-sem QR, até o teto de sessões e só para clínica que o banco conhece (seção 5).
-Em até um minuto depois de reconectar, o agendador volta: as agendadas
-com horário vencido saem em seguida, em lotes de até 20 por clínica, com alguns
-segundos entre uma e outra. As automáticas olham para trás só até certo
-ponto: confirmação e pós-consulta cobrem as últimas 48 horas, lembrete vale
-para consultas que ainda vão acontecer, e aniversário e retorno rodam uma vez
-por dia dentro do horário de envio. O que ficou fora dessas janelas não sai.
+A **conexão de cada clínica**. Ao subir, o serviço reabre cada sessão salva
+(pastas `session-*`), sem QR, até o teto de sessões e só para clínica que o
+banco conhece (seção 5). Depois, a cada minuto, confere cada sessão:
 
-Uma mensagem que estava **no meio do envio** quando o processo caiu fica como
-"Enviando" e não é reenviada, para não chegar duas vezes. Confira no celular
-e agende de novo se precisar.
+| O que aconteceu | O que o serviço faz |
+|---|---|
+| A internet caiu, o WhatsApp Web perdeu a conexão, o navegador fechou, travou ou não abriu | tenta de novo em 1, 2, 5, 10, 15 e depois a cada 30 minutos. A conta recomeça quando a conexão dura mais de 10 minutos |
+| A conta saiu **no celular**, o número foi bloqueado, a sessão foi aberta em outro lugar ou o WhatsApp pede versão nova | para na hora e espera uma pessoa |
+| O WhatsApp mostra um código novo | para de tentar e mostra o código, com o motivo. Sem ninguém na tela por 5 minutos, fecha o navegador |
+| Um motivo que o Ortus não conhece | tenta três vezes e para, com o aviso "não voltou sozinho" |
+| Primeira conexão que não abre | espera o clique de quem está na tela |
+
+**O serviço nunca sai da conta por conta própria.** Só o botão **Desconectar**
+faz isso, e ele também apaga a pasta da sessão. No aplicativo, isso acontece
+também quando ninguém daquele computador entra mais na clínica.
+
+Os motivos de queda são os textos que a biblioteca entrega em `disconnected`.
+As listas estão em `services/whatsapp/lib/regras.mjs` (`PEDE_PESSOA` e
+`PASSAGEIRA`). Ao atualizar a biblioteca, confira se os textos mudaram: errar
+para um lado só faz o Ortus tentar à toa e parar; para o outro, espera o clique.
+
+### O que sai quando volta
+
+Em até um minuto o agendador trabalha de novo. As agendadas com horário vencido
+saem em seguida, até 20 por clínica em cada rodada, com alguns segundos entre
+uma e outra. As automáticas olham para trás só até certo ponto: confirmação e
+pós-consulta cobrem as últimas 48 horas, lembrete vale para consulta que ainda
+vai acontecer, e aniversário é do dia. O que ficou fora dessas janelas não sai.
 
 Quando precisa escanear de novo:
 
-- alguém clicou em **Desconectar** na tela (isso encerra a sessão de verdade);
+- alguém clicou em **Desconectar** na tela;
 - o aparelho foi removido no celular, em Dispositivos conectados;
 - o WhatsApp encerrou a sessão por conta própria, o que acontece quando o
   celular fica muitos dias sem abrir o aplicativo (hoje, cerca de 14 dias);
@@ -261,7 +281,7 @@ Fechar o Ortus ou reiniciar a VM **não** desconecta.
 | O que | Como | O que mostra |
 |---|---|---|
 | Processo de pé | `GET http://127.0.0.1:3920/saude`, sem segredo | `200 {"ok":true}` e mais nada |
-| Estado de uma clínica | `GET /sessoes/<id da clínica>` com o cabeçalho `x-ortus-whatsapp-secret` | `status` (`desconectado`, `iniciando`, `qr`, `conectado`, `falha`), `numero`, `nome`, `erro`, `agendador` e, só durante a leitura, o `qr` |
+| Estado de uma clínica | `GET /sessoes/<id da clínica>` com o cabeçalho `x-ortus-whatsapp-secret` | `status` (`desconectado`, `iniciando`, `qr`, `conectado`, `falha`), `numero`, `nome`, `erro`, `agendador`, `religando` (volta sozinho), `pausa` (por que as automáticas e agendadas esperam: `sem_sinal`, `sem_nuvem`, `login`, `permissao`, `consulta`), `outro` (há outro computador mandando) e, só durante a leitura, o `qr` |
 | Estado visto pelo site | `GET /api/whatsapp?clinicaId=<id>`, com o login do usuário | `configurado`, `modo` (`aplicativo`, `servidor`, `indisponivel`), `podeConectar`, `podeConversar` e o mesmo estado acima, com `offline` quando o serviço não responde; o `qr` só vai para quem pode conectar |
 
 `/saude` não devolve conversa, telefone, sessão nem QR, e não diz se alguma
@@ -292,7 +312,14 @@ aplicativo).
 | O serviço do WhatsApp recusou este servidor. Avise o suporte. | o segredo do site é diferente do segredo do serviço | arquivo de ambiente dos dois |
 | O WhatsApp demorou para responder. Tente de novo. | o serviço está de pé, mas não respondeu a tempo | log do serviço |
 | O WhatsApp não conseguiu concluir agora. Tente de novo. | erro interno do serviço ou do navegador | registro de falhas e log do serviço |
-| Não foi possível abrir o WhatsApp. Tente de novo; se continuar, avise o suporte. | o Chromium não abriu (caminho errado, falta de memória, perfil em uso) | log do serviço |
+| Não foi possível abrir o WhatsApp. Tente de novo; se continuar, avise o suporte. | o Chromium não abriu na primeira conexão (caminho errado, falta de memória, perfil em uso) | log do serviço |
+| Não foi possível abrir o WhatsApp. O Ortus vai tentar de novo sozinho. | o mesmo, numa clínica que já estava conectada | log do serviço |
+| O WhatsApp desconectou. O Ortus está tentando reconectar. | queda passageira (seção 7) | log do serviço (`desconectado (<motivo>)`) |
+| O WhatsApp desconectou e não voltou sozinho. Conecte de novo. | três tentativas com um motivo que o Ortus não conhece | o motivo está no log: vale acrescentar às listas de `regras.mjs` |
+| A sessão foi encerrada no celular. | a conta foi removida em Dispositivos conectados | conectar de novo |
+| O WhatsApp pediu para conectar de novo. | a sessão guardada não vale mais | conectar de novo |
+| O WhatsApp bloqueou este número. Veja o motivo no celular da clínica. | bloqueio do próprio WhatsApp | celular da clínica |
+| O envio foi interrompido. Confira na conversa se a mensagem chegou. | o envio parou no meio e não deu para conferir | conversa com a pessoa |
 | Só o administrador da clínica conecta ou desconecta o WhatsApp. | quem pediu não é administrador desta clínica, ou entrou nela por convite | seção 5 |
 | Você não tem acesso às conversas do WhatsApp desta clínica. | falta o módulo Ficha do Paciente para essa pessoa nesta clínica | tela Equipe |
 | Este servidor chegou ao limite de clínicas com o WhatsApp ligado. Avise o suporte. | o serviço já tem `WHATSAPP_MAX_SESSOES` sessões abertas | log do serviço (`sessão recusada`) |
@@ -300,7 +327,8 @@ aplicativo).
 
 As frases do serviço que chegam à tela estão listadas em `FRASES_DO_SERVICO`
 (`lib/whatsappGateway.ts`). Uma frase nova no `server.mjs` precisa entrar
-nessa lista; fora dela o site mostra o aviso genérico.
+nessa lista; fora dela o site mostra o aviso genérico. `testes/whatsapp.test.mjs`
+confere as duas.
 
 ## 10. Limites, sem enfeite
 
@@ -322,25 +350,129 @@ nessa lista; fora dela o site mostra o aviso genérico.
   dentro do horário configurado e só com o WhatsApp conectado. Com o processo
   parado, nada sai.
 - **Arquivos**: até 3 MB por envio. Texto: até 4000 caracteres.
-- **Uma clínica, um lugar só.** Não conecte a mesma clínica no aplicativo de
-  computador e no servidor ao mesmo tempo. Cada serviço tem o próprio
-  agendador: o do aplicativo lê o banco local, o do servidor lê a nuvem, e a
-  sincronização entre os dois leva alguns segundos. Nesse intervalo os dois
-  podem enviar a mesma mensagem agendada ou automática.
+- **Mais de um computador ligado funciona, mas um basta.** A reserva na nuvem
+  (seção 11) garante que cada mensagem saia uma vez só, entre computadores e
+  entre o aplicativo e o servidor. O limite diário de retornos é conferido antes
+  de cada rodada: com dois mandando no mesmo minuto, pode passar em algumas
+  mensagens.
+- **Cancelar vale quando chega.** Uma agendada cancelada num computador sem
+  internet ainda pode sair por outro, até ele sincronizar.
 - **Um serviço, um conjunto de sessões.** Dois serviços apontando para a mesma
   pasta de sessão brigam pelo mesmo navegador. Rode um só por pasta.
 
-## 11. Onde está cada coisa no código
+## 11. Como uma mensagem automática ou agendada sai
+
+As regras estão em `services/whatsapp/lib/agendador.mjs` e `regras.mjs`, sem
+navegador nem banco: dá para testar tudo com `npm run test:regras`.
+
+1. **Lista.** A cada minuto o serviço lê todas as consultas que se encaixam na
+   regra, em páginas. Tira as que já têm envio e só então limita a 10 por tipo
+   de mensagem em cada rodada: quem está no fim da lista também chega a vez.
+   Débito lançado à mão não é consulta e não recebe nada.
+2. **Reserva.** Antes de mandar, grava a mensagem na nuvem com uma chave que o
+   banco não deixa repetir (`whatsapp_envios`, `UNIQUE (clinica_id, chave)`);
+   na agendada, muda a situação de "Agendada" para "Enviando" só se ela ainda
+   for "Agendada". **Quem consegue a reserva manda; os outros passam adiante.**
+   É o que permite ter mais de um computador ligado.
+3. **Envio.** Relê a consulta (remarcada, cancelada ou com outro paciente no
+   meio da rodada não recebe), espera alguns segundos e manda. Se alguém mexeu
+   nela e a cópia daqui ainda não sabia, a decisão fica para a rodada seguinte.
+4. **Resultado.** Grava "Enviada" ou "Falhou". O lembrete enviado marca também a
+   consulta na Agenda (`lembretes_agenda`).
+
+**Chaves.** Confirmação e lembrete: `<tipo>:<consulta>:<AAAAMMDDHHMM em UTC>`.
+Mudança de horário: a mesma forma, com `:2`, `:3`… no fim quando a consulta
+volta para um horário já avisado, ou quando a chave já saiu para quem estava no
+lugar do paciente de agora. Pós-consulta: `pos_consulta:<consulta>`.
+Aniversário: `aniversario:<paciente>:<ano>`. Retorno:
+`retorno:<paciente>:<última consulta>`. A segunda e a terceira tentativa
+terminam em `#2` e `#3`.
+
+**A última mensagem diz o horário certo.** A chave guarda o horário que o
+paciente leu. Em cada rodada, para cada consulta:
+
+- **Nunca recebeu nada**: sai a confirmação, se foi marcada há menos de 48 horas
+  e depois de a confirmação ser ligada.
+- **A última mensagem traz outro horário**: sai uma **mudança de horário**, com o
+  modelo da confirmação, se ela está ligada e diz o dia e a hora; senão, com um
+  texto próprio. O do lembrete não serve: foi escrito para a véspera, e "amanhã"
+  estaria errado. No fim vai a frase "Sua consulta mudou de horário: vale este,
+  não o da mensagem anterior." Espera dois minutos sem ninguém mexer, para não
+  mandar uma mensagem por tentativa de quem está remarcando. Ao abrir, olha as
+  mudanças do último mês (o programa pode ter ficado fechado no recesso); depois,
+  de hora em hora, as dos últimos quatro dias.
+- **Está na véspera** (o prazo do lembrete): sai o lembrete, a não ser que o
+  paciente já tenha sido lembrado deste horário, tenha recebido qualquer outra
+  mensagem com ele dentro do prazo, ou a clínica tenha lembrado pela Agenda.
+- **Mensagem que não dizia o dia, a hora nem "hoje" ou "amanhã"** não gera mudança
+  de horário: não há o que corrigir.
+- **A consulta trocou de paciente** (um desistiu, outro ficou com o horário): o que
+  foi para o primeiro não conta para o segundo, que recebe a confirmação e o
+  lembrete dele.
+
+Mensagem mandada pela versão 0.1.0 não tem o horário na chave. Nela, o serviço
+confere no texto que saiu se o dia e a hora ainda são os da consulta.
+
+Com dois computadores, um pode estar alguns segundos atrasado. Se a última
+mensagem é uma mudança que a consulta dele não mostra, ele espera. Passada uma
+hora, não é atraso: corrige, uma vez só depois de cada mudança da consulta. Se é
+um lembrete com o horário velho, mandado por quem não sabia da mudança, sai a
+correção.
+
+**Falha.** O serviço tenta de novo 10 minutos depois e, se falhar outra vez, 1
+hora depois. São três tentativas ao todo; aí a mensagem fica como "Falhou". A
+tela do WhatsApp avisa em qualquer aba até a pessoa abrir o Histórico (ou
+Agendadas), que mostra o motivo. Não se repete o que não adianta (número sem WhatsApp, telefone inválido)
+nem o que pode ter chegado: se o envio deu erro no meio, o serviço procura a
+mensagem na conversa e, sem conseguir conferir, deixa para a pessoa.
+
+**Presa em "Enviando".** Se o processo fecha no meio de um envio, depois de 1
+hora ela vira "Falhou" com "O envio foi interrompido. Confira na conversa se a
+mensagem chegou." Não é repetida sozinha.
+
+**Sem internet no WhatsApp**, nada é tentado: as três tentativas não se gastam.
+
+**Relógio.** Horário de envio, "hoje" e a data no texto usam o fuso da clínica
+(`clinicas.fuso_horario`; Brasília se estiver vazio).
+
+**Limite de convites de retorno por dia.** Contado no histórico: reabrir o
+programa não zera, e o que o outro computador mandou também conta.
+
+**Telefone.** 10 ou 11 dígitos é número do Brasil com DDD e ganha o 55, mesmo
+quando o DDD é 55. Zero na frente sai. Com `+` ou `00` vale o código do país
+escrito.
+
+### No aplicativo de computador
+
+A reserva é feita pelo processo principal, com o login de quem está no
+computador (`desktop/lib/reservaWhatsapp.cjs`). Por isso:
+
+- **Sem resposta da nuvem**, só continua mandando o computador que, nos últimos
+  30 dias, foi o único a mandar mensagens da clínica. Se há outro, ou se a
+  clínica ainda não mandou nenhuma, a mensagem espera.
+- **Quem está logado precisa ter Agenda ou Ficha do Paciente** nesta clínica.
+  Sem ninguém logado, ou em modo de consulta, nada sai. A tela diz o motivo.
+- Com alguém de outra clínica logado, o WhatsApp continua conectado e recebendo,
+  e as automáticas e agendadas desta param até alguém dela entrar.
+- Computador com a versão 0.1.0 não faz a reserva nem reconhece as mensagens da
+  versão nova: atualize no mesmo dia todos os que mandam WhatsApp.
+
+## 12. Onde está cada coisa no código
 
 | Arquivo | Papel |
 |---|---|
-| `services/whatsapp/server.mjs` | o serviço: sessões, conversas, agendador, rotas HTTP |
-| `services/whatsapp/lib/` | acesso ao banco (Supabase no servidor, SQLite pelo aplicativo) |
+| `services/whatsapp/server.mjs` | o serviço: sessões, conversas, envio, rotas HTTP |
+| `services/whatsapp/lib/agendador.mjs`, `regras.mjs` | o que mandar, para quem, quando e quantas vezes |
+| `services/whatsapp/lib/religacao.mjs` | quem caiu e quando tentar de novo |
+| `services/whatsapp/lib/repositorio*.mjs`, `dbLocal.mjs` | acesso ao banco (Supabase no servidor, SQLite pelo aplicativo), com o mesmo contrato |
+| `desktop/lib/reservaWhatsapp.cjs` | a reserva na nuvem, no aplicativo |
 | `services/whatsapp/Dockerfile` | imagem do serviço para contêiner |
 | `lib/whatsappGateway.ts` | modos, partida em desenvolvimento, chamada ao serviço, frases fixas |
 | `app/api/whatsapp/route.ts` | rota do site: login, clínica, permissão por ação, limpeza das respostas |
 | `lib/whatsappCliente.ts` | `WHATSAPP_ATIVO`, `situacaoWhatsapp()` (configurado, modo, estado, permissões) e `whatsappConectado()` para as outras telas |
+| `lib/whatsappEnvios.ts`, `lib/whatsappTelefone.ts` | situação de um envio e telefone, do lado da tela |
 | `app/whatsapp/` | a tela (Conversas, Automáticas, Agendadas, Histórico) |
 | `desktop/lib/whatsapp.cjs` | partida do serviço dentro do aplicativo |
+| `testes/whatsapp.test.mjs` | regras, dois computadores, reserva, religação e o serviço inteiro sobre peças de mentira |
 | `deploy/oracle/ortus-whatsapp.service` | unidade do systemd para a VM |
 | `docs/ORACLE.md`, seção 11 | passo a passo de instalação do serviço na VM (navegador, dependências, unidade) |

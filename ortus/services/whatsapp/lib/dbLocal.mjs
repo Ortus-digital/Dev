@@ -11,6 +11,10 @@
  *   POST /consulta  { tabela, filtros: [{col, op, valor}], ordem: [{col, asc}], limite, offset } → { dados }
  *   POST /contar    { tabela, filtros } → { total }
  *   POST /gravar    { tabela, op: 'insert'|'update'|'upsert'|'delete', dados, id } → { dados }
+ *   POST /whatsapp/reservar           { clinica_id, chave, dados } → { id } | { id: null } | { espere, motivo }
+ *   POST /whatsapp/reservar-agendada  { clinica_id, id } → { reservada } | { espere, motivo }
+ *   GET  /whatsapp/outro?clinica=     → { outro }
+ *   POST /sync/agora                  uma volta da sincronização; responde quando ela termina
  *   GET  /saude     → { ok: true }
  *
  * Todas as chamadas levam `x-ortus-db-secret: ORTUS_DB_SEGREDO`.
@@ -19,6 +23,8 @@
  */
 
 const TEMPO_LIMITE = 12_000;
+/** A reserva pergunta à nuvem (e pode renovar o login antes): desistir cedo deixaria reservado o que ninguém vai mandar. */
+const TEMPO_DA_RESERVA = 60_000;
 
 function urlBase() {
   return String(process.env.ORTUS_DB_URL || '').replace(/\/$/, '');
@@ -42,7 +48,7 @@ function erroHttp(status, mensagem) {
   return Object.assign(new Error(mensagem), { status });
 }
 
-async function chamar(caminho, { metodo = 'GET', corpo } = {}) {
+async function chamar(caminho, { metodo = 'GET', corpo, tempo = TEMPO_LIMITE } = {}) {
   const base = urlBase();
   const chave = segredo();
   if (!base || !chave) {
@@ -58,7 +64,7 @@ async function chamar(caminho, { metodo = 'GET', corpo } = {}) {
         'x-ortus-db-secret': chave,
       },
       body: corpo === undefined ? undefined : JSON.stringify(corpo),
-      signal: AbortSignal.timeout(TEMPO_LIMITE),
+      signal: AbortSignal.timeout(tempo),
     });
   } catch (err) {
     const expirou = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
@@ -112,4 +118,38 @@ export async function localGravar(operacao) {
 
 export async function localSaude() {
   await chamar('/saude');
+}
+
+/** Busca na nuvem o que mudou e diz como ficou. Com ela fora do ar a volta termina logo, e o que está aqui continua valendo. */
+export async function localSincronizar() {
+  return chamar('/sync/agora', { metodo: 'POST', corpo: {}, tempo: 30_000 });
+}
+
+// ---------------------------------------------------------------------
+// Reserva de envio (desktop/lib/reservaWhatsapp.cjs)
+// ---------------------------------------------------------------------
+
+/** `espere` = nada pode sair agora. O agendador para a rodada e a tela diz o motivo. */
+function exigirReserva(resposta) {
+  if (resposta?.espere) {
+    throw Object.assign(new Error(`reserva: ${resposta.motivo || 'sem_nuvem'}`), { espere: true, motivo: resposta.motivo || 'sem_nuvem' });
+  }
+  return resposta || {};
+}
+
+/** @returns {Promise<{ id: number|string }|null>} null = outro computador já tem esta mensagem */
+export async function localReservarEnvio(clinicaId, chave, dados) {
+  const { id } = exigirReserva(await chamar('/whatsapp/reservar', { metodo: 'POST', corpo: { clinica_id: clinicaId, chave, dados }, tempo: TEMPO_DA_RESERVA }));
+  return id == null ? null : { id };
+}
+
+/** @returns {Promise<boolean>} */
+export async function localReservarAgendada(clinicaId, id) {
+  const { reservada } = exigirReserva(await chamar('/whatsapp/reservar-agendada', { metodo: 'POST', corpo: { clinica_id: clinicaId, id }, tempo: TEMPO_DA_RESERVA }));
+  return reservada === true;
+}
+
+export async function localOutroComputador(clinicaId) {
+  const { outro } = await chamar(`/whatsapp/outro?clinica=${encodeURIComponent(clinicaId)}`);
+  return outro === true;
 }

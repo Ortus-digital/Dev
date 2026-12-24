@@ -6,6 +6,8 @@ export type StatusSessao = 'desconectado' | 'iniciando' | 'qr' | 'conectado' | '
 /** Onde o WhatsApp roda: no aplicativo de computador, num servidor sempre ligado ou em lugar nenhum. */
 export type ModoWhatsapp = 'aplicativo' | 'servidor' | 'indisponivel';
 
+export type PausaDoEnvio = 'sem_sinal' | 'sem_nuvem' | 'login' | 'permissao' | 'consulta';
+
 export type Sessao = {
   configurado: boolean;
   modo?: ModoWhatsapp;
@@ -15,6 +17,12 @@ export type Sessao = {
   nome?: string | null;
   erro?: string | null;
   agendador?: boolean;
+  /** Caiu e o Ortus está tentando voltar sozinho: a tela não pede o QR. */
+  religando?: boolean;
+  /** Por que as mensagens automáticas e agendadas estão esperando, mesmo com o WhatsApp conectado. */
+  pausa?: PausaDoEnvio | null;
+  /** Outro computador (ou o servidor) também manda mensagens desta clínica. */
+  outro?: boolean;
   /** Iniciar, ver o QR e desconectar: administrador da clínica que não entrou por convite. */
   podeConectar?: boolean;
   /** Ler as conversas e enviar: o módulo que abre esta tela. */
@@ -87,26 +95,6 @@ export async function chamarWhatsapp<T = unknown>(caminho: string, corpo?: Recor
 /** Só mensagem escrita para a tela aparece. Erro de biblioteca ou do navegador vira o aviso padrão. */
 export function mensagemDeErro(err: unknown, padrao: string) {
   return err instanceof ErroWhatsapp && err.message ? err.message : padrao;
-}
-
-/** Motivos de falha que o serviço grava em `whatsapp_envios` e `whatsapp_agendadas` (server.mjs). */
-const MOTIVOS_DE_ENVIO = new Set([
-  'Este número não tem WhatsApp.',
-  'WhatsApp desconectado.',
-  'Conversa inválida.',
-  'O WhatsApp atualizou a tela. Tente enviar de novo.',
-  'Não foi possível enviar.',
-]);
-
-/**
- * Motivo de falha de um envio, do jeito que pode ir para a tela. Versões antigas
- * do serviço gravavam a mensagem crua do navegador: o que não é um dos motivos
- * conhecidos vira o aviso fixo.
- */
-export function erroDeEnvio(texto: string | null | undefined): string | null {
-  const limpo = String(texto || '').trim();
-  if (!limpo) return null;
-  return MOTIVOS_DE_ENVIO.has(limpo) ? limpo : 'Não foi possível enviar.';
 }
 
 export function iniciais(nome: string) {

@@ -2,23 +2,23 @@
  * Repositório local (SQLite do desktop), via API de dados do Electron.
  *
  * Esta é a implementação "offline-first": as conversas e o agendador leem e
- * gravam no banco da própria clínica, sem Supabase e sem service role.
+ * gravam no banco da própria clínica, sem Supabase e sem service role. A
+ * exceção é a reserva de cada envio, que o processo principal faz na nuvem com
+ * o login de quem está no computador: é ela que impede dois computadores de
+ * mandarem a mesma mensagem (desktop/lib/reservaWhatsapp.cjs).
  *
- * Contrato consumido pelo server.mjs — igual ao de repositorioNuvem.mjs:
- *   sessões:       clinicaExiste
- *   mensagens:     salvarMensagem, listarMensagens, listarConversas
- *   agendador:     clinica, configAutomacoes, agendadasPendentes,
- *                  reservarAgendada, concluirAgendada, reservarEnvio,
- *                  concluirEnvio, agendamentosParaConfirmacao,
- *                  agendamentosParaLembrete, agendamentosParaPosConsulta,
- *                  agendamentosParaRetorno, lembretesEnviados, marcarLembrete,
- *                  pacientesParaAniversario, pacientesPorIds, chavesDeEnvio
+ * O contrato está em repositorio.mjs e é igual ao de repositorioNuvem.mjs.
  */
 
-import { dbLocalConfigurado, localConsultar, localGravar, localSaude } from './dbLocal.mjs';
+import {
+  dbLocalConfigurado, localConsultar, localContar, localGravar, localOutroComputador, localReservarAgendada, localReservarEnvio, localSaude,
+  localSincronizar,
+} from './dbLocal.mjs';
+import { FRASE_INTERROMPIDO, TIPOS_DE_HORARIO, desdeAPrimeira, digitosTelefone, marcaVale } from './regras.mjs';
 
 const PAGINA = 1000;
-const LIMITE_PAGINACAO = 20_000;
+/** Defesa contra laço sem fim, não um limite de uso: passar daqui é erro, nunca lista cortada em silêncio. */
+const MAXIMO_DE_PAGINAS = 200;
 const LIMITE_HISTORICO = 1000;
 const CACHE_PACIENTES_MS = 60_000;
 
@@ -54,8 +54,8 @@ function comoObjeto(valor) {
 
 /** DDD + últimos 8 dígitos (mesma regra de lib/whatsappTelefone.ts). */
 function chaveTelefone(telefone) {
-  let digitos = String(telefone || '').replace(/\D/g, '');
-  if (digitos.length >= 12 && digitos.startsWith('55')) digitos = digitos.slice(2);
+  // Campo com dois telefones não vira número para mandar, mas ainda serve para comparar.
+  const digitos = digitosTelefone(telefone)?.replace(/^55/, '') ?? String(telefone || '').replace(/\D/g, '');
   if (digitos.length < 10) return null;
   return `${digitos.slice(0, 2)}${digitos.slice(-8)}`;
 }
@@ -104,14 +104,15 @@ function mensagemDaApi(linha) {
   };
 }
 
+/** Todas as linhas, página por página. A ordem precisa terminar na chave, para nada repetir nem faltar. */
 async function consultarTudo(tabela, filtros, ordem) {
   const linhas = [];
-  for (let offset = 0; offset < LIMITE_PAGINACAO; offset += PAGINA) {
-    const pagina = await localConsultar(tabela, { filtros, ordem, limite: PAGINA, offset });
-    linhas.push(...pagina);
-    if (pagina.length < PAGINA) break;
+  for (let pagina = 0; pagina < MAXIMO_DE_PAGINAS; pagina += 1) {
+    const lidas = await localConsultar(tabela, { filtros, ordem, limite: PAGINA, offset: pagina * PAGINA });
+    linhas.push(...lidas);
+    if (lidas.length < PAGINA) return linhas;
   }
-  return linhas;
+  throw new Error(`leitura sem fim em ${tabela}`);
 }
 
 /** Mapa telefone → paciente (id/nome) para casar conversa e agendamento. */
@@ -299,14 +300,22 @@ async function clinicaExiste(clinicaId) {
 }
 
 /**
- * Nome/telefone da clínica. O SQLite não tem a tabela `clinicas`; o nome que
- * a clínica preencheu em Configurações fica em `configuracoes_clinica`
- * (chave `preferencias`). Sem isso, o server cai no nome do perfil do WhatsApp.
+ * Nome, telefone e fuso da clínica, do cadastro. Enquanto ele não desceu para
+ * este computador, vale o que a clínica preencheu em Configurações
+ * (`configuracoes_clinica`, chave `preferencias`). Sem nenhum dos dois, o
+ * server cai no nome do perfil do WhatsApp.
  */
 async function clinica(clinicaId) {
   if (!dbLocalConfigurado()) return {};
   const id = idClinica(clinicaId);
   if (id == null) return {};
+  const [cadastro] = await localConsultar('clinicas', { filtros: [{ col: 'id', op: 'eq', valor: id }], limite: 1 });
+  const dados = {
+    nome: texto(cadastro?.nome),
+    telefone: texto(cadastro?.telefone),
+    fuso_horario: texto(cadastro?.fuso_horario),
+  };
+  if (dados.nome && dados.telefone) return dados;
   const linhas = await localConsultar('configuracoes_clinica', {
     filtros: [
       { col: 'clinica_id', op: 'eq', valor: id },
@@ -316,8 +325,9 @@ async function clinica(clinicaId) {
   });
   const prefs = comoObjeto(linhas[0]?.valor) || {};
   return {
-    nome: texto(prefs.nome_clinica),
-    telefone: texto(prefs.telefone) || texto(prefs.telefone_clinica),
+    ...dados,
+    nome: dados.nome || texto(prefs.nome_clinica),
+    telefone: dados.telefone || texto(prefs.telefone) || texto(prefs.telefone_clinica),
   };
 }
 
@@ -335,66 +345,72 @@ async function configAutomacoes(clinicaId) {
   return comoObjeto(linhas[0]?.valor);
 }
 
-async function agendadasPendentes(clinicaId, agoraISO, limite = 20) {
-  if (!dbLocalConfigurado()) return [];
-  const clinicaIdNumero = idClinica(clinicaId);
-  if (clinicaIdNumero == null) return [];
-  return localConsultar('whatsapp_agendadas', {
-    filtros: [
-      { col: 'clinica_id', op: 'eq', valor: clinicaIdNumero },
-      { col: 'status', op: 'eq', valor: 'pendente' },
-      { col: 'enviar_em', op: 'lte', valor: agoraISO },
-    ],
-    ordem: [{ col: 'enviar_em', asc: true }],
-    limite: Math.max(1, Number(limite) || 20),
-  });
+/** Clínica das consultas do agendador, ou null quando não há o que ler. */
+function clinicaDaLeitura(clinicaId) {
+  return dbLocalConfigurado() ? idClinica(clinicaId) : null;
 }
 
-/** Equivalente local do update condicional (`status = pendente`). */
-async function reservarAgendada(id) {
-  if (!dbLocalConfigurado() || id == null) return false;
-  const linhas = await localConsultar('whatsapp_agendadas', {
-    filtros: [{ col: 'id', op: 'eq', valor: id }],
-    limite: 1,
-  });
-  if (linhas[0]?.status !== 'pendente') return false;
-  await localGravar({ tabela: 'whatsapp_agendadas', op: 'update', id, dados: { status: 'enviando' } });
-  return true;
+const daClinica = (clinica) => ({ col: 'clinica_id', op: 'eq', valor: clinica });
+
+async function agendadasPendentes(clinicaId, agoraISO) {
+  const clinica = clinicaDaLeitura(clinicaId);
+  if (clinica == null) return [];
+  return consultarTudo(
+    'whatsapp_agendadas',
+    [daClinica(clinica), { col: 'status', op: 'eq', valor: 'pendente' }, { col: 'enviar_em', op: 'lte', valor: agoraISO }],
+    [{ col: 'enviar_em', asc: true }, { col: 'id', asc: true }],
+  );
 }
 
-async function concluirAgendada(id, erro) {
+async function reservarAgendada(clinicaId, id) {
+  const clinica = clinicaDaLeitura(clinicaId);
+  if (clinica == null || id == null) return false;
+  return localReservarAgendada(clinica, id);
+}
+
+async function concluirAgendada(id, { status, erro }) {
   if (!dbLocalConfigurado() || id == null) return;
-  const dados = erro
-    ? { status: 'falha', erro: String(erro).slice(0, 500) }
-    : { status: 'enviada', enviada_em: new Date().toISOString(), erro: null };
+  const dados = { status, erro: erro ? String(erro).slice(0, 500) : null };
+  if (status === 'enviada') dados.enviada_em = new Date().toISOString();
   await localGravar({ tabela: 'whatsapp_agendadas', op: 'update', id, dados });
 }
 
-/**
- * Reserva o envio de uma automação. O Postgres garante unicidade em
- * (clinica_id, chave); aqui a checagem é feita antes do insert — o agendador
- * roda em série (rodarAgendador é single-flight), então não há corrida.
- */
+const enviosDesde = (clinica, tipos, desdeISO) => [
+  daClinica(clinica), { col: 'tipo', op: 'in', valor: [].concat(tipos) }, { col: 'created_at', op: 'gte', valor: desdeISO },
+];
+const DA_MAIS_ANTIGA = [{ col: 'created_at', asc: true }, { col: 'id', asc: true }];
+
+async function enviosDoTipo(clinicaId, tipos, desdeISO) {
+  const clinica = clinicaDaLeitura(clinicaId);
+  if (clinica == null) return [];
+  return consultarTudo('whatsapp_envios', enviosDesde(clinica, tipos, desdeISO), DA_MAIS_ANTIGA);
+}
+
+/** As mensagens de cada uma destas consultas que dizem o horário: na chave ou, nas da versão 0.1.0, só no texto. */
+async function enviosDasConsultas(clinicaId, consultas) {
+  const clinica = clinicaDaLeitura(clinicaId);
+  if (clinica == null) return [];
+  const linhas = [];
+  for (let i = 0; i < consultas.length; i += 40) {
+    const bloco = consultas.slice(i, i + 40);
+    const chaves = bloco.flatMap((ag) => TIPOS_DE_HORARIO.map((tipo) => ({ col: 'chave', op: 'like', valor: `${tipo}:${ag.id}:%` })));
+    chaves.push({ col: 'chave', op: 'in', valor: bloco.flatMap((ag) => TIPOS_DE_HORARIO.map((tipo) => `${tipo}:${ag.id}`)) });
+    linhas.push(...await consultarTudo(
+      'whatsapp_envios', [daClinica(clinica), { col: 'created_at', op: 'gte', valor: desdeAPrimeira(bloco) }, { op: 'or', valor: chaves }], DA_MAIS_ANTIGA,
+    ));
+  }
+  return linhas;
+}
+
+async function contarEnvios(clinicaId, tipo, desdeISO) {
+  const clinica = clinicaDaLeitura(clinicaId);
+  return clinica == null ? 0 : localContar('whatsapp_envios', enviosDesde(clinica, tipo, desdeISO));
+}
+
 async function reservarEnvio(clinicaId, chave, dados) {
-  if (!dbLocalConfigurado()) return null;
-  const clinicaIdNumero = idClinica(clinicaId);
-  if (clinicaIdNumero == null || !chave) return null;
-
-  const existentes = await localConsultar('whatsapp_envios', {
-    filtros: [
-      { col: 'clinica_id', op: 'eq', valor: clinicaIdNumero },
-      { col: 'chave', op: 'eq', valor: chave },
-    ],
-    limite: 1,
-  });
-  if (existentes.length) return null;
-
-  const linha = await localGravar({
-    tabela: 'whatsapp_envios',
-    op: 'insert',
-    dados: { clinica_id: clinicaIdNumero, chave, status: 'enviando', ...dados },
-  });
-  return linha ? { id: linha.id } : null;
+  const clinica = clinicaDaLeitura(clinicaId);
+  if (clinica == null || !chave) return null;
+  return localReservarEnvio(clinica, chave, dados);
 }
 
 async function concluirEnvio(id, erro) {
@@ -410,65 +426,94 @@ async function concluirEnvio(id, erro) {
   });
 }
 
-async function agendamentosParaConfirmacao(clinicaId, desdeISO, ateISO, limite = 30) {
-  if (!dbLocalConfigurado()) return [];
-  const clinicaIdNumero = idClinica(clinicaId);
-  if (clinicaIdNumero == null) return [];
-  const linhas = await localConsultar('agendamentos', {
-    filtros: [
-      { col: 'clinica_id', op: 'eq', valor: clinicaIdNumero },
-      { col: 'status', op: 'eq', valor: 'agendado' },
-      { col: 'created_at', op: 'gte', valor: desdeISO },
-      { col: 'data_hora', op: 'gt', valor: ateISO },
-    ],
-    ordem: [{ col: 'created_at', asc: true }],
-    limite: Math.max(1, Number(limite) || 30),
-  });
-  return comPaciente(linhas);
+/** Envio reservado há muito tempo e nunca concluído: o programa fechou no meio. */
+async function soltarPresas(clinicaId, antesISO) {
+  const clinica = clinicaDaLeitura(clinicaId);
+  if (clinica == null) return;
+  for (const tabela of ['whatsapp_envios', 'whatsapp_agendadas']) {
+    const presas = await localConsultar(tabela, {
+      filtros: [daClinica(clinica), { col: 'status', op: 'eq', valor: 'enviando' }, { col: 'updated_at', op: 'lt', valor: antesISO }],
+      limite: 200,
+    });
+    for (const linha of presas) {
+      await localGravar({ tabela, op: 'update', id: linha.id, dados: { status: 'falha', erro: FRASE_INTERROMPIDO } });
+    }
+  }
 }
 
-async function agendamentosParaLembrete(clinicaId, deISO, ateISO, limite = 60) {
-  if (!dbLocalConfigurado()) return [];
-  const clinicaIdNumero = idClinica(clinicaId);
-  if (clinicaIdNumero == null) return [];
-  const linhas = await localConsultar('agendamentos', {
-    filtros: [
-      { col: 'clinica_id', op: 'eq', valor: clinicaIdNumero },
+async function outroComputador(clinicaId) {
+  const clinica = clinicaDaLeitura(clinicaId);
+  return clinica == null ? false : localOutroComputador(clinica);
+}
+
+async function agendamentosParaConfirmacao(clinicaId, desdeISO, agoraISO) {
+  const clinica = clinicaDaLeitura(clinicaId);
+  if (clinica == null) return [];
+  return comPaciente(await consultarTudo(
+    'agendamentos',
+    [
+      daClinica(clinica),
+      { col: 'status', op: 'eq', valor: 'agendado' },
+      { col: 'created_at', op: 'gte', valor: desdeISO },
+      { col: 'data_hora', op: 'gt', valor: agoraISO },
+    ],
+    [{ col: 'created_at', asc: true }, { col: 'id', asc: true }],
+  ));
+}
+
+async function agendamentosParaLembrete(clinicaId, deISO, ateISO) {
+  const clinica = clinicaDaLeitura(clinicaId);
+  if (clinica == null) return [];
+  return comPaciente(await consultarTudo(
+    'agendamentos',
+    [
+      daClinica(clinica),
       { col: 'status', op: 'eq', valor: 'agendado' },
       { col: 'data_hora', op: 'gt', valor: deISO },
       { col: 'data_hora', op: 'lte', valor: ateISO },
     ],
-    ordem: [{ col: 'data_hora', asc: true }],
-    limite: Math.max(1, Number(limite) || 60),
-  });
-  return comPaciente(linhas);
+    [{ col: 'data_hora', asc: true }, { col: 'id', asc: true }],
+  ));
 }
 
-async function agendamentosParaPosConsulta(clinicaId, deISO, ateISO, limite = 40) {
-  if (!dbLocalConfigurado()) return [];
-  const clinicaIdNumero = idClinica(clinicaId);
-  if (clinicaIdNumero == null) return [];
-  const linhas = await localConsultar('agendamentos', {
-    filtros: [
-      { col: 'clinica_id', op: 'eq', valor: clinicaIdNumero },
+/** Consultas que alguém mudou desde então. Pode ter sido o valor: quem diz se foi o horário é o histórico de mensagens. */
+async function agendamentosMudados(clinicaId, desdeISO, agoraISO) {
+  const clinica = clinicaDaLeitura(clinicaId);
+  if (clinica == null) return [];
+  return consultarTudo(
+    'agendamentos',
+    [
+      daClinica(clinica),
+      { col: 'status', op: 'eq', valor: 'agendado' },
+      { col: 'data_hora', op: 'gt', valor: agoraISO },
+      { col: 'updated_at', op: 'gte', valor: desdeISO },
+    ],
+    [{ col: 'id', asc: true }],
+  );
+}
+
+async function agendamentosParaPosConsulta(clinicaId, deISO, ateISO) {
+  const clinica = clinicaDaLeitura(clinicaId);
+  if (clinica == null) return [];
+  return comPaciente(await consultarTudo(
+    'agendamentos',
+    [
+      daClinica(clinica),
       { col: 'status', op: 'in', valor: ['concluido', 'fiado'] },
       { col: 'data_hora', op: 'gte', valor: deISO },
       { col: 'data_hora', op: 'lte', valor: ateISO },
     ],
-    ordem: [{ col: 'data_hora', asc: true }],
-    limite: Math.max(1, Number(limite) || 40),
-  });
-  return comPaciente(linhas);
+    [{ col: 'data_hora', asc: true }, { col: 'id', asc: true }],
+  ));
 }
 
 async function agendamentosParaRetorno(clinicaId, inicioISO) {
-  if (!dbLocalConfigurado()) return [];
-  const clinicaIdNumero = idClinica(clinicaId);
-  if (clinicaIdNumero == null) return [];
+  const clinica = clinicaDaLeitura(clinicaId);
+  if (clinica == null) return [];
   return consultarTudo(
     'agendamentos',
     [
-      { col: 'clinica_id', op: 'eq', valor: clinicaIdNumero },
+      daClinica(clinica),
       { col: 'status', op: 'in', valor: ['agendado', 'concluido', 'fiado'] },
       { col: 'data_hora', op: 'gte', valor: inicioISO },
       { col: 'paciente_id', op: 'notnull' },
@@ -477,78 +522,84 @@ async function agendamentosParaRetorno(clinicaId, inicioISO) {
   );
 }
 
-/**
- * Agendamentos que já têm envio de lembrete registrado. O SQLite não tem a
- * tabela `lembretes_agenda`, então usamos a própria reserva de whatsapp_envios
- * (chave `lembrete:<id>`), que é gravada antes do envio.
- */
-async function lembretesEnviados(clinicaId, agendamentoIds) {
-  const clinicaIdNumero = idClinica(clinicaId);
-  const ids = [...new Set((agendamentoIds || []).filter(Boolean).map(String))];
-  if (!dbLocalConfigurado() || clinicaIdNumero == null || !ids.length) return new Set();
+/** A cópia deste computador pode ser de horas atrás (o notebook dormiu). Sem conseguir, vale o que está aqui, e a resposta é `false`. */
+async function porEmDia() {
+  if (!dbLocalConfigurado()) return true;
+  const estado = await localSincronizar().catch(() => null);
+  return estado?.agendaLida === true;
+}
 
-  const vistos = new Set();
-  for (let i = 0; i < ids.length; i += 500) {
-    const chaves = ids.slice(i, i + 500).map((id) => `lembrete:${id}`);
-    const linhas = await localConsultar('whatsapp_envios', {
+/** Como a consulta está neste instante: ela pode ter mudado depois que a rodada começou. */
+async function agendamentoAgora(clinicaId, id) {
+  const clinica = clinicaDaLeitura(clinicaId);
+  if (clinica == null) return null;
+  const [linha] = await localConsultar('agendamentos', { filtros: [{ col: 'id', op: 'eq', valor: id }, daClinica(clinica)], limite: 1 });
+  return linha ? { status: linha.status, data_hora: linha.data_hora, paciente_id: linha.paciente_id, updated_at: linha.updated_at } : null;
+}
+
+/** Consultas que já tiveram lembrete, pelo serviço (chave antiga, sem a data) ou pela clínica (`lembretes_agenda`), e quando. */
+async function lembretesEnviados(clinicaId, consultas, horasDaMarca) {
+  const vistos = new Map();
+  const anotar = (id, feitaEm, dataHora) => {
+    if (marcaVale(feitaEm, dataHora, horasDaMarca)) vistos.set(id, Math.max(vistos.get(id) || 0, Date.parse(feitaEm)));
+  };
+  const clinica = clinicaDaLeitura(clinicaId);
+  if (clinica == null) return vistos;
+  for (let i = 0; i < consultas.length; i += 400) {
+    const bloco = consultas.slice(i, i + 400);
+    const quando = new Map(bloco.map((ag) => [String(ag.id), ag.data_hora]));
+    const marcas = await localConsultar('lembretes_agenda', {
       filtros: [
-        { col: 'clinica_id', op: 'eq', valor: clinicaIdNumero },
-        { col: 'chave', op: 'in', valor: chaves },
+        { col: 'agendamento_id', op: 'in', valor: bloco.map((ag) => ag.id) },
+        { col: 'canal', op: 'in', valor: ['whatsapp', 'manual'] },
       ],
-      limite: chaves.length,
     });
-    for (const linha of linhas) {
-      const chave = String(linha.chave || '');
-      if (chave.startsWith('lembrete:')) vistos.add(chave.slice('lembrete:'.length));
+    const antigas = await localConsultar('whatsapp_envios', {
+      filtros: [
+        daClinica(clinica),
+        { col: 'chave', op: 'in', valor: bloco.map((ag) => `lembrete:${ag.id}`) },
+        { col: 'status', op: 'neq', valor: 'falha' },
+      ],
+    });
+    // Sem internet ninguém apaga a marca quando a consulta é remarcada: vale a hora em que ela foi feita.
+    for (const m of marcas) anotar(String(m.agendamento_id), m.enviado_em, quando.get(String(m.agendamento_id)));
+    for (const e of antigas) {
+      const id = String(e.chave).slice('lembrete:'.length);
+      anotar(id, e.created_at, quando.get(id));
     }
   }
   return vistos;
 }
 
-/**
- * A tabela `lembretes_agenda` não existe no SQLite: quem impede o reenvio é a
- * reserva em `whatsapp_envios`, feita antes de cada disparo. Nada a fazer.
- */
-async function marcarLembrete() {
-  return;
+/** A marca que a Agenda também lê, uma por consulta e canal. */
+async function marcarLembrete(clinicaId, agendamentoId) {
+  const clinica = clinicaDaLeitura(clinicaId);
+  if (clinica == null) return;
+  const enviado_em = new Date().toISOString();
+  const [atual] = await localConsultar('lembretes_agenda', {
+    filtros: [{ col: 'agendamento_id', op: 'eq', valor: agendamentoId }, { col: 'canal', op: 'eq', valor: 'whatsapp' }], limite: 1,
+  });
+  await localGravar(atual
+    ? { tabela: 'lembretes_agenda', op: 'update', id: atual.id, dados: { enviado_em } }
+    : { tabela: 'lembretes_agenda', op: 'insert', dados: { agendamento_id: agendamentoId, clinica_id: clinica, canal: 'whatsapp', enviado_em } });
 }
 
-async function pacientesParaAniversario(clinicaId) {
-  if (!dbLocalConfigurado()) return [];
-  const clinicaIdNumero = idClinica(clinicaId);
-  if (clinicaIdNumero == null) return [];
-  return consultarTudo(
+/** `dias` em MM-DD. */
+async function aniversariantes(clinicaId, dias) {
+  const clinica = clinicaDaLeitura(clinicaId);
+  if (clinica == null) return [];
+  const listas = await Promise.all(dias.map((dia) => consultarTudo(
     'pacientes',
-    [
-      { col: 'clinica_id', op: 'eq', valor: clinicaIdNumero },
-      { col: 'data_nascimento', op: 'notnull' },
-      { col: 'telefone', op: 'notnull' },
-    ],
+    [daClinica(clinica), { col: 'data_nascimento', op: 'like', valor: `%-${dia}` }, { col: 'telefone', op: 'notnull' }],
     [{ col: 'id', asc: true }],
-  );
+  )));
+  return listas.flat();
 }
 
 async function pacientesPorIds(clinicaId, ids) {
-  if (!dbLocalConfigurado()) return [];
-  const clinicaIdNumero = idClinica(clinicaId);
-  if (clinicaIdNumero == null || !ids?.length) return [];
+  if (clinicaDaLeitura(clinicaId) == null || !ids?.length) return [];
   const mapa = await mapaPacientesPorIds(ids);
   return [...mapa.values()].filter((paciente) => paciente.telefone);
-}
-
-async function chavesDeEnvio(clinicaId, tipo) {
-  if (!dbLocalConfigurado()) return new Set();
-  const clinicaIdNumero = idClinica(clinicaId);
-  if (clinicaIdNumero == null || !tipo) return new Set();
-  const linhas = await consultarTudo(
-    'whatsapp_envios',
-    [
-      { col: 'clinica_id', op: 'eq', valor: clinicaIdNumero },
-      { col: 'tipo', op: 'eq', valor: tipo },
-    ],
-    [{ col: 'id', asc: true }],
-  );
-  return new Set(linhas.map((linha) => String(linha.chave)));
 }
 
 export function criarRepositorioLocal() {
@@ -562,7 +613,7 @@ export function criarRepositorioLocal() {
     clinica,
     configAutomacoes,
     // O banco local não conhece a assinatura: no aplicativo de computador quem barra é a nuvem,
-    // na sincronização. Aqui a clínica sempre "pode gravar".
+    // na reserva de cada envio e na sincronização. Aqui a clínica sempre "pode gravar".
     aceitaEscrita: async () => true,
     salvarMensagem,
     listarMensagens,
@@ -570,16 +621,23 @@ export function criarRepositorioLocal() {
     agendadasPendentes,
     reservarAgendada,
     concluirAgendada,
+    enviosDoTipo,
+    enviosDasConsultas,
+    contarEnvios,
     reservarEnvio,
     concluirEnvio,
+    soltarPresas,
+    outroComputador,
     agendamentosParaConfirmacao,
     agendamentosParaLembrete,
+    agendamentosMudados,
     agendamentosParaPosConsulta,
     agendamentosParaRetorno,
+    porEmDia,
+    agendamentoAgora,
     lembretesEnviados,
     marcarLembrete,
-    pacientesParaAniversario,
+    aniversariantes,
     pacientesPorIds,
-    chavesDeEnvio,
   };
 }
