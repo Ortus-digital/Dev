@@ -6,23 +6,28 @@ import Link from 'next/link';
 import { dados as tabelas, usuarioDaSessao } from '@/lib/local/consulta';
 import { clinicScope, readRouteCache, writeRouteCache } from '@/lib/routeListCache';
 import { useClinica } from '@/app/context/ClinicaContext';
-import { carregarConfig } from '@/lib/configClinica';
-import { CONFIG_KEYS } from '@/lib/configKeys';
 import { PROFILE_PATCH_EVENT, readProfileSession } from '@/lib/profileSession';
-import { normalizarTaxasMaquininha, TAXAS_MAQUININHA_PADRAO, type TaxaMaquininha } from '@/lib/configDefaults';
+import { calcularValorLiquido, type TaxaMaquininha } from '@/lib/configDefaults';
 import CustomSelect from '@/components/ui/CustomSelect';
+import Modal from '@/components/ui/Modal';
+import ContasDoPaciente from '@/components/financeiro/ContasDoPaciente';
+import ModalConcluirAtendimento from '@/components/financeiro/ModalConcluirAtendimento';
+import ModalReceber from '@/components/financeiro/ModalReceber';
+import { useLeitura } from '@/components/financeiro/useLeitura';
+import { conversaNoOrtus, enderecoDaConversa } from '@/components/orcamentos/conversa';
 import { usePatientSlideOver } from '@/components/PatientSlideOver';
 import ModalNovoAgendamento from '@/components/agenda/ModalNovoAgendamento';
+import { lerPessoaDaAgenda } from '@/components/agenda/pessoaDaAgenda';
 import {
   Bell,
   Check,
   ChevronLeft,
   ChevronRight,
   FileText,
-  Loader2,
   RefreshCw,
   Search,
   Settings,
+  X,
 } from 'lucide-react';
 import { BotaoChamar } from '@/components/chamadas/BotaoChamar';
 import { useInboxCounts } from '@/hooks/useInboxCounts';
@@ -32,6 +37,19 @@ import Aviso from '@/components/ui/Aviso';
 import BentoClinicSwitcher from '@/components/dashboard/BentoClinicSwitcher';
 import PlayerClinica from '@/components/dashboard/PlayerClinica';
 import type { ReactNode } from 'react';
+import { avisoDeOutraUnidade, listarAReceber, type ContaAReceber } from '@/lib/aReceber';
+import { podeAbrir } from '@/lib/acessoModulos';
+import { apareceNaAgenda, escopoDaAgenda } from '@/lib/agendaAcesso';
+import { textoDeAlergia, type AnamneseParaAlerta } from '@/lib/alertasClinicos';
+import { montarMensagemEvento } from '@/lib/comunicacao';
+import { centavos, consultaEmAberto, ehDebitoAntigo, lerDinheiro, nomeEmbutido, numero, opcoesDeForma } from '@/lib/dinheiro';
+import { buildDocumentoContexto } from '@/lib/documentVariables';
+import { fraseDeErro } from '@/lib/fraseDeErro';
+import { lerTudo } from '@/lib/paginar';
+import { carregarTaxasAtivas } from '@/lib/recebimentoAgendamento';
+import { useModulos } from '@/lib/useModulos';
+import { situacaoWhatsapp } from '@/lib/whatsappCliente';
+import { linkWhatsappDoAparelho } from '@/lib/whatsappTelefone';
 
 function DicaBotao({ texto, children }: { texto: string; children: ReactNode }) {
   const ancora = useRef<HTMLSpanElement>(null);
@@ -74,53 +92,23 @@ type AgendaItem = {
   status?: string | null;
   valor_final?: number | null;
   observacoes?: string | null;
+  tipo_registro?: string | null;
   profissional_id?: string | number | null;
+  profissionais?: { nome?: string | null } | { nome?: string | null }[] | null;
   pacientes?: {
     id?: string;
     nome?: string;
     telefone?: string | null;
     data_nascimento?: string | null;
-    ficha_medica?: any;
     foto_url?: string | null;
     planos?: { nome?: string; tipo?: string } | null;
   } | null;
 };
 
-type Tratamento = { id: string; procedimento: string; status: string; observacoes?: string | null };
-type Pendencia = { id: string; titulo: string; detalhe: string; href: string };
-type Periodo = 'hoje' | 'semana' | 'mes';
-type Financeiro = {
-  recebido: number;
-  pagamentos: number;
-  previsto: number;
-  restantes: number;
-  atraso: number;
-  atrasados: number;
-};
+const DASH_CACHE_KEY = 'ortus:dashboard:v4';
 
-const FIN_VAZIO: Financeiro = { recebido: 0, pagamentos: 0, previsto: 0, restantes: 0, atraso: 0, atrasados: 0 };
-const DASH_CACHE_KEY = 'ortus:dashboard:v2';
-
-type DashSnap = {
-  agendaHoje: AgendaItem[];
-  tratamentos: Tratamento[];
-  pendencias: Pendencia[];
-  ultimaVisita: string | null;
-  saldoAberto: number;
-  financeiro: Financeiro;
-  barras: { id: string; rotulo: string; valor: number }[];
-  fiados: { id: string; valor_final?: number | null; pacientes?: { id?: string; nome?: string } | null }[];
-  duracaoMin: number;
-  abertura: string;
-  fechamento: string;
-};
-
-function readDashBoot(): DashSnap | null {
-  if (typeof localStorage === 'undefined') return null;
-  const cid = localStorage.getItem('ortus_clinica_id');
-  const clinicId = !cid || cid === 'all' || cid === 'todas' ? 'all' : cid;
-  return readRouteCache<DashSnap>(DASH_CACHE_KEY, clinicScope(clinicId));
-}
+/** O que já estava na tela: vale até a leitura chegar, se ainda for o mesmo dia. */
+type DashSnap = { dia: string; agendaHoje: AgendaItem[] };
 
 function iniciais(nome?: string | null) {
   const partes = (nome || '').trim().split(/\s+/).filter(Boolean);
@@ -185,28 +173,14 @@ function tarefasPendentes(lista: TarefaDia[] | undefined | null) {
     .slice(0, 12);
 }
 
-function lerTarefasCache(): TarefaDia[] {
-  if (typeof localStorage === 'undefined') return [];
-  const cid = localStorage.getItem('ortus_clinica_id');
-  const clinicId = !cid || cid === 'all' || cid === 'todas' ? 'all' : cid;
-  return tarefasPendentes(readRouteCache<{ tarefas: TarefaDia[] }>(TAREFAS_CACHE_KEY, clinicScope(clinicId))?.tarefas);
+/** O que a tela Tarefas deixou guardado destas clínicas; vazio quando não há nada. */
+function lerTarefasCache(escopo: string): TarefaDia[] | null {
+  const guardadas = tarefasPendentes(readRouteCache<{ tarefas: TarefaDia[] }>(TAREFAS_CACHE_KEY, escopo)?.tarefas);
+  return guardadas.length > 0 ? guardadas : null;
 }
 
 function abrirBusca() {
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, ctrlKey: true, bubbles: true }));
-}
-
-function lerValor(texto: string) {
-  const limpo = texto.replace(/[^\d,.]/g, '');
-  const normal = limpo.includes(',') ? limpo.replace(/\./g, '').replace(',', '.') : limpo;
-  const n = Number(normal);
-  return Number.isFinite(n) ? n : 0;
-}
-
-function whatsAppDe(telefone?: string | null) {
-  const digitos = (telefone || '').replace(/\D/g, '');
-  if (digitos.length < 10) return null;
-  return `https://wa.me/${digitos.startsWith('55') ? digitos : `55${digitos}`}`;
 }
 
 function rotuloStatus(status?: string | null) {
@@ -226,34 +200,18 @@ function saudacaoAgora() {
 
 type LinhaTaxa = { id: string; nome: string; taxa: number; parcelas: number };
 
-function taxaResolvida(lista: TaxaMaquininha[], pred: (t: TaxaMaquininha) => boolean) {
-  return lista.find(pred) || TAXAS_MAQUININHA_PADRAO.find(pred) || null;
-}
-
-function linhasDaTaxa(grupo: string, lista: TaxaMaquininha[]): LinhaTaxa[] {
-  if (grupo === 'pix_debito') {
-    const pix = taxaResolvida(lista, (t) => t.tipo === 'pix');
-    const debVisa = taxaResolvida(lista, (t) => t.tipo === 'debito' && t.bandeira === 'Visa/Master');
-    const debOutro = taxaResolvida(lista, (t) => t.tipo === 'debito' && t.bandeira !== 'Visa/Master');
-    return [
-      pix && pix.ativo !== false && { id: pix.id, nome: 'PIX', taxa: pix.taxa_percentual, parcelas: 1 },
-      debVisa && debVisa.ativo !== false && { id: debVisa.id, nome: 'Débito Visa/Master', taxa: debVisa.taxa_percentual, parcelas: 1 },
-      debOutro && debOutro.ativo !== false && { id: debOutro.id, nome: 'Débito Elo/outros', taxa: debOutro.taxa_percentual, parcelas: 1 },
-    ].filter((item): item is LinhaTaxa => !!item);
-  }
-  const bandeira = grupo === 'credito_visa' ? 'Visa/Master' : 'Elo';
-  const salvas = lista.filter((t) => t.bandeira === bandeira && t.parcela != null && t.tipo !== 'debito' && t.tipo !== 'pix');
-  const base = TAXAS_MAQUININHA_PADRAO.filter((t) => t.bandeira === bandeira && t.parcela != null);
-  return base
-    .map((p) => salvas.find((s) => s.parcela === p.parcela) || p)
-    .filter((t) => t.ativo !== false)
-    .sort((a, b) => (a.parcela || 0) - (b.parcela || 0))
-    .map((t) => ({
-      id: t.id,
-      nome: t.parcela === 1 ? 'À vista' : `${t.parcela}x`,
-      taxa: t.taxa_percentual,
-      parcelas: t.parcela || 1,
-    }));
+/** As formas da clínica em grupos para a calculadora: PIX e débito juntos, e cada bandeira de crédito com as parcelas dela. */
+function gruposDeTaxa(taxas: TaxaMaquininha[]): { value: string; label: string; linhas: LinhaTaxa[] }[] {
+  const formas = opcoesDeForma(taxas);
+  const aVista = formas.flatMap((f): LinhaTaxa[] => (f.taxa ? [{ id: f.taxa.id, nome: f.label.replace(' · ', ' '), taxa: numero(f.taxa.taxa_percentual), parcelas: 1 }] : []));
+  return [
+    { value: 'a_vista', label: 'PIX e débito', linhas: aVista },
+    ...formas.filter((f) => f.tipo === 'credito').map((f) => ({
+      value: f.value,
+      label: f.label.replace(' · ', ' '),
+      linhas: f.parcelas.map(({ n, taxa }): LinhaTaxa => ({ id: taxa.id, nome: n === 1 ? 'À vista' : `${n}x`, taxa: numero(taxa.taxa_percentual), parcelas: n })),
+    })),
+  ].filter((grupo) => grupo.linhas.length > 0);
 }
 
 function FotoPaciente({ pacienteId, nome, url, claro = false, grande = false }: { pacienteId?: string | null; nome?: string | null; url?: string | null; claro?: boolean; grande?: boolean }) {
@@ -266,20 +224,19 @@ function FotoPaciente({ pacienteId, nome, url, claro = false, grande = false }: 
   );
 }
 
-const SELECT_AGENDA = 'id, clinica_id, data_hora, procedimento, status, valor_final, observacoes, profissional_id, pacientes(id, nome, telefone, data_nascimento, foto_url, planos(nome, tipo))';
+const SELECT_AGENDA = 'id, clinica_id, data_hora, procedimento, status, valor_final, observacoes, tipo_registro, profissional_id, profissionais(nome), pacientes(id, nome, telefone, data_nascimento, foto_url, planos(nome, tipo))';
+
+/** As consultas de um dia, sem as canceladas. Lança quando a leitura falha: "nenhuma consulta" seria mentira. */
+async function lerDia(clinicaIds: number[], dia: string): Promise<AgendaItem[]> {
+  const { inicio, fim } = limitesDia(dia);
+  const linhas = await lerTudo<AgendaItem>((de, ate) => tabelas.from('agendamentos').select(SELECT_AGENDA)
+    .in('clinica_id', clinicaIds).gte('data_hora', inicio).lte('data_hora', fim)
+    .order('data_hora').order('id').range(de, ate));
+  return linhas.filter((a) => a.status !== 'cancelado' && !ehDebitoAntigo(a));
+}
 
 function moeda(valor: number) {
   return valor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-}
-
-function alergiaDe(ficha: any) {
-  if (!ficha) return 'Não informado';
-  if (typeof ficha.alergia === 'string' && ficha.alergia.trim()) return ficha.alergia;
-  if (typeof ficha.alergias === 'string' && ficha.alergias.trim()) return ficha.alergias;
-  if (Array.isArray(ficha.alergias) && ficha.alergias.length) return ficha.alergias.join(', ');
-  if (ficha['Alergia Antibiótico']) return 'Alergia a antibiótico';
-  if (ficha['Alergia Anestésico']) return 'Alergia a anestésico';
-  return 'Nenhuma registrada';
 }
 
 function planoNome(planos?: { nome?: string; tipo?: string } | null) {
@@ -288,124 +245,73 @@ function planoNome(planos?: { nome?: string; tipo?: string } | null) {
   return planos.nome || 'Particular';
 }
 
-function inicioDoPeriodo(periodo: Periodo) {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  if (periodo === 'semana') {
-    const dia = d.getDay();
-    const delta = dia === 0 ? 6 : dia - 1;
-    d.setDate(d.getDate() - delta);
-  } else if (periodo === 'mes') {
-    d.setDate(1);
-  }
-  return d;
+/** Só os dias: a bolinha do calendário. */
+type MarcaDoMes = Pick<AgendaItem, 'data_hora' | 'clinica_id' | 'profissional_id'>;
+
+async function lerMarcasDoMes(clinicaIds: number[], ano: number, mes: number): Promise<MarcaDoMes[]> {
+  const inicio = new Date(ano, mes, 1, 0, 0, 0, 0).toISOString();
+  const fim = new Date(ano, mes + 1, 0, 23, 59, 59, 999).toISOString();
+  const linhas = await lerTudo<AgendaItem>((de, ate) => tabelas.from('agendamentos')
+    .select('data_hora, clinica_id, profissional_id, status, tipo_registro, observacoes')
+    .in('clinica_id', clinicaIds).gte('data_hora', inicio).lte('data_hora', fim)
+    .order('data_hora').order('id').range(de, ate));
+  return linhas.filter((a) => a.status !== 'cancelado' && !ehDebitoAntigo(a));
 }
 
-function somarFinanceiro(
-  lista: { data_hora: string; status?: string | null; valor_final?: number | null }[],
-  fiados: { valor_final?: number | null }[],
-  agora = Date.now(),
-): { fin: Financeiro; barras: { rotulo: string; valor: number }[] } {
-  const validos = lista.filter((a) => a.status !== 'cancelado');
-  const concluidos = validos.filter((a) => a.status === 'concluido');
-  const futuros = validos.filter((a) => a.status !== 'concluido' && new Date(a.data_hora).getTime() >= agora);
+/** O que o cartão aberto mostra do paciente. O que falhou fica vazio: a tela mostra "—", nunca zero nem "nenhuma". */
+async function lerDetalhe(pacienteId: string) {
+  const [historico, paciente, anamneses, contas] = await Promise.all([
+    tabelas.from('agendamentos').select('data_hora').eq('paciente_id', pacienteId).in('status', ['concluido', 'fiado']).order('data_hora', { ascending: false }).limit(1),
+    tabelas.from('pacientes').select('clinica_id, ficha_medica').eq('id', pacienteId).maybeSingle(),
+    tabelas.from('paciente_anamneses').select('*').eq('paciente_id', pacienteId),
+    listarAReceber({ clinicaIds: [], pacienteId }).catch(() => null),
+  ]);
+  const ultima = (historico.data as { data_hora: string }[] | null)?.[0]?.data_hora;
+  const ficha = paciente.data as { clinica_id?: number | string | null; ficha_medica?: unknown } | null;
+  const leuAlergias = !paciente.error && !anamneses.error && ficha !== null;
   return {
-    fin: {
-      recebido: concluidos.reduce((acc, a) => acc + (a.valor_final || 0), 0),
-      pagamentos: concluidos.length,
-      previsto: futuros.reduce((acc, a) => acc + (a.valor_final || 0), 0),
-      restantes: futuros.length,
-      atraso: fiados.reduce((acc, a) => acc + (a.valor_final || 0), 0),
-      atrasados: fiados.length,
-    },
-    barras: [],
+    ultima: ultima ? new Date(ultima).toLocaleDateString('pt-BR') : null,
+    clinicaId: ficha?.clinica_id == null ? null : Number(ficha.clinica_id),
+    contas,
+    saldo: contas ? centavos(contas.reduce((s, c) => s + c.valor, 0)) : null,
+    /** null = não deu para ler; '' = nenhuma registrada. */
+    alergia: leuAlergias ? textoDeAlergia(ficha?.ficha_medica, (anamneses.data as AnamneseParaAlerta[] | null) ?? []) ?? '' : null,
   };
 }
 
-function barrasHora(lista: AgendaItem[]) {
-  const mapa = new Map<number, number>();
-  for (let h = 8; h <= 18; h += 1) mapa.set(h, 0);
-  lista.filter((a) => a.status === 'concluido').forEach((a) => {
-    const h = new Date(a.data_hora).getHours();
-    if (mapa.has(h)) mapa.set(h, (mapa.get(h) || 0) + (a.valor_final || 0));
-  });
-  return Array.from(mapa.entries()).map(([h, valor]) => ({
-    id: `h-${h}`,
-    rotulo: String(h).padStart(2, '0'),
-    valor,
-  }));
-}
-
-
-function barrasDia(lista: { data_hora: string; status?: string | null; valor_final?: number | null }[], dias: Date[]) {
-  return dias.map((d) => {
-    const chave = d.toISOString().split('T')[0];
-    const valor = lista
-      .filter((a) => a.status === 'concluido' && a.data_hora.slice(0, 10) === chave)
-      .reduce((acc, a) => acc + (a.valor_final || 0), 0);
-    return {
-      id: chave,
-      rotulo: d.toLocaleDateString('pt-BR', { weekday: 'narrow', day: 'numeric' }),
-      valor,
-    };
-  });
-}
-
 export default function Dashboard() {
-  const boot = typeof sessionStorage !== 'undefined' ? readDashBoot() : null;
-  const [loading, setLoading] = useState(() => !boot);
-  const [agendaHoje, setAgendaHoje] = useState<AgendaItem[]>(() => boot?.agendaHoje ?? []);
-  const [tratamentos, setTratamentos] = useState<Tratamento[]>(() => boot?.tratamentos ?? []);
-  const [pendencias, setPendencias] = useState<Pendencia[]>(() => boot?.pendencias ?? []);
-  const [ultimaVisita, setUltimaVisita] = useState<string | null>(() => boot?.ultimaVisita ?? null);
-  const [saldoAberto, setSaldoAberto] = useState(() => boot?.saldoAberto ?? 0);
-  const [financeiro, setFinanceiro] = useState<Financeiro>(() => boot?.financeiro ?? FIN_VAZIO);
-  const [barras, setBarras] = useState<{ id: string; rotulo: string; valor: number }[]>(() => boot?.barras ?? []);
-  const [concluindo, setConcluindo] = useState(false);
-  const [periodo, setPeriodo] = useState<Periodo>('hoje');
-  const [duracaoMin, setDuracaoMin] = useState(() => boot?.duracaoMin ?? 40);
-  const [abertura, setAbertura] = useState(() => boot?.abertura ?? '08:00');
-  const [fechamento, setFechamento] = useState(() => boot?.fechamento ?? '18:00');
-  const [fiados, setFiados] = useState<{ id: string; valor_final?: number | null; pacientes?: { id?: string; nome?: string } | null }[]>(() => boot?.fiados ?? []);
+  const [concluindoId, setConcluindoId] = useState<number | null>(null);
+  const [recebendo, setRecebendo] = useState<{ pacienteId: string; nome: string; clinicaId: number | null; conta: ContaAReceber | null } | null>(null);
+  // Passa de "próxima" para "em atendimento" sozinho, na hora marcada, e vira o dia com a tela aberta.
+  const [agora, setAgora] = useState(() => Date.now());
   const { activeClinicId, activeClinic, clinics, loading: clinicLoading } = useClinica();
   const { openPatient } = usePatientSlideOver();
   const { mensagensCount, notificacoesCount } = useInboxCounts();
-  const jaCarregou = useRef(!!boot);
-  const reqId = useRef(0);
-  const periodoReqId = useRef(0);
-  const avisoTimer = useRef<number | null>(null);
+  const acesso = useModulos();
+  const { pode } = acesso;
   const [modalAgenda, setModalAgenda] = useState(false);
-  const [aviso, setAviso] = useState<string | null>(null);
-  const hojeISO = useMemo(() => isoLocal(new Date()), []);
-  const [diaISO, setDiaISO] = useState(hojeISO);
+  const [aviso, setAviso] = useState<{ texto: string } | null>(null);
+  const hojeISO = isoLocal(new Date(agora));
+  /** Vazio = hoje, seja qual for o dia. */
+  const [diaEscolhido, setDiaEscolhido] = useState<string | null>(null);
+  const diaISO = diaEscolhido ?? hojeISO;
   const [mesCursor, setMesCursor] = useState(() => {
-    const agora = new Date();
-    return { ano: agora.getFullYear(), mes: agora.getMonth() };
+    const data = new Date();
+    return { ano: data.getFullYear(), mes: data.getMonth() };
   });
-  const [marcados, setMarcados] = useState<string[]>([]);
-  const [agendaVista, setAgendaVista] = useState<AgendaItem[]>(() => boot?.agendaHoje ?? []);
   const [selId, setSelId] = useState<string | null>(null);
-  const [carregandoDia, setCarregandoDia] = useState(false);
-  const [tarefasDia, setTarefasDia] = useState<TarefaDia[]>(lerTarefasCache);
-  const [tarefasCarregando, setTarefasCarregando] = useState(() => lerTarefasCache().length === 0);
   const [appDesktop, setAppDesktop] = useState(false);
-  const [taxas, setTaxas] = useState<TaxaMaquininha[]>([]);
   const [calcValor, setCalcValor] = useState('');
-  const [calcGrupo, setCalcGrupo] = useState('pix_debito');
+  const [calcGrupo, setCalcGrupo] = useState('a_vista');
   const [nomeUsuario, setNomeUsuario] = useState(() => readProfileSession()?.nome || '');
-  const [detalhe, setDetalhe] = useState<{
-    pacienteId: string;
-    tratamentos: Tratamento[];
-    ultima: string | null;
-    saldo: number;
-    ficha: any;
-  } | null>(null);
 
-  function avisar(mensagem: string) {
-    setAviso(mensagem);
-    if (avisoTimer.current) window.clearTimeout(avisoTimer.current);
-    avisoTimer.current = window.setTimeout(() => setAviso(null), 2600);
-  }
+  const avisar = (texto: string) => setAviso({ texto });
+  useEffect(() => {
+    if (!aviso) return;
+    // Mensagem de recebimento traz valor e comissão: precisa de mais tempo para ler.
+    const timer = window.setTimeout(() => setAviso(null), aviso.texto.length > 40 ? 5000 : 2600);
+    return () => window.clearTimeout(timer);
+  }, [aviso]);
 
   const idsClinica = useMemo(() => {
     if (activeClinicId && activeClinicId !== 'all') return [Number(activeClinicId)];
@@ -413,73 +319,60 @@ export default function Dashboard() {
   }, [activeClinicId, clinics]);
 
   useEffect(() => {
-    if (clinicLoading) return;
-    carregar({ silent: jaCarregou.current });
-    // idsClinica cobre a troca de clínica
+    const timer = window.setInterval(() => setAgora(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // De quem é a agenda que aparece, com a mesma regra da Agenda: quem não atende vê a de todos; quem atende, a sua.
+  const quem = useLeitura('eu', lerPessoaDaAgenda, 'Não foi possível abrir a agenda. Confira a internet e tente de novo.');
+  const eu = quem.dados;
+  const escopo = useMemo(
+    () => (eu ? escopoDaAgenda(eu, idsClinica.map((id) => clinics.find((c) => Number(c.id) === id) ?? { id })) : null),
+    [eu, idsClinica, clinics],
+  );
+  const daPessoa = <T extends MarcaDoMes>(lista: T[]): T[] => (eu && escopo ? lista.filter((a) => apareceNaAgenda(eu, escopo, a.clinica_id, a.profissional_id)) : []);
+
+  const clinicas = clinicLoading || idsClinica.length === 0 ? '' : idsClinica.join(',');
+  const hojeLido = useLeitura(clinicas && `${clinicas}|${hojeISO}`, () => lerDia(idsClinica, hojeISO), 'Não foi possível carregar a agenda de hoje. Confira a internet e tente de novo.');
+  const diaLido = useLeitura(clinicas && diaEscolhido ? `${clinicas}|${diaEscolhido}` : '', () => lerDia(idsClinica, diaISO), 'Não foi possível carregar as consultas deste dia. Confira a internet e tente de novo.');
+  const mesLido = useLeitura(clinicas && `${clinicas}|${mesCursor.ano}-${mesCursor.mes}`, () => lerMarcasDoMes(idsClinica, mesCursor.ano, mesCursor.mes), 'Não foi possível ler o calendário.');
+  const marcados = new Set(daPessoa(mesLido.dados ?? []).map((item) => isoLocal(new Date(item.data_hora))));
+
+  // Enquanto a leitura não chega vale o que estava na tela da última vez, se for do mesmo dia e das mesmas clínicas.
+  const [guardada, setGuardada] = useState<AgendaItem[] | null>(null);
+  const [tarefasGuardadas, setTarefasGuardadas] = useState<TarefaDia[] | null>(null);
+  const escopoCache = clinicScope(activeClinicId);
+  useEffect(() => {
+    const antes = readRouteCache<DashSnap>(DASH_CACHE_KEY, escopoCache);
+    setGuardada(antes?.dia === hojeISO ? antes.agendaHoje : null);
+    setTarefasGuardadas(lerTarefasCache(escopoCache));
+  }, [escopoCache, hojeISO]);
+  const lidaHoje = hojeLido.dados && escopo ? daPessoa(hojeLido.dados) : null;
+  const listaHoje = clinicLoading || clinicas ? lidaHoje ?? guardada : [];
+  const agendaHoje = listaHoje ?? [];
+  useEffect(() => {
+    if (lidaHoje) writeRouteCache<DashSnap>(DASH_CACHE_KEY, escopoCache, { dia: hojeISO, agendaHoje: lidaHoje });
+    // A lista filtrada muda com a leitura e com quem está usando.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clinicLoading, activeClinicId, idsClinica.join(',')]);
+  }, [hojeLido.dados, escopo]);
 
+  const erroHoje = quem.erro ?? hojeLido.erro;
+  const { recarregar: relerQuem } = quem;
+  const { recarregar: relerHoje } = hojeLido;
+  const { recarregar: relerDia } = diaLido;
+  const { recarregar: relerMes } = mesLido;
+  function atualizar() {
+    if (!eu) relerQuem();
+    relerHoje();
+    relerDia();
+    relerMes();
+  }
+  // Marcar, concluir, receber e excluir avisam por este evento, venham do Início, da busca do topo ou do cartão do paciente.
   useEffect(() => {
-    if (!jaCarregou.current) return;
-    // Invalida fetch de período anterior (evita barras “fantasma” ao alternar Hoje/Semana/Mês)
-    periodoReqId.current += 1;
-    if (periodo === 'hoje') {
-      aplicarFinanceiroHoje(agendaHoje, fiados);
-      return;
-    }
-    carregarPeriodo(periodo, periodoReqId.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [periodo]);
-
-  useEffect(() => {
-    if (diaISO === hojeISO) {
-      setAgendaVista(agendaHoje);
-      setCarregandoDia(false);
-      return;
-    }
-    if (clinicLoading || idsClinica.length === 0) {
-      setAgendaVista([]);
-      setCarregandoDia(false);
-      return;
-    }
-    let ativo = true;
-    setCarregandoDia(true);
-    tabelas.from('agendamentos')
-      .select(SELECT_AGENDA)
-      .gte('data_hora', limitesDia(diaISO).inicio)
-      .lte('data_hora', limitesDia(diaISO).fim)
-      .in('clinica_id', idsClinica)
-      .order('data_hora', { ascending: true })
-      .then(({ data }) => {
-        if (!ativo) return;
-        setAgendaVista(((data as AgendaItem[]) || []).filter((item) => item.status !== 'cancelado'));
-        setCarregandoDia(false);
-      });
-    return () => {
-      ativo = false;
-    };
-  }, [diaISO, hojeISO, agendaHoje, clinicLoading, idsClinica]);
-
-  useEffect(() => {
-    if (clinicLoading || idsClinica.length === 0) return;
-    const inicio = new Date(mesCursor.ano, mesCursor.mes, 1, 0, 0, 0, 0).toISOString();
-    const fim = new Date(mesCursor.ano, mesCursor.mes + 1, 0, 23, 59, 59, 999).toISOString();
-    let ativo = true;
-    tabelas.from('agendamentos')
-      .select('data_hora')
-      .gte('data_hora', inicio)
-      .lte('data_hora', fim)
-      .in('clinica_id', idsClinica)
-      .neq('status', 'cancelado')
-      .then(({ data }) => {
-        if (!ativo) return;
-        const dias = new Set((data || []).map((item: { data_hora: string }) => isoLocal(new Date(item.data_hora))));
-        setMarcados([...dias] as string[]);
-      });
-    return () => {
-      ativo = false;
-    };
-  }, [mesCursor, clinicLoading, idsClinica]);
+    const aoMudar = () => { relerHoje(); relerDia(); relerMes(); };
+    window.addEventListener('ortus:agenda-changed', aoMudar);
+    return () => window.removeEventListener('ortus:agenda-changed', aoMudar);
+  }, [relerHoje, relerDia, relerMes]);
 
   useEffect(() => {
     let ativo = true;
@@ -494,42 +387,24 @@ export default function Dashboard() {
     };
   }, []);
 
-  useEffect(() => {
-    if (clinicLoading) return;
-    if (idsClinica.length === 0) {
-      setTarefasDia([]);
-      setTarefasCarregando(false);
-      return;
-    }
-    let ativo = true;
-    tabelas.from('v_tarefas_completo')
+  const [concluidas, setConcluidas] = useState<string[]>([]);
+  const tarefasLidas = useLeitura(clinicas, async () => {
+    const { data, error } = await tabelas.from('v_tarefas_completo')
       .select('id, titulo, status, prioridade, data_limite, paciente_nome, responsavel_nome')
       .in('clinica_id', idsClinica)
       .neq('status', 'concluido')
       .not('data_limite', 'is', null)
       .order('data_limite', { ascending: true })
-      .limit(12)
-      .then(({ data }) => {
-        if (!ativo) return;
-        setTarefasDia(tarefasPendentes(data as TarefaDia[]));
-        setTarefasCarregando(false);
-      });
-    return () => {
-      ativo = false;
-    };
-  }, [clinicLoading, idsClinica]);
+      .limit(12);
+    if (error) throw error;
+    return tarefasPendentes(data as TarefaDia[]);
+  }, 'Não foi possível carregar as tarefas. Confira a internet e tente de novo.');
+  const tarefas = clinicLoading || clinicas ? tarefasLidas.dados ?? tarefasGuardadas : [];
+  const tarefasDia = (tarefas ?? []).filter((t) => !concluidas.includes(t.id));
 
-  useEffect(() => {
-    if (clinicLoading || idsClinica.length === 0) return;
-    let ativo = true;
-    void carregarConfig<TaxaMaquininha[]>(idsClinica[0], CONFIG_KEYS.taxas_maquininha, 'ortus_taxas_maquininha', TAXAS_MAQUININHA_PADRAO).then((raw) => {
-      if (!ativo) return;
-      setTaxas(normalizarTaxasMaquininha(raw));
-    });
-    return () => {
-      ativo = false;
-    };
-  }, [clinicLoading, idsClinica]);
+  // As taxas são de cada clínica: em "Todas as clínicas" vale a primeira, com o nome dela na tela.
+  const clinicaDasTaxas = clinicLoading ? null : idsClinica[0] ?? null;
+  const taxasLidas = useLeitura(clinicaDasTaxas === null ? '' : String(clinicaDasTaxas), () => carregarTaxasAtivas(clinicaDasTaxas ?? 0), 'Não foi possível carregar as taxas. Confira a internet e tente de novo.');
 
   useEffect(() => {
     const aplicar = () => setNomeUsuario(readProfileSession()?.nome || '');
@@ -553,250 +428,42 @@ export default function Dashboard() {
   }, [nomeUsuario]);
 
   async function concluirTarefa(id: string) {
-    const anterior = tarefasDia;
-    setTarefasDia((lista) => lista.filter((t) => t.id !== id));
-    const { error } = await tabelas.from('tarefas').update({ status: 'concluido' }).eq('id', id);
+    setConcluidas((ids) => [...ids, id]);
+    const { data, error } = await tabelas.from('tarefas').update({ status: 'concluido' }).eq('id', id).neq('status', 'concluido').select('id');
     if (error) {
-      setTarefasDia(anterior);
-      avisar('Não foi possível concluir a tarefa.');
+      setConcluidas((ids) => ids.filter((outro) => outro !== id));
+      avisar(fraseDeErro(error, 'Não foi possível concluir a tarefa. Tente de novo.'));
       return;
     }
-    avisar('Tarefa concluída.');
+    // Sem linha: outra pessoa já concluiu ou apagou. Some do mesmo jeito.
+    avisar(Array.isArray(data) && data.length > 0 ? 'Tarefa concluída.' : 'Esta tarefa já tinha sido concluída ou não existe mais.');
+    tarefasLidas.recarregar();
   }
 
-  function aplicarFinanceiroHoje(
-    hojeLista: AgendaItem[],
-    listaFiados: { valor_final?: number | null }[],
-  ) {
-    const { fin } = somarFinanceiro(hojeLista, listaFiados);
-    setFinanceiro(fin);
-    setBarras(barrasHora(hojeLista));
-  }
+  // Só a consulta que ainda não foi fechada (concluída, fiada, faltou) pode ser concluída por aqui.
+  const abertas = agendaHoje.filter((a) => consultaEmAberto(a.status));
+  const emAtendimento = abertas.find((a) => new Date(a.data_hora).getTime() <= agora) ?? null;
+  const proximoAgendamento = abertas.find((a) => new Date(a.data_hora).getTime() > agora) ?? null;
 
-  async function carregar(opts?: { silent?: boolean }) {
-    const id = ++reqId.current;
-    if (!opts?.silent) setLoading(true);
-
-    const filtros = idsClinica;
-    if (filtros.length === 0) {
-      if (id === reqId.current) {
-        setAgendaHoje([]);
-        setPendencias([]);
-        setFinanceiro(FIN_VAZIO);
-        setLoading(false);
-        jaCarregou.current = true;
-      }
-      return;
-    }
-
-    const hoje = isoLocal(new Date());
-    const agora = new Date();
-    const prefClinica = filtros[0];
-
-    const [agendaRes, fiadosRes] = await Promise.all([
-      tabelas.from('agendamentos')
-        .select(SELECT_AGENDA)
-        .gte('data_hora', limitesDia(hoje).inicio)
-        .lte('data_hora', limitesDia(hoje).fim)
-        .in('clinica_id', filtros)
-        .order('data_hora', { ascending: true }),
-      tabelas.from('agendamentos')
-        .select('id, valor_final, data_hora, pacientes(id, nome)')
-        .eq('status', 'fiado')
-        .in('clinica_id', filtros)
-        .limit(8),
-    ]);
-
-    if (id !== reqId.current) return;
-
-    const hojeLista = ((agendaRes.data as AgendaItem[]) || []).filter((a) => a.status !== 'cancelado');
-    const listaFiados = (fiadosRes.data || []) as typeof fiados;
-    setAgendaHoje(hojeLista);
-    setFiados(listaFiados);
-    if (periodo === 'hoje') aplicarFinanceiroHoje(hojeLista, listaFiados);
-
-    const pend: Pendencia[] = [];
-    hojeLista.filter((a) => a.status === 'agendado').slice(0, 3).forEach((a) => {
-      pend.push({
-        id: `conf-${a.id}`,
-        titulo: a.pacientes?.nome || 'Paciente',
-        detalhe: `${hora(a.data_hora)} · Aguardando confirmação`,
-        href: a.pacientes?.id ? `/pacientes/${a.pacientes.id}` : '/agenda',
-      });
-    });
-    listaFiados.slice(0, 3).forEach((a) => {
-      pend.push({
-        id: `deb-${a.id}`,
-        titulo: a.pacientes?.nome || 'Paciente',
-        detalhe: `Débito em aberto · ${moeda(a.valor_final || 0)}`,
-        href: a.pacientes?.id ? `/pacientes/${a.pacientes.id}` : '/financeiro',
-      });
-    });
-    hojeLista
-      .filter((a) => a.pacientes?.planos && a.pacientes.planos.tipo !== 'particular' && a.status === 'agendado')
-      .slice(0, 2)
-      .forEach((a) => {
-        pend.push({
-          id: `aut-${a.id}`,
-          titulo: a.pacientes?.nome || 'Paciente',
-          detalhe: `Autorização · ${planoNome(a.pacientes?.planos)}`,
-          href: a.pacientes?.id ? `/pacientes/${a.pacientes.id}` : '/agenda',
-        });
-      });
-    const proximasPendencias = pend.slice(0, 6);
-    setPendencias(proximasPendencias);
-    setLoading(false);
-    jaCarregou.current = true;
-
-    const atuais = hojeLista.filter((a) => a.status !== 'concluido');
-    const emCurso = atuais.find((a) => new Date(a.data_hora).getTime() <= agora.getTime()) || atuais[0] || null;
-    const pacienteId = emCurso?.pacientes?.id;
-    const soma = somarFinanceiro(hojeLista, listaFiados);
-    const fin = soma.fin;
-    const barrasHoje = barrasHora(hojeLista);
-    const snapBase = {
-      agendaHoje: hojeLista,
-      pendencias: proximasPendencias,
-      financeiro: periodo === 'hoje' ? fin : financeiro,
-      barras: periodo === 'hoje' ? barrasHoje : barras,
-      fiados: listaFiados,
-      duracaoMin,
-      abertura,
-      fechamento,
-    };
-
-    void carregarConfig(prefClinica, 'preferencias', 'ortus_preferencias', {
-      duracao_consulta_padrao: 40,
-      horario_abertura: '08:00',
-      horario_fechamento: '18:00',
-    }).then((prefs) => {
-      if (id !== reqId.current) return;
-      setDuracaoMin(Number(prefs?.duracao_consulta_padrao) || 40);
-      setAbertura(prefs?.horario_abertura || '08:00');
-      setFechamento(prefs?.horario_fechamento || '18:00');
-    });
-
-    if (!pacienteId) {
-      setTratamentos([]);
-      setUltimaVisita(null);
-      setSaldoAberto(0);
-      writeRouteCache(DASH_CACHE_KEY, clinicScope(activeClinicId), {
-        ...snapBase,
-        tratamentos: [],
-        ultimaVisita: null,
-        saldoAberto: 0,
-      });
-      return;
-    }
-
-    writeRouteCache(DASH_CACHE_KEY, clinicScope(activeClinicId), {
-      ...snapBase,
-      tratamentos,
-      ultimaVisita,
-      saldoAberto,
-    });
-
-    void Promise.all([
-      tabelas.from('paciente_tratamentos').select('id, procedimento, status, observacoes').eq('paciente_id', pacienteId).order('criado_em', { ascending: false }).limit(6),
-      tabelas.from('agendamentos').select('data_hora').eq('paciente_id', pacienteId).eq('status', 'concluido').order('data_hora', { ascending: false }).limit(1),
-      tabelas.from('agendamentos').select('valor_final').eq('paciente_id', pacienteId).eq('status', 'fiado'),
-      tabelas.from('pacientes').select('id, ficha_medica').eq('id', pacienteId).maybeSingle(),
-    ]).then(([{ data: trats }, { data: historico }, { data: debitos }, { data: fichaRow }]) => {
-      if (id !== reqId.current) return;
-      const nextTrats = (trats as Tratamento[]) || [];
-      const nextVisita = historico?.[0]?.data_hora ? new Date(historico[0].data_hora).toLocaleDateString('pt-BR') : null;
-      const nextSaldo = (debitos || []).reduce((acc: number, item: { valor_final?: number | null }) => acc + (item.valor_final || 0), 0);
-      setTratamentos(nextTrats);
-      setUltimaVisita(nextVisita);
-      setSaldoAberto(nextSaldo);
-      const agendaComFicha = fichaRow?.ficha_medica
-        ? hojeLista.map((item) => (
-          item.pacientes?.id === pacienteId
-            ? { ...item, pacientes: { ...item.pacientes, ficha_medica: fichaRow.ficha_medica } }
-            : item
-        ))
-        : hojeLista;
-      if (fichaRow?.ficha_medica) setAgendaHoje(agendaComFicha);
-      writeRouteCache(DASH_CACHE_KEY, clinicScope(activeClinicId), {
-        ...snapBase,
-        agendaHoje: agendaComFicha,
-        tratamentos: nextTrats,
-        ultimaVisita: nextVisita,
-        saldoAberto: nextSaldo,
-      });
-    });
-  }
-
-  async function carregarPeriodo(alvo: Periodo, req: number) {
-    if (alvo === 'hoje' || idsClinica.length === 0) return;
-    const inicio = inicioDoPeriodo(alvo);
-    const fim = new Date();
-    fim.setHours(23, 59, 59, 999);
-    const { data } = await tabelas.from('agendamentos')
-      .select('data_hora, status, valor_final')
-      .gte('data_hora', inicio.toISOString())
-      .lte('data_hora', fim.toISOString())
-      .in('clinica_id', idsClinica)
-      .neq('status', 'cancelado');
-    if (req !== periodoReqId.current) return;
-
-    const lista = data || [];
-    const { fin } = somarFinanceiro(lista, fiados);
-    setFinanceiro(fin);
-
-    if (alvo === 'semana') {
-      const dias = Array.from({ length: 7 }, (_, i) => {
-        const d = new Date(inicio);
-        d.setDate(inicio.getDate() + i);
-        return d;
-      });
-      setBarras(barrasDia(lista, dias));
-    } else {
-      const semanas = 4;
-      const barrasMes = Array.from({ length: semanas }, (_, i) => {
-        const de = new Date(inicio);
-        de.setDate(1 + i * 7);
-        const ate = new Date(de);
-        ate.setDate(de.getDate() + 6);
-        const valor = lista
-          .filter((a: { data_hora: string; status?: string | null }) => {
-            const t = new Date(a.data_hora).getTime();
-            return a.status === 'concluido' && t >= de.getTime() && t <= ate.getTime();
-          })
-          .reduce((acc: number, a: { valor_final?: number | null }) => acc + (a.valor_final || 0), 0);
-        return { id: `sem-${i}`, rotulo: `${i + 1}ª`, valor };
-      });
-      setBarras(barrasMes);
-    }
-  }
-
-  const emAtendimento = useMemo(() => {
-    const agora = Date.now();
-    const abertos = agendaHoje.filter((a) => a.status !== 'concluido');
-    return abertos.find((a) => new Date(a.data_hora).getTime() <= agora) || abertos[0] || null;
-  }, [agendaHoje]);
-
-  const proximoAgendamento = useMemo(() => {
-    const agora = Date.now();
-    const futuros = agendaHoje.filter(
-      (a) => a.status !== 'concluido' && new Date(a.data_hora).getTime() >= agora,
-    );
-    return futuros[0] || agendaHoje.find((a) => a.status !== 'concluido') || null;
-  }, [agendaHoje]);
-
-  async function concluirAtual() {
-    if (!emAtendimento) return;
-    setConcluindo(true);
-    await tabelas.from('agendamentos').update({ status: 'concluido' }).eq('id', emAtendimento.id);
-    await carregar({ silent: true });
-    setConcluindo(false);
-  }
+  type Clinica = number | string | null | undefined;
+  const podeConcluir = (clinica: Clinica) => pode(['agenda', 'ficha_paciente', 'financeiro'], clinica);
+  const vePagamentos = (clinica: Clinica) => pode(['ficha_paciente', 'financeiro', 'orcamentos'], clinica);
+  const podeReceber = (clinica: Clinica) => pode(['ficha_paciente', 'financeiro'], clinica);
+  const vePreco = (clinica: Clinica) => pode(['agenda', 'ficha_paciente', 'financeiro', 'orcamentos', 'inteligencia'], clinica);
+  const podeMarcar = idsClinica.some((id) => pode(['agenda', 'ficha_paciente'], id));
+  const abreAgenda = podeAbrir(acesso, '/agenda');
+  const abreTarefas = podeAbrir(acesso, '/tarefas');
 
   const clinicaNome = activeClinic && activeClinic.id !== 'all' ? (activeClinic as { nome?: string }).nome : 'Todas as clínicas';
   const primeiroNome = nomeUsuario.trim().split(/\s+/)[0] || '';
   const pacienteCurso = emAtendimento?.pacientes;
   const anosCurso = idade(pacienteCurso?.data_nascimento);
-  const listaDia = diaISO === hojeISO ? agendaHoje : agendaVista;
+  const listaLida = diaEscolhido === null ? listaHoje : diaLido.dados && escopo ? daPessoa(diaLido.dados) : clinicLoading || clinicas ? null : [];
+  const listaDia = listaLida ?? [];
+  const erroAgenda = diaEscolhido === null ? erroHoje : quem.erro ?? diaLido.erro;
+  const carregandoDia = listaLida === null && !erroAgenda;
+  // Com mais de um profissional na lista, cada consulta diz de quem é.
+  const variosProfissionais = new Set(listaDia.map((a) => String(a.profissional_id ?? ''))).size > 1;
   const padraoId = diaISO === hojeISO ? (emAtendimento?.id || proximoAgendamento?.id || null) : null;
   const selecionado = selId === ''
     ? null
@@ -804,30 +471,21 @@ export default function Dashboard() {
   const pacienteSel = selecionado?.pacientes;
   const pacienteSelId = pacienteSel?.id || '';
 
-  useEffect(() => {
-    if (!pacienteSelId) return;
-    let ativo = true;
-    Promise.all([
-      tabelas.from('paciente_tratamentos').select('id, procedimento, status, observacoes').eq('paciente_id', pacienteSelId).order('criado_em', { ascending: false }).limit(4),
-      tabelas.from('agendamentos').select('data_hora').eq('paciente_id', pacienteSelId).eq('status', 'concluido').order('data_hora', { ascending: false }).limit(1),
-      tabelas.from('agendamentos').select('valor_final').eq('paciente_id', pacienteSelId).eq('status', 'fiado'),
-      tabelas.from('pacientes').select('id, ficha_medica').eq('id', pacienteSelId).maybeSingle(),
-    ]).then(([{ data: trats }, { data: historico }, { data: debitos }, { data: fichaRow }]) => {
-      if (!ativo) return;
-      setDetalhe({
-        pacienteId: pacienteSelId,
-        tratamentos: (trats as Tratamento[]) || [],
-        ultima: historico?.[0]?.data_hora ? new Date(historico[0].data_hora).toLocaleDateString('pt-BR') : null,
-        saldo: (debitos || []).reduce((acc: number, item: { valor_final?: number | null }) => acc + (item.valor_final || 0), 0),
-        ficha: fichaRow?.ficha_medica ?? null,
-      });
-    });
-    return () => {
-      ativo = false;
-    };
-  }, [pacienteSelId]);
-
-  const detalheAtual = detalhe?.pacienteId && detalhe.pacienteId === pacienteSel?.id ? detalhe : null;
+  // Relê quando a agenda relê: receber, concluir e marcar mudam o saldo e a última visita.
+  const { dados: detalheAtual, recarregar: relerDetalhe } = useLeitura(pacienteSelId, () => lerDetalhe(pacienteSelId), 'Não foi possível ler o paciente.', hojeLido.dados);
+  // O WhatsApp da consulta aberta sai pelo número da clínica, dentro do Ortus, quando ele está conectado; senão, pelo do
+  // aparelho. Lido ao abrir o cartão: depois do toque, esperar a resposta faria o navegador bloquear a outra janela.
+  const clinicaSel = selecionado?.clinica_id == null ? 0 : Number(selecionado.clinica_id);
+  const { dados: conversa } = useLeitura(pacienteSelId && clinicaSel && pacienteSel?.telefone ? `${clinicaSel}|${pacienteSelId}` : '', async () => {
+    const contexto = buildDocumentoContexto({ paciente_nome: pacienteSel?.nome?.trim().split(/\s+/)[0], clinica_nome: clinics.find((c) => Number(c.id) === clinicaSel)?.nome });
+    const [situacao, texto] = await Promise.all([
+      conversaNoOrtus(acesso, clinicaSel) ? situacaoWhatsapp(clinicaSel) : null,
+      montarMensagemEvento(clinicaSel, 'generico', 'whatsapp', contexto).then((m) => m.mensagem, () => ''),
+    ]);
+    return { noOrtus: Boolean(situacao?.conectado && situacao.podeConversar), texto };
+  }, '', acesso.pronto);
+  // A anamnese só é lida por quem tem a ficha: sem ela o banco devolve vazio, e "nenhuma registrada" seria perigoso.
+  const alergias = detalheAtual?.alergia == null || !pode('ficha_paciente', detalheAtual.clinicaId) ? null : detalheAtual.alergia;
   const celulas = gradeMes(mesCursor.ano, mesCursor.mes);
   const rotuloMes = new Date(mesCursor.ano, mesCursor.mes, 1).toLocaleDateString('pt-BR', { month: 'short', year: 'numeric' });
   const rotuloLinha = new Date(`${diaISO}T12:00:00`).toLocaleDateString('pt-BR', { day: 'numeric', month: 'long' });
@@ -844,23 +502,32 @@ export default function Dashboard() {
     setSelId(selecionado?.id === id ? '' : id);
   }
 
+  function abrirRecebimento(paciente: { id: string; nome?: string | null }) {
+    const contas = detalheAtual?.contas ?? [];
+    setRecebendo({ pacienteId: paciente.id, nome: paciente.nome || 'Paciente', clinicaId: detalheAtual?.clinicaId ?? null, conta: contas.length === 1 ? contas[0] : null });
+  }
+
+  function recebeu(mensagem: string) {
+    avisar(mensagem);
+    atualizar();
+    relerDetalhe();
+  }
+
   function escolherDia(iso: string) {
-    setDiaISO(iso);
+    setDiaEscolhido(iso === hojeISO ? null : iso);
     setSelId(null);
     const data = new Date(`${iso}T12:00:00`);
     setMesCursor({ ano: data.getFullYear(), mes: data.getMonth() });
   }
 
   const consultasDia = listaDia.length;
-  const concluidasDia = listaDia.filter((item) => item.status === 'concluido').length;
+  const concluidasDia = listaDia.filter((item) => item.status === 'concluido' || item.status === 'fiado').length;
   const ratioConsultas = consultasDia > 0 ? concluidasDia / consultasDia : 0;
-  const valorCalc = lerValor(calcValor);
-  const gruposTaxa = [
-    { value: 'pix_debito', label: 'PIX e débito' },
-    { value: 'credito_visa', label: 'Crédito Visa/Master' },
-    { value: 'credito_outros', label: 'Crédito Elo/Outros' },
-  ].filter((grupo) => linhasDaTaxa(grupo.value, taxas).length > 0);
-  const formasCalc = linhasDaTaxa(calcGrupo, taxas);
+  const valorCalc = lerDinheiro(calcValor);
+  const gruposTaxa = gruposDeTaxa(taxasLidas.dados ?? []);
+  const grupoCalc = gruposTaxa.find((grupo) => grupo.value === calcGrupo) ?? gruposTaxa[0] ?? null;
+  const formasCalc = grupoCalc?.linhas ?? [];
+  const unidadeDasTaxas = idsClinica.length > 1 ? clinics.find((c) => Number(c.id) === clinicaDasTaxas)?.nome ?? null : null;
   const rotulo = 'mb-1.5 block text-xs font-medium text-neutral-500';
   const listaRef = useRef<HTMLUListElement>(null);
   const [recorte, setRecorte] = useState(0);
@@ -888,7 +555,7 @@ export default function Dashboard() {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-x-hidden overflow-y-auto px-2.5 py-2.5 sm:px-3 sm:py-3 md:px-4 md:py-3.5 lg:overflow-hidden">
-      <Aviso mensagem={aviso} />
+      <Aviso mensagem={aviso?.texto ?? null} />
       <div className="grid gap-2.5 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_17.75rem] lg:grid-rows-[auto_auto_minmax(0,1fr)] lg:gap-3">
         <div className="relative order-1 -mx-2.5 -mt-2.5 flex flex-col gap-3 overflow-hidden rounded-b-[2rem] bg-[#141816] px-3 pb-3 pt-[max(2rem,calc(env(safe-area-inset-top)+1.25rem))] sm:-mx-3 sm:-mt-3 md:-mx-4 md:-mt-3.5 lg:contents">
         <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_60%_0%,rgba(190,220,90,0.32),transparent_60%)] lg:hidden" />
@@ -921,15 +588,17 @@ export default function Dashboard() {
                 )}
               </Link>
             </DicaBotao>
-            <DicaBotao texto="Configurações">
-              <Link
-                href="/configuracoes"
-                aria-label="Configurações"
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-black/10 bg-white text-neutral-700 hover:bg-neutral-50"
-              >
-                <Settings size={15} />
-              </Link>
-            </DicaBotao>
+            {podeAbrir(acesso, '/configuracoes') && (
+              <DicaBotao texto="Configurações">
+                <Link
+                  href="/configuracoes"
+                  aria-label="Configurações"
+                  className="flex h-9 w-9 items-center justify-center rounded-full border border-black/10 bg-white text-neutral-700 hover:bg-neutral-50"
+                >
+                  <Settings size={15} />
+                </Link>
+              </DicaBotao>
+            )}
             <DicaBotao texto="Buscar">
               <button
                 type="button"
@@ -966,6 +635,11 @@ export default function Dashboard() {
                     {anosCurso != null ? ` · ${anosCurso} anos` : ''}
                   </p>
                 </>
+              ) : listaHoje === null ? (
+                <>
+                  <p className="text-sm text-neutral-500 lg:text-neutral-300">Agenda de hoje</p>
+                  <h2 className="mt-1 break-words text-xl font-semibold text-neutral-900 lg:text-white">{erroHoje ? 'Não deu para carregar' : 'Carregando…'}</h2>
+                </>
               ) : (
                 <>
                   <p className="text-sm text-neutral-500 lg:text-neutral-300">Nenhum atendimento agora</p>
@@ -975,7 +649,7 @@ export default function Dashboard() {
                   <p className="mt-0.5 text-sm text-neutral-500 lg:text-neutral-300">
                     {proximoAgendamento
                       ? `Próxima consulta · ${hora(proximoAgendamento.data_hora)} · ${proximoAgendamento.procedimento || 'Consulta'}`
-                      : 'Abra a agenda e encaixe o próximo paciente.'}
+                      : abreAgenda ? 'Abra a agenda e encaixe o próximo paciente.' : 'Não há mais consultas para hoje.'}
                   </p>
                 </>
               )}
@@ -984,15 +658,16 @@ export default function Dashboard() {
           <div className="relative z-[1] mt-3 flex flex-wrap gap-2">
             {emAtendimento ? (
               <>
-                <button
-                  type="button"
-                  onClick={concluirAtual}
-                  disabled={concluindo}
-                  className="inline-flex h-11 items-center gap-1.5 rounded-full bg-neutral-900 px-5 text-sm font-medium text-white lg:h-9 lg:bg-white lg:px-4 lg:text-neutral-900 disabled:opacity-60"
-                >
-                  {concluindo ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}
-                  Concluir
-                </button>
+                {podeConcluir(emAtendimento.clinica_id) && (
+                  <button
+                    type="button"
+                    onClick={() => setConcluindoId(Number(emAtendimento.id))}
+                    className="inline-flex h-11 items-center gap-1.5 rounded-full bg-neutral-900 px-5 text-sm font-medium text-white lg:h-9 lg:bg-white lg:px-4 lg:text-neutral-900"
+                  >
+                    <Check size={15} />
+                    Concluir
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => openPatient(pacienteCurso?.id)}
@@ -1009,9 +684,11 @@ export default function Dashboard() {
               </>
             ) : (
               <>
-                <Link href="/agenda" className="inline-flex h-11 items-center rounded-full bg-neutral-900 px-5 text-sm font-medium text-white lg:h-9 lg:bg-white lg:px-4 lg:text-neutral-900">
-                  Ver agenda
-                </Link>
+                {abreAgenda && (
+                  <Link href="/agenda" className="inline-flex h-11 items-center rounded-full bg-neutral-900 px-5 text-sm font-medium text-white lg:h-9 lg:bg-white lg:px-4 lg:text-neutral-900">
+                    Ver agenda
+                  </Link>
+                )}
                 {proximoAgendamento && (
                   <BotaoChamar
                     clinicaId={proximoAgendamento.clinica_id ? Number(proximoAgendamento.clinica_id) : null}
@@ -1047,7 +724,7 @@ export default function Dashboard() {
               const iso = isoLocal(new Date(mesCursor.ano, mesCursor.mes, dia));
               const ehHoje = iso === hojeISO;
               const ehSel = iso === diaISO;
-              const temConsulta = marcados.includes(iso);
+              const temConsulta = marcados.has(iso);
               return (
                 <button
                   key={iso}
@@ -1065,18 +742,20 @@ export default function Dashboard() {
             })}
           </div>
           <div className="mt-2 flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setModalAgenda(true)}
-              className="inline-flex h-11 min-w-0 flex-1 items-center justify-center rounded-full bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 lg:h-9"
-            >
-              Novo agendamento
-            </button>
+            {podeMarcar && (
+              <button
+                type="button"
+                onClick={() => setModalAgenda(true)}
+                className="inline-flex h-11 min-w-0 flex-1 items-center justify-center rounded-full bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 lg:h-9"
+              >
+                Novo agendamento
+              </button>
+            )}
             <DicaBotao texto="Atualizar">
               <button
                 type="button"
                 aria-label="Atualizar"
-                onClick={() => carregar({ silent: true })}
+                onClick={atualizar}
                 className="flex h-11 w-11 items-center justify-center rounded-full border border-black/10 bg-white text-neutral-600 hover:bg-neutral-50 lg:h-9 lg:w-9"
               >
                 <RefreshCw size={15} />
@@ -1101,12 +780,18 @@ export default function Dashboard() {
           </div>
           {/* Celular: a lista do dia cresce com a página. Com altura máxima ela virava uma rolagem dentro da outra e espremia o cartão aberto. */}
           <div className="mt-2 flex min-h-0 flex-1 flex-col">
+            {erroAgenda && (
+              <div className="mb-2 shrink-0 rounded-xl bg-white px-3 py-3 text-sm text-neutral-600" role="alert">
+                <p>{erroAgenda}{listaLida ? ' A lista abaixo é da última leitura.' : ''}</p>
+                <button type="button" onClick={atualizar} className="mt-2 inline-flex h-10 items-center rounded-full border border-black/10 px-4 font-medium text-neutral-700 lg:h-8">Tentar de novo</button>
+              </div>
+            )}
             {carregandoDia ? (
               <div className="space-y-2">
                 <div className="h-12 animate-pulse rounded-xl bg-white" />
                 <div className="h-12 animate-pulse rounded-xl bg-white" />
               </div>
-            ) : listaDia.length === 0 ? (
+            ) : listaLida === null ? null : listaDia.length === 0 ? (
               <p className="rounded-xl bg-white px-3 py-3 text-sm text-neutral-400">Nenhuma consulta neste dia.</p>
             ) : (
               <ul ref={listaRef} className="flex min-h-0 flex-1 flex-col gap-2 lg:overflow-y-auto lg:overscroll-contain">
@@ -1115,9 +800,12 @@ export default function Dashboard() {
                   const ehAtual = emAtendimento?.id === ag.id;
                   const paciente = ag.pacientes;
                   const anosPaciente = idade(paciente?.data_nascimento);
-                  const alergia = alergiaDe(detalheAtual?.ficha);
-                  const temAlergia = aberto && !!detalheAtual && alergia !== 'Nenhuma registrada' && alergia !== 'Não informado';
-                  const zap = whatsAppDe(paciente?.telefone);
+                  const temAlergia = aberto && Boolean(alergias);
+                  const profissional = variosProfissionais ? nomeEmbutido(ag.profissionais) : '';
+                  const comecou = consultaEmAberto(ag.status) && new Date(ag.data_hora).getTime() <= agora;
+                  const noOrtus = aberto && conversa?.noOrtus && paciente?.id
+                    ? enderecoDaConversa({ telefone: paciente.telefone || '', clinicaId: clinicaSel, pacienteId: paciente.id, nome: paciente.nome, texto: conversa.texto }) : null;
+                  const zap = noOrtus ?? linkWhatsappDoAparelho(paciente?.telefone, aberto ? conversa?.texto : null);
                   const contexto = ehAtual ? 'Em atendimento' : diaISO === hojeISO && proximoAgendamento?.id === ag.id ? 'Próximo' : rotuloStatus(ag.status);
                   return (
                     <li
@@ -1135,7 +823,7 @@ export default function Dashboard() {
                             <span className="block break-words text-xs text-neutral-500 lg:truncate">
                               {aberto
                                 ? `${contexto}${anosPaciente != null ? ` · ${anosPaciente} anos` : ''} · ${planoNome(paciente?.planos)}`
-                                : ag.procedimento || 'Consulta'}
+                                : [ag.procedimento || 'Consulta', profissional].filter(Boolean).join(' · ')}
                             </span>
                           </span>
                         </button>
@@ -1153,6 +841,12 @@ export default function Dashboard() {
                                     <dd className="text-neutral-800">{rotuloStatus(ag.status)}</dd>
                                   </div>
                                 </div>
+                                {profissional && (
+                                  <div>
+                                    <dt className="text-neutral-400">Profissional</dt>
+                                    <dd className="text-neutral-800">{profissional}</dd>
+                                  </div>
+                                )}
                                 <div className="grid grid-cols-2 gap-2">
                                   <div>
                                     <dt className="text-neutral-400">Telefone</dt>
@@ -1160,7 +854,7 @@ export default function Dashboard() {
                                   </div>
                                   <div>
                                     <dt className="text-neutral-400">Valor</dt>
-                                    <dd className="text-neutral-800">{ag.valor_final != null ? moeda(ag.valor_final) : '—'}</dd>
+                                    <dd className="text-neutral-800">{ag.valor_final != null && vePreco(ag.clinica_id) ? moeda(numero(ag.valor_final)) : '—'}</dd>
                                   </div>
                                 </div>
                                 <div className="grid grid-cols-2 gap-2">
@@ -1168,16 +862,18 @@ export default function Dashboard() {
                                     <dt className="text-neutral-400">Última visita</dt>
                                     <dd className="text-neutral-800">{detalheAtual?.ultima || '—'}</dd>
                                   </div>
-                                  <div>
-                                    <dt className="text-neutral-400">Saldo</dt>
-                                    <dd className={detalheAtual && detalheAtual.saldo > 0 ? 'font-medium text-red-600' : 'text-neutral-800'}>
-                                      {detalheAtual ? moeda(detalheAtual.saldo) : '—'}
-                                    </dd>
-                                  </div>
+                                  {vePagamentos(ag.clinica_id) && (
+                                    <div>
+                                      <dt className="text-neutral-400">Em aberto</dt>
+                                      <dd className={(detalheAtual?.saldo ?? 0) > 0 ? 'font-medium text-red-600' : 'text-neutral-800'}>
+                                        {detalheAtual?.saldo != null ? moeda(detalheAtual.saldo) : '—'}
+                                      </dd>
+                                    </div>
+                                  )}
                                 </div>
                                 <div>
                                   <dt className="text-neutral-400">Alergias</dt>
-                                  <dd className={`line-clamp-2 ${temAlergia ? 'font-medium text-amber-700' : 'text-neutral-800'}`}>{detalheAtual ? alergia : '—'}</dd>
+                                  <dd className={`line-clamp-2 ${temAlergia ? 'font-medium text-amber-700' : 'text-neutral-800'}`}>{alergias === null ? '—' : alergias || 'Nenhuma registrada'}</dd>
                                 </div>
                                 {ag.observacoes ? (
                                   <div>
@@ -1188,6 +884,16 @@ export default function Dashboard() {
                               </dl>
                               {/* Celular: os botões dividem a largura do cartão e têm 44px de altura. */}
                               <div className="mt-auto flex flex-wrap gap-2 pt-3 lg:gap-1.5">
+                                {comecou && podeConcluir(ag.clinica_id) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConcluindoId(Number(ag.id))}
+                                    className="inline-flex h-11 flex-1 items-center justify-center gap-1 rounded-full bg-neutral-900 px-3 text-sm font-medium text-white lg:h-8 lg:flex-none lg:text-xs"
+                                  >
+                                    <Check size={12} />
+                                    Concluir
+                                  </button>
+                                )}
                                 {paciente?.id && (
                                   <button
                                     type="button"
@@ -1199,22 +905,24 @@ export default function Dashboard() {
                                   </button>
                                 )}
                                 {zap && (
-                                  <a
+                                  <Link
                                     href={zap}
-                                    target="_blank"
+                                    target={noOrtus ? undefined : '_blank'}
                                     rel="noreferrer"
+                                    prefetch={false}
                                     className="inline-flex h-11 flex-1 items-center justify-center rounded-full border border-black/10 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50 lg:h-8 lg:flex-none lg:text-xs"
                                   >
                                     WhatsApp
-                                  </a>
+                                  </Link>
                                 )}
-                                {detalheAtual && detalheAtual.saldo > 0 && paciente?.id && (
-                                  <Link
-                                    href={`/pacientes/${paciente.id}`}
+                                {(detalheAtual?.saldo ?? 0) > 0 && paciente?.id && podeReceber(ag.clinica_id) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => abrirRecebimento({ id: paciente.id ?? '', nome: paciente.nome })}
                                     className="inline-flex h-11 flex-1 items-center justify-center rounded-full bg-neutral-900 px-3 text-sm font-medium text-white lg:h-8 lg:flex-none lg:text-xs"
                                   >
                                     Receber
-                                  </Link>
+                                  </button>
                                 )}
                               </div>
                             </div>
@@ -1227,12 +935,14 @@ export default function Dashboard() {
               </ul>
             )}
           </div>
-          <Link
-            href="/agenda"
-            className="mt-2 inline-flex h-11 shrink-0 items-center justify-center rounded-full bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 lg:h-9"
-          >
-            Ver agenda
-          </Link>
+          {abreAgenda && (
+            <Link
+              href="/agenda"
+              className="mt-2 inline-flex h-11 shrink-0 items-center justify-center rounded-full bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 lg:h-9"
+            >
+              Ver agenda
+            </Link>
+          )}
         </aside>
 
         <div className="order-4 grid gap-2.5 sm:grid-cols-2 lg:col-start-1 lg:row-start-3 lg:min-h-0 lg:gap-3">
@@ -1240,15 +950,17 @@ export default function Dashboard() {
             <section className={`${card} shrink-0 p-4`}>
               <div className="flex items-center justify-between gap-2">
                 <p className="text-sm font-medium text-neutral-500">Consultas do dia</p>
-                {loading && !jaCarregou.current ? (
+                {carregandoDia ? (
                   <span className="h-5 w-20 animate-pulse rounded-full bg-neutral-100" />
-                ) : (
-                  <span className="rounded-full bg-neutral-100 px-2.5 py-0.5 text-xs font-medium text-neutral-600">{concluidasDia} concluídas</span>
+                ) : listaLida === null ? null : (
+                  <span className="rounded-full bg-neutral-100 px-2.5 py-0.5 text-xs font-medium text-neutral-600">{concluidasDia} {concluidasDia === 1 ? 'concluída' : 'concluídas'}</span>
                 )}
               </div>
               <div className="mt-1 flex flex-wrap items-end gap-x-4 gap-y-2">
-                {loading && !jaCarregou.current ? (
+                {carregandoDia ? (
                   <div className="h-10 w-20 animate-pulse rounded-xl bg-neutral-100" />
+                ) : listaLida === null ? (
+                  <p className="text-4xl font-semibold leading-none tracking-tight text-neutral-300">—</p>
                 ) : (
                   <p className="text-4xl font-semibold leading-none tracking-tight text-neutral-900">
                     {concluidasDia}
@@ -1265,18 +977,26 @@ export default function Dashboard() {
               <section className={`${card} flex flex-col p-4 sm:min-h-[14rem] lg:min-h-0 lg:flex-1`}>
                 <div className="flex shrink-0 items-center justify-between gap-2">
                   <h2 className="text-base font-semibold text-neutral-900">Tarefas</h2>
-                  <Link href="/tarefas" className="relative -my-2 -mr-2 inline-flex h-10 items-center px-2 text-xs font-medium text-neutral-500 hover:text-neutral-900 lg:m-0 lg:h-auto lg:px-0">
-                    Ver todas
-                  </Link>
+                  {abreTarefas && (
+                    <Link href="/tarefas" className="relative -my-2 -mr-2 inline-flex h-10 items-center px-2 text-xs font-medium text-neutral-500 hover:text-neutral-900 lg:m-0 lg:h-auto lg:px-0">
+                      Ver todas
+                    </Link>
+                  )}
                 </div>
                 <p className="shrink-0 text-xs text-neutral-500">Hoje e próximas a vencer</p>
                 <ul className="mt-2 min-h-0 flex-1 space-y-1 lg:overflow-y-auto lg:overscroll-contain">
-                  {tarefasCarregando ? (
+                  {tarefasLidas.erro && (
+                    <li className="py-2 text-sm text-neutral-600" role="alert">
+                      {tarefasLidas.erro}{' '}
+                      <button type="button" onClick={tarefasLidas.recarregar} className="inline-flex h-10 items-center font-medium text-neutral-900 underline underline-offset-2 lg:h-auto">Tentar de novo</button>
+                    </li>
+                  )}
+                  {tarefas === null ? (!tarefasLidas.erro && (
                     <li className="space-y-2">
                       <div className="h-10 animate-pulse rounded-xl bg-neutral-100" />
                       <div className="h-10 animate-pulse rounded-xl bg-neutral-100" />
                     </li>
-                  ) : tarefasDia.length === 0 ? (
+                  )) : tarefasDia.length === 0 ? (
                     <li className="py-2 text-sm text-neutral-400">Nenhuma tarefa com prazo.</li>
                   ) : (
                     tarefasDia.map((tarefa) => {
@@ -1298,12 +1018,18 @@ export default function Dashboard() {
                           >
                             <Check size={10} />
                           </button>
-                          <Link href="/tarefas" className="flex min-h-[44px] min-w-0 flex-1 flex-col justify-center py-1 lg:block lg:min-h-0 lg:py-0">
-                            <p className="break-words text-sm text-neutral-900 lg:truncate">{tarefa.titulo}</p>
-                            {(tarefa.paciente_nome || tarefa.responsavel_nome) && (
-                              <p className="break-words text-xs text-neutral-500 lg:truncate">{tarefa.paciente_nome || tarefa.responsavel_nome}</p>
-                            )}
-                          </Link>
+                          {(() => {
+                            const texto = (
+                              <>
+                                <p className="break-words text-sm text-neutral-900 lg:truncate">{tarefa.titulo}</p>
+                                {(tarefa.paciente_nome || tarefa.responsavel_nome) && (
+                                  <p className="break-words text-xs text-neutral-500 lg:truncate">{tarefa.paciente_nome || tarefa.responsavel_nome}</p>
+                                )}
+                              </>
+                            );
+                            const classe = 'flex min-h-[44px] min-w-0 flex-1 flex-col justify-center py-1 lg:block lg:min-h-0 lg:py-0';
+                            return abreTarefas ? <Link href="/tarefas" className={classe}>{texto}</Link> : <div className={classe}>{texto}</div>;
+                          })()}
                           <span
                             className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
                               atrasada ? 'bg-red-50 text-red-600' : hoje ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-600'
@@ -1323,6 +1049,7 @@ export default function Dashboard() {
           <div className="flex flex-col gap-2.5 lg:min-h-0 lg:gap-3">
             <section className={`${card} flex flex-col overflow-hidden p-4 sm:min-h-[20rem] lg:min-h-0 lg:flex-[1.6]`}>
               <h2 className="shrink-0 text-base font-semibold text-neutral-900">Calculadora de taxas</h2>
+              {unidadeDasTaxas && <p className="shrink-0 text-xs text-neutral-500">Taxas de {unidadeDasTaxas}</p>}
               {/* Celular: um campo por linha; lado a lado o nome da taxa escolhida ficava cortado. */}
               <div className="mt-2 grid shrink-0 grid-cols-1 items-end gap-2 lg:grid-cols-2">
                 <div>
@@ -1342,9 +1069,9 @@ export default function Dashboard() {
                 <div>
                   <label className={rotulo}>Taxa</label>
                   <CustomSelect
-                    value={calcGrupo}
+                    value={grupoCalc?.value ?? ''}
                     onChange={setCalcGrupo}
-                    options={gruposTaxa}
+                    options={gruposTaxa.map(({ value, label }) => ({ value, label }))}
                     placeholder="Taxa"
                   />
                 </div>
@@ -1358,12 +1085,19 @@ export default function Dashboard() {
                 <span className="hidden text-right lg:block">Cobrar</span>
               </div>
               <ul className="min-h-0 flex-1 lg:overflow-y-auto lg:overscroll-contain">
-                {formasCalc.length === 0 ? (
-                  <li className="px-1 py-2 text-sm text-neutral-400">Cadastre as taxas em Configurações.</li>
+                {taxasLidas.erro && !taxasLidas.dados ? (
+                  <li className="px-1 py-2 text-sm text-neutral-600" role="alert">
+                    {taxasLidas.erro}{' '}
+                    <button type="button" onClick={taxasLidas.recarregar} className="inline-flex h-10 items-center font-medium text-neutral-900 underline underline-offset-2 lg:h-auto">Tentar de novo</button>
+                  </li>
+                ) : !taxasLidas.dados && clinicaDasTaxas !== null ? (
+                  <li className="px-1 py-2"><div className="h-8 animate-pulse rounded-md bg-neutral-100" /></li>
+                ) : formasCalc.length === 0 ? (
+                  <li className="px-1 py-2 text-sm text-neutral-400">{podeAbrir(acesso, '/configuracoes') ? 'Cadastre as taxas em Configurações.' : 'A clínica ainda não cadastrou as taxas.'}</li>
                 ) : (
                   formasCalc.map((taxa) => {
-                    const recebe = valorCalc * (1 - taxa.taxa / 100);
-                    const cobrar = taxa.taxa < 100 ? valorCalc / (1 - taxa.taxa / 100) : valorCalc;
+                    const recebe = calcularValorLiquido(valorCalc, taxa.taxa);
+                    const cobrar = taxa.taxa < 100 ? centavos(valorCalc / (1 - taxa.taxa / 100)) : valorCalc;
                     return (
                       <li key={taxa.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-0.5 border-b border-black/[0.03] px-1 py-2 text-xs tabular-nums lg:grid-cols-[minmax(0,1fr)_4.75rem_5.25rem_5.25rem] lg:items-center lg:gap-1.5 lg:py-1.5">
                         <span className="min-w-0 break-words text-sm text-neutral-800 lg:truncate lg:text-xs">
@@ -1393,14 +1127,32 @@ export default function Dashboard() {
           </div>
         </div>
       </div>
-      <ModalNovoAgendamento
-        open={modalAgenda}
-        onClose={() => setModalAgenda(false)}
-        onSaved={() => {
-          avisar('Agendamento salvo.');
-          carregar({ silent: true });
-        }}
+      <ModalConcluirAtendimento
+        agendamentoId={concluindoId}
+        onClose={() => setConcluindoId(null)}
+        onConcluido={(mensagem) => { avisar(mensagem); relerDetalhe(); }}
       />
+      {recebendo?.conta && (
+        <ModalReceber
+          conta={recebendo.conta}
+          aviso={avisoDeOutraUnidade(recebendo.conta, [recebendo.clinicaId, activeClinicId === 'all' ? null : Number(activeClinicId)], clinics)}
+          onClose={() => setRecebendo(null)}
+          onRecebido={recebeu}
+          onFalhou={() => { atualizar(); relerDetalhe(); }}
+        />
+      )}
+      {recebendo && !recebendo.conta && (
+        <Modal open onClose={() => setRecebendo(null)} maxWidth="2xl" zIndex={80} hideCloseButton panelClassName="flex flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white">
+          <div className="flex shrink-0 items-start justify-between gap-3 border-b border-black/5 px-5 py-4 sm:px-6">
+            <h2 className="min-w-0 break-words text-base font-semibold text-neutral-900">{recebendo.nome}</h2>
+            <button type="button" onClick={() => setRecebendo(null)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-neutral-400 hover:bg-neutral-100 sm:h-8 sm:w-8" aria-label="Fechar"><X size={16} /></button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 sm:px-6">
+            <ContasDoPaciente pacienteId={recebendo.pacienteId} pacienteNome={recebendo.nome} clinicaId={recebendo.clinicaId} onMudou={recebeu} />
+          </div>
+        </Modal>
+      )}
+      <ModalNovoAgendamento open={modalAgenda} onClose={() => setModalAgenda(false)} onSaved={() => avisar('Agendamento salvo.')} />
     </div>
   );
 }

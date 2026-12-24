@@ -1,5 +1,12 @@
 /** Tipos do prontuário relacional (Fase 2). */
 
+/** Registro do prontuário não se apaga: fica cancelado, com quem, quando e por quê. */
+export type Cancelamento = {
+  cancelado_em?: string | null;
+  cancelado_por_nome?: string | null;
+  cancelado_motivo?: string | null;
+};
+
 export type TratamentoPaciente = {
   id: string;
   paciente_id?: string;
@@ -11,9 +18,13 @@ export type TratamentoPaciente = {
   data?: string | null;
   observacoes?: string | null;
   criado_em?: string;
+  /** Quem executou (ou vai executar). É para essa pessoa que vai a comissão. */
+  profissional_id?: number | null;
+  /** Veio de um orçamento aprovado: o valor já está no débito do orçamento. */
+  orcamento_id?: string | null;
 };
 
-export type AnamnesePaciente = {
+export type AnamnesePaciente = Cancelamento & {
   id: string;
   modelo_id?: string | null;
   modelo_nome?: string | null;
@@ -23,9 +34,15 @@ export type AnamnesePaciente = {
   perguntas_snapshot?: unknown[] | null;
   criado_em?: string;
   atualizado_em?: string;
+  /** Carimbo da versão lida: a edição só vale sobre ela. */
+  updated_at?: string | null;
+  /** Quem preencheu, quando foi alguém da equipe. */
+  profissional_nome?: string | null;
+  /** Quem mudou as respostas depois de salvas. */
+  editado_por_nome?: string | null;
 };
 
-export type DocumentoPaciente = {
+export type DocumentoPaciente = Cancelamento & {
   id: string;
   nome: string;
   tipo?: string | null;
@@ -33,30 +50,32 @@ export type DocumentoPaciente = {
   criado_em?: string;
 };
 
-export type EvolucaoPaciente = {
+export type EvolucaoPaciente = Cancelamento & {
   id: string;
   texto: string;
   data?: string | null;
   profissional?: string | null;
   criado_em?: string;
-};
-
-/** Dados gráficos que permanecem em ficha_medica JSON. */
-export type FichaClinicaJson = {
-  odontograma?: Record<string, unknown>;
-  texto_livre?: string;
-  marcacoes_hof?: unknown[];
-  hof_fotos?: unknown[];
-  [key: string]: unknown;
+  /** Hora em que chegou ao banco. Bem depois de `criado_em` = foi escrita sem internet. */
+  registrado_em?: string | null;
+  /** Complemento de outra evolução: o texto original não muda. */
+  complemento_de?: string | null;
 };
 
 export type ProntuarioPaciente = {
-  fichaClinica: FichaClinicaJson;
   tratamentos: TratamentoPaciente[];
   anamneses: AnamnesePaciente[];
   documentos: DocumentoPaciente[];
   evolucoes: EvolucaoPaciente[];
 };
+
+function cancelamentoDa(r: Record<string, unknown>): Cancelamento {
+  return {
+    cancelado_em: r.cancelado_em ? String(r.cancelado_em) : null,
+    cancelado_por_nome: (r.cancelado_por_nome as string) || null,
+    cancelado_motivo: (r.cancelado_motivo as string) || null,
+  };
+}
 
 function rowToTratamento(r: Record<string, unknown>): TratamentoPaciente {
   return {
@@ -70,6 +89,8 @@ function rowToTratamento(r: Record<string, unknown>): TratamentoPaciente {
     data: r.data ? String(r.data).slice(0, 10) : null,
     observacoes: (r.observacoes as string) || null,
     criado_em: r.criado_em ? String(r.criado_em) : undefined,
+    profissional_id: r.profissional_id == null ? null : Number(r.profissional_id),
+    orcamento_id: r.orcamento_id ? String(r.orcamento_id) : null,
   };
 }
 
@@ -84,6 +105,10 @@ function rowToAnamnese(r: Record<string, unknown>): AnamnesePaciente {
     perguntas_snapshot: (r.perguntas_snapshot as unknown[]) || null,
     criado_em: r.criado_em ? String(r.criado_em) : undefined,
     atualizado_em: r.atualizado_em ? String(r.atualizado_em) : undefined,
+    updated_at: r.updated_at ? String(r.updated_at) : null,
+    profissional_nome: (r.profissional_nome as string) || null,
+    editado_por_nome: (r.editado_por_nome as string) || null,
+    ...cancelamentoDa(r),
   };
 }
 
@@ -94,6 +119,7 @@ function rowToDocumento(r: Record<string, unknown>): DocumentoPaciente {
     tipo: (r.tipo as string) || null,
     storage_path: (r.storage_path as string) || null,
     criado_em: r.criado_em ? String(r.criado_em) : undefined,
+    ...cancelamentoDa(r),
   };
 }
 
@@ -104,19 +130,21 @@ function rowToEvolucao(r: Record<string, unknown>): EvolucaoPaciente {
     data: r.data ? String(r.data).slice(0, 10) : null,
     profissional: (r.profissional_nome as string) || null,
     criado_em: r.criado_em ? String(r.criado_em) : undefined,
+    registrado_em: r.registrado_em ? String(r.registrado_em) : null,
+    complemento_de: r.complemento_de ? String(r.complemento_de) : null,
+    ...cancelamentoDa(r),
   };
+}
+
+/** Mais novo primeiro: pela data do registro e, no mesmo dia, pela hora em que entrou. Sem data vai para o fim. */
+export function maisNovoPrimeiro<T extends { data?: string | null; criado_em?: string }>(itens: T[]): T[] {
+  return [...itens].sort((a, b) => (b.data || '').localeCompare(a.data || '') || (b.criado_em || '').localeCompare(a.criado_em || ''));
 }
 
 /** Converte linhas legadas do JSON para tipos UI. */
 export function legacyJsonToProntuario(ficha: Record<string, unknown> | null | undefined): ProntuarioPaciente {
   const fm = ficha || {};
   return {
-    fichaClinica: {
-      odontograma: (fm.odontograma as Record<string, unknown>) || {},
-      texto_livre: (fm.texto_livre as string) || '',
-      marcacoes_hof: (fm.marcacoes_hof as unknown[]) || [],
-      hof_fotos: (fm.hof_fotos as unknown[]) || [],
-    },
     tratamentos: ((fm.tratamentos as unknown[]) || []).map((t, i) => ({
       id: String((t as any)?.id || i),
       procedimento: String((t as any)?.procedimento || ''),

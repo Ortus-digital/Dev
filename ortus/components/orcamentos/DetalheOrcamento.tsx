@@ -2,17 +2,22 @@
 
 /**
  * Um orçamento aberto: itens, valores, status e o que fazer com ele
- * (enviar, apresentar, aprovar, recusar, reabrir, imprimir, contato).
+ * (enviar, apresentar, aprovar, recusar, desfazer a aprovação, reabrir,
+ * imprimir, contato).
  */
-import { useCallback, useEffect, useState } from 'react';
-import { Check, Loader2, Pencil, Printer, RotateCcw, Send, Trash2, UserRound, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, Loader2, Pencil, Printer, RotateCcw, Send, Trash2, Undo2, UserRound, X } from 'lucide-react';
 import Modal from '@/components/ui/Modal';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
+import ModalMotivo from '@/components/financeiro/ModalMotivo';
+import { useCabecalho } from '@/components/financeiro/useCabecalho';
+import { useLeitura } from '@/components/financeiro/useLeitura';
 import ContatoRapido from '@/components/orcamentos/ContatoRapido';
+import ModalAprovar from '@/components/orcamentos/ModalAprovar';
 import ModalContato from '@/components/orcamentos/ModalContato';
 import { usePatientSlideOver } from '@/components/PatientSlideOver';
 import {
-  aprovarOrcamento,
+  desfazerAprovacao,
   excluirOrcamento,
   listarContatos,
   listarItens,
@@ -29,16 +34,18 @@ import {
   formatarDia,
   formatarDinheiro,
   primeiroNome,
+  resumoDaAprovacaoDesfeita,
   somarDias,
   somarItens,
   statusEfetivo,
   telefoneDoPaciente,
-  type ContatoComercial,
   type Orcamento,
   type OrcamentoItem,
 } from '@/lib/orcamentos';
 import { imprimirOrcamento } from '@/lib/orcamentoImpressao';
+import { fraseDeErro } from '@/lib/fraseDeErro';
 import { hojeNoFuso } from '@/lib/fuso';
+import { useModulos } from '@/lib/useModulos';
 import type { ProfissionalEquipe } from '@/lib/clinicScoped';
 
 type Props = {
@@ -49,8 +56,15 @@ type Props = {
   clinicaNome: string | null;
   meuProfissionalId: number | null;
   onEditar: (orc: Orcamento, itens: OrcamentoItem[]) => void;
+  /** Depois de qualquer mudança (aprovar, desfazer, recusar…): quem abriu relê a lista. */
   onMudou: () => void;
 };
+
+/** O motivo da recusa nasce no fim da parte que rola, embaixo dos contatos: traz para a vista, com o cursor nele. */
+function mostrarRecusa(bloco: HTMLElement | null) {
+  bloco?.scrollIntoView({ block: 'nearest' });
+  bloco?.querySelector('input')?.focus({ preventScroll: true });
+}
 
 export function mensagemDoOrcamento(orc: Orcamento, clinicaNome: string | null): string {
   const nome = primeiroNome(orc.pacientes?.nome);
@@ -60,39 +74,42 @@ export function mensagemDoOrcamento(orc: Orcamento, clinicaNome: string | null):
 export default function DetalheOrcamento({ open, onClose, orcamento, equipe, clinicaNome, meuProfissionalId, onEditar, onMudou }: Props) {
   const { showAlert, showConfirm } = useCustomAlert();
   const { openPatient } = usePatientSlideOver();
-  const [itens, setItens] = useState<OrcamentoItem[]>([]);
-  const [contatos, setContatos] = useState<ContatoComercial[]>([]);
-  const [carregando, setCarregando] = useState(false);
+  const { conhecido, pode } = useModulos();
+  // Os itens são sempre os deste orçamento: os do que estava aberto antes não aparecem nem chegam a Editar e Imprimir.
+  const { dados: lido, erro: falhou, recarregar } = useLeitura(open && orcamento ? orcamento.id : '', async () => {
+    const id = orcamento!.id;
+    const [mapa, contatos] = await Promise.all([
+      listarItens([id]),
+      listarContatos({ clinicaIds: [orcamento!.clinica_id], orcamentoId: id }),
+    ]);
+    return { itens: mapa.get(id) || [], contatos };
+  }, 'Não foi possível carregar os procedimentos. Tente de novo.', orcamento);
+  // Lido junto com o popup: esperar o toque em Imprimir faria o navegador bloquear a janela.
+  const doImpresso = useCabecalho(open && orcamento ? orcamento.clinica_id : null);
   const [acao, setAcao] = useState<string | null>(null);
   const [recusando, setRecusando] = useState(false);
+  const blocoDaRecusa = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (recusando) mostrarRecusa(blocoDaRecusa.current); }, [recusando]);
   const [motivo, setMotivo] = useState('');
+  const [aprovando, setAprovando] = useState(false);
+  const [desfazendo, setDesfazendo] = useState(false);
   const [contato, setContato] = useState<{ canal: 'ligacao' | 'whatsapp' } | null>(null);
 
-  const carregar = useCallback(async () => {
-    if (!orcamento) return;
-    setCarregando(true);
-    try {
-      const [mapa, lista] = await Promise.all([
-        listarItens([orcamento.id]),
-        listarContatos({ clinicaIds: [orcamento.clinica_id], orcamentoId: orcamento.id }),
-      ]);
-      setItens(mapa.get(orcamento.id) || []);
-      setContatos(lista);
-    } catch (e) {
-      void showAlert(e instanceof Error ? e.message : 'Não foi possível abrir o orçamento.', { type: 'error' });
-    } finally {
-      setCarregando(false);
-    }
-  }, [orcamento, showAlert]);
-
+  const orcamentoId = orcamento?.id ?? null;
   useEffect(() => {
     if (!open) return;
     setRecusando(false);
+    setAprovando(false);
+    setDesfazendo(false);
     setMotivo('');
-    void carregar();
-  }, [open, carregar]);
+  }, [open, orcamentoId]);
 
   if (!orcamento) return null;
+  const pronto = lido !== null;
+  const itens = lido?.itens ?? [];
+  const contatos = lido?.contatos ?? [];
+  // Excluir é só de quem tem Orçamentos (quem abre pela ficha pode não ter): sem o módulo o banco recusa.
+  const podeExcluir = !conhecido || pode('orcamentos', orcamento.clinica_id);
   const hoje = hojeNoFuso();
   const status = statusEfetivo(orcamento, hoje);
   const nomeDe = (id: number | null) => (id == null ? null : equipe.find((p) => Number(p.id) === id)?.nome ?? null);
@@ -101,6 +118,7 @@ export default function DetalheOrcamento({ open, onClose, orcamento, equipe, cli
   const telefone = telefoneDoPaciente(orcamento.pacientes);
 
   async function executar(nome: string, fn: () => Promise<void>, sucesso: string) {
+    if (acao) return false;
     setAcao(nome);
     try {
       await fn();
@@ -108,21 +126,24 @@ export default function DetalheOrcamento({ open, onClose, orcamento, equipe, cli
       onMudou();
       return true;
     } catch (e) {
-      void showAlert(e instanceof Error ? e.message : 'Não foi possível concluir.', { type: 'error' });
+      void showAlert(fraseDeErro(e, 'Não foi possível concluir. Tente de novo.'), { type: 'error' });
+      // O mais comum é o orçamento ter mudado em outra tela: a lista de trás passa a mostrar como ele está.
+      onMudou();
       return false;
     } finally {
       setAcao(null);
     }
   }
 
-  async function aprovar() {
-    const ok = await showConfirm(
-      'Aprovar cria um tratamento planejado para cada procedimento e lança o valor final como "a receber" do paciente.',
-      { title: 'Aprovar orçamento?', confirmLabel: 'Aprovar' },
-    );
-    if (!ok) return;
-    const feito = await executar('aprovar', () => aprovarOrcamento(orcamento!, itens), 'Orçamento aprovado. Os tratamentos e o valor a receber já estão na ficha.');
-    if (feito) onClose();
+  function imprimir() {
+    const { dados: cabecalho } = doImpresso;
+    imprimirOrcamento({
+      orcamento: orcamento!, itens, profissionalNome: nomeDe(orcamento!.profissional_id),
+      cabecalho: cabecalho ?? { nome: clinicaNome || 'Clínica', linhas: [], rodape: '' },
+    });
+    if (cabecalho) return;
+    doImpresso.recarregar();
+    void showAlert('O impresso saiu sem o CNPJ, a logo e o rodapé da clínica, porque não deu para ler esses dados. Confira a internet e imprima de novo.', { type: 'warning' });
   }
 
   async function recusar() {
@@ -145,11 +166,11 @@ export default function DetalheOrcamento({ open, onClose, orcamento, equipe, cli
 
   return (
     <>
-      <Modal open={open} onClose={onClose} maxWidth="2xl" hideCloseButton panelClassName="flex max-h-[90dvh] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white">
+      <Modal open={open} onClose={onClose} closeOnBackdrop={!acao} closeOnEscape={!acao} maxWidth="2xl" hideCloseButton panelClassName="flex max-h-[90dvh] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white">
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-black/5 px-5 py-4 sm:px-6">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="truncate text-base font-semibold text-neutral-900">{orcamento.pacientes?.nome || 'Paciente'}</h2>
+              <h2 className="truncate text-base font-semibold text-neutral-900">{orcamento.pacientes?.nome || 'Paciente de outra unidade'}</h2>
               <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${COR_STATUS_ORCAMENTO[status]}`}>{ROTULO_STATUS_ORCAMENTO[status]}</span>
             </div>
             <p className="mt-0.5 text-sm text-neutral-500">
@@ -172,9 +193,13 @@ export default function DetalheOrcamento({ open, onClose, orcamento, equipe, cli
 
           <div>
             <p className="mb-2 text-base font-semibold text-neutral-900">Procedimentos</p>
-            {carregando ? (
-              <div className="h-16 animate-pulse rounded-md bg-neutral-100" />
-            ) : (
+            {falhou && (
+              <div className="mb-2 flex flex-wrap items-center gap-3 rounded-md border border-neutral-200 px-3 py-2 text-sm text-neutral-700" role="alert">
+                <span className="min-w-0 flex-1">{falhou}</span>
+                <button type="button" onClick={recarregar} className="inline-flex h-10 items-center rounded-md border border-neutral-200 px-3 text-sm font-medium hover:bg-neutral-50 sm:h-8">Tentar de novo</button>
+              </div>
+            )}
+            {!pronto ? (!falhou && <div className="h-16 animate-pulse rounded-md bg-neutral-100" />) : (
               <ul className="divide-y divide-neutral-100 rounded-lg border border-neutral-200">
                 {itens.map((item) => (
                   <li key={item.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
@@ -200,7 +225,9 @@ export default function DetalheOrcamento({ open, onClose, orcamento, equipe, cli
 
           <div>
             <p className="mb-2 text-base font-semibold text-neutral-900">Contatos</p>
-            {contatos.length === 0 ? (
+            {!pronto ? (
+              <p className="text-sm text-neutral-500">{falhou ? '—' : 'Carregando…'}</p>
+            ) : contatos.length === 0 ? (
               <p className="text-sm text-neutral-500">Nenhum contato registrado ainda.</p>
             ) : (
               <ul className="flex flex-col gap-2">
@@ -218,7 +245,7 @@ export default function DetalheOrcamento({ open, onClose, orcamento, equipe, cli
           </div>
 
           {recusando && (
-            <div className="rounded-lg border border-red-100 bg-red-50/50 p-3">
+            <div ref={blocoDaRecusa} className="rounded-lg border border-red-100 bg-red-50/50 p-3">
               <label>
                 <span className="mb-1.5 block text-xs font-medium text-neutral-600">Por que o paciente recusou?</span>
                 <input value={motivo} onChange={(e) => setMotivo(e.target.value)} maxLength={1000} className="box-border h-10 w-full rounded-md border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none focus:border-neutral-900" placeholder="Ex.: achou caro, vai fazer em outro lugar" />
@@ -241,10 +268,10 @@ export default function DetalheOrcamento({ open, onClose, orcamento, equipe, cli
               pacienteId={orcamento.paciente_id}
               clinicaId={orcamento.clinica_id}
               mensagem={mensagemDoOrcamento(orcamento, clinicaNome)}
-              onContato={(canal) => setContato({ canal })}
+              registro={{ orcamentoId: orcamento.id, motivo: 'orcamento', abrir: (canal) => setContato({ canal }) }}
             />
             <button type="button" onClick={() => setContato({ canal: 'ligacao' })} className={botao}>Registrar contato</button>
-            <button type="button" onClick={() => imprimirOrcamento({ orcamento, itens, clinicaNome, profissionalNome: nomeDe(orcamento.profissional_id) })} className={botao} title="Imprimir ou salvar em PDF">
+            <button type="button" disabled={!pronto || (!doImpresso.dados && !doImpresso.erro)} onClick={imprimir} className={botao} title="Imprimir ou salvar em PDF">
               <Printer size={14} /> Imprimir
             </button>
             <button type="button" onClick={() => openPatient(orcamento.paciente_id)} className={botao}>
@@ -253,13 +280,18 @@ export default function DetalheOrcamento({ open, onClose, orcamento, equipe, cli
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              {!aprovado && (
+              {!aprovado && podeExcluir && (
                 <button type="button" onClick={excluir} disabled={acao !== null} className="inline-flex h-11 items-center gap-1.5 rounded-md px-3 text-sm font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-40 sm:h-9">
                   <Trash2 size={14} /> Excluir
                 </button>
               )}
+              {aprovado && (
+                <button type="button" onClick={() => setDesfazendo(true)} disabled={acao !== null} className="inline-flex h-11 items-center gap-1.5 rounded-md px-3 text-sm font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-40 sm:h-9">
+                  <Undo2 size={14} /> Desfazer aprovação
+                </button>
+              )}
               {!aprovado && !encerrado && (
-                <button type="button" onClick={() => onEditar(orcamento, itens)} disabled={acao !== null} className={botao}>
+                <button type="button" onClick={() => onEditar(orcamento, itens)} disabled={acao !== null || !pronto} className={botao}>
                   <Pencil size={14} /> Editar
                 </button>
               )}
@@ -281,19 +313,47 @@ export default function DetalheOrcamento({ open, onClose, orcamento, equipe, cli
                 </button>
               )}
               {!aprovado && !encerrado && (
-                <button type="button" disabled={acao !== null} onClick={() => setRecusando(true)} className="inline-flex h-11 items-center rounded-md px-3 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-40 sm:h-9">
+                <button type="button" disabled={acao !== null} onClick={() => { setRecusando(true); mostrarRecusa(blocoDaRecusa.current); }} className="inline-flex h-11 items-center rounded-md px-3 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-40 sm:h-9">
                   Recusado
                 </button>
               )}
               {!aprovado && status !== 'recusado' && (
-                <button type="button" disabled={acao !== null || carregando || itens.length === 0} onClick={aprovar} className="inline-flex h-11 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-40 sm:h-9">
-                  {acao === 'aprovar' ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />} Aprovar
+                <button type="button" disabled={acao !== null || itens.length === 0} onClick={() => setAprovando(true)} className="inline-flex h-11 items-center gap-1.5 rounded-md bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-40 sm:h-9">
+                  <Check size={14} /> Aprovar
                 </button>
               )}
             </div>
           </div>
         </div>
       </Modal>
+
+      {aprovando && (
+        <ModalAprovar
+          orcamento={orcamento}
+          onClose={() => setAprovando(false)}
+          onAprovado={(mensagem) => { setAprovando(false); void showAlert(mensagem, { type: 'success' }); onMudou(); onClose(); }}
+          onFalhou={onMudou}
+        />
+      )}
+      {desfazendo && (
+        <ModalMotivo
+          zIndex={110}
+          titulo="Desfazer aprovação"
+          assunto={`${orcamento.pacientes?.nome || 'Paciente'} · ${formatarDinheiro(orcamento.valor_total)}`}
+          explicacao={'O que ainda não foi pago sai de A receber e os tratamentos que não começaram saem da ficha. O que já foi recebido continua no caixa.\nO orçamento volta para Recusado e pode ser reaberto.'}
+          exemplo="Ex.: paciente desistiu, vai refazer o plano"
+          confirmar="Desfazer aprovação"
+          falha="Não foi possível desfazer a aprovação. Tente de novo."
+          onFalhou={onMudou}
+          onClose={() => setDesfazendo(false)}
+          onConfirmar={async (texto) => {
+            const resultado = await desfazerAprovacao(orcamento, texto);
+            void showAlert(resumoDaAprovacaoDesfeita(resultado), { type: 'success' });
+            onMudou();
+            onClose();
+          }}
+        />
+      )}
 
       <ModalContato
         open={contato !== null}
@@ -305,7 +365,7 @@ export default function DetalheOrcamento({ open, onClose, orcamento, equipe, cli
         motivo="orcamento"
         canalInicial={contato?.canal}
         feitoPor={meuProfissionalId}
-        onSalvo={() => { void carregar(); onMudou(); }}
+        onSalvo={() => { recarregar(); onMudou(); }}
       />
     </>
   );

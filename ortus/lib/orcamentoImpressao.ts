@@ -1,11 +1,13 @@
 /** Impressão (ou PDF pelo navegador) de um orçamento, no modelo dos outros documentos do Ortus. */
+import type { CabecalhoDaClinica } from '@/lib/cabecalhoClinica';
 import { escapePrintHtml, printDocument, printSignatureBlock, printTable } from '@/lib/printDocument';
 import { formatarDia, formatarDinheiro, somarItens, type Orcamento, type OrcamentoItem } from '@/lib/orcamentos';
 
 export function imprimirOrcamento(opts: {
   orcamento: Orcamento;
   itens: OrcamentoItem[];
-  clinicaNome?: string | null;
+  /** Nome, CNPJ, linhas, logo e rodapé da clínica do orçamento, como nos impressos da ficha. */
+  cabecalho: CabecalhoDaClinica;
   profissionalNome?: string | null;
 }) {
   const { orcamento: o, itens } = opts;
@@ -32,7 +34,7 @@ export function imprimirOrcamento(opts: {
   printDocument({
     title: 'Orçamento',
     documentTitle: `Orçamento — ${o.pacientes?.nome || 'Paciente'}`,
-    clinicName: opts.clinicaNome || undefined,
+    cabecalho: opts.cabecalho,
     meta: [
       { label: 'Paciente', value: o.pacientes?.nome || '—' },
       { label: 'Profissional', value: opts.profissionalNome || '—' },

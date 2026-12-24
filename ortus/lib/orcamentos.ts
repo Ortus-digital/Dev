@@ -134,6 +134,11 @@ export function centavos(valor: number): number {
   return Math.round(valor * 100) / 100;
 }
 
+/** Quantidade digitada num item: número inteiro de 1 a 999. Em branco ou ilegível vale 1. */
+export function lerQuantidade(texto: string): number {
+  return Math.min(999, Math.max(1, Math.round(numero(texto.trim())) || 1));
+}
+
 export function somarItens(itens: Pick<OrcamentoItem, 'quantidade' | 'valor_unitario'>[]): number {
   return centavos(itens.reduce((soma, item) => soma + numero(item.quantidade) * numero(item.valor_unitario), 0));
 }
@@ -184,9 +189,14 @@ export function formatarDinheiro(valor: number): string {
   return numero(valor).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
 
+const DIA_EM_BRASILIA = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/** dd/mm/aaaa. Data com hora vale pelo dia em Brasília: o que foi feito às 22h não aparece como do dia seguinte. */
 export function formatarDia(dia: string | null | undefined): string {
   if (!dia) return '—';
-  const [a, m, d] = String(dia).slice(0, 10).split('-');
+  const instante = /T.*(Z|[+-]\d{2}:?\d{2})$/.test(String(dia)) ? new Date(dia) : null;
+  const texto = instante && !Number.isNaN(instante.getTime()) ? DIA_EM_BRASILIA.format(instante) : String(dia).slice(0, 10);
+  const [a, m, d] = texto.split('-');
   if (!a || !m || !d) return '—';
   return `${d}/${m}/${a}`;
 }
@@ -194,6 +204,127 @@ export function formatarDia(dia: string | null | undefined): string {
 /** Primeiro nome, para mensagens e cartões. */
 export function primeiroNome(nome: string | null | undefined): string {
   return String(nome || '').trim().split(/\s+/)[0] || '';
+}
+
+/** Minúsculas, sem acento, sem o prefixo "Tratamento:" que a ficha põe na agenda. */
+export function normalizarProcedimento(texto: string | null | undefined): string {
+  return String(texto || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/^tratamento:\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** O mesmo procedimento, sem olhar acento, prefixo nem a quantidade que o tratamento do orçamento leva no nome ("Limpeza (2x)"). */
+export function mesmoProcedimento(a: string | null | undefined, b: string | null | undefined): boolean {
+  const limpo = (t: string | null | undefined) => normalizarProcedimento(t).replace(/\s*\(\d+x\)$/, '');
+  return limpo(a) !== '' && limpo(a) === limpo(b);
+}
+
+export type Cobertura = {
+  tratamentoId: string;
+  /** Vazio quando o tratamento é avulso e já tem um débito lançado. */
+  orcamentoId: string | null;
+  procedimento: string;
+  aprovadoEm: string | null;
+  /**
+   * Uma consulta deste tratamento já foi atendida. A que está sendo marcada pode ser outra sessão dele ou um procedimento
+   * novo com o mesmo nome (a limpeza do ano seguinte), que é cobrado. Quem marcou a partir do próprio tratamento já disse
+   * que é ele: aí é sempre falso.
+   */
+  jaAtendida: boolean;
+  /**
+   * O orçamento é de uma unidade em que a pessoa não entra: dá para saber que ele ainda cobra este procedimento, mas não se o
+   * trabalho já foi feito lá, e a tela diz. Falso para quem marcou a partir do próprio tratamento.
+   */
+  deOutraUnidade: boolean;
+};
+
+export type TratamentoDoPaciente = { id: string; procedimento: string; status: string; orcamento_id: string | null; data?: string | null };
+
+/**
+ * O tratamento que já cobra o que a consulta vai fazer: veio de um orçamento aprovado (ou já tem débito) e é o mesmo
+ * que está sendo marcado, pelo vínculo, pelo item do catálogo ou pelo nome. Vem antes o que ainda não teve consulta
+ * atendida, depois o que está no meio e por último o concluído; entre dois iguais vale o mais novo.
+ */
+export function acharCobertura(
+  dados: {
+    tratamentos: TratamentoDoPaciente[];
+    /** Tratamentos com débito que não foi cancelado. */
+    comDebito: Set<string>;
+    /** Orçamentos aprovados do paciente, com o dia da aprovação. */
+    aprovados: Map<string, string | null>;
+    /** Tratamentos que nasceram do item do catálogo que está sendo marcado. */
+    doCatalogo: Set<string>;
+    /** Tratamentos com consulta concluída ou em aberto no caixa. */
+    atendidos: Set<string>;
+    /** Dos `aprovados`, os que são de outra unidade e não puderam ser lidos. */
+    deFora?: Set<string>;
+  },
+  alvo: { procedimento?: string | null; tratamentoId?: string | null },
+): Cobertura | null {
+  const cobrados = dados.tratamentos
+    .filter((t) => (t.orcamento_id && dados.aprovados.has(t.orcamento_id)) || dados.comDebito.has(t.id))
+    .sort((a, b) => String(b.data || '').localeCompare(String(a.data || '')));
+  const casa = (lista: TratamentoDoPaciente[]) => (alvo.tratamentoId
+    ? lista.find((t) => t.id === alvo.tratamentoId)
+    : lista.find((t) => dados.doCatalogo.has(t.id)) ?? lista.find((t) => mesmoProcedimento(t.procedimento, alvo.procedimento)));
+  const terminou = (t: TratamentoDoPaciente) => t.status === 'concluido';
+  const deFora = (t: TratamentoDoPaciente) => Boolean(t.orcamento_id && dados.deFora?.has(t.orcamento_id));
+  const achado = casa(cobrados.filter((t) => !terminou(t) && !dados.atendidos.has(t.id) && !deFora(t)))
+    ?? casa(cobrados.filter((t) => !terminou(t) && !dados.atendidos.has(t.id)))
+    ?? casa(cobrados.filter((t) => !terminou(t))) ?? casa(cobrados.filter(terminou));
+  if (!achado) return null;
+  const orcamentoId = achado.orcamento_id && dados.aprovados.has(achado.orcamento_id) ? achado.orcamento_id : null;
+  return {
+    tratamentoId: achado.id, orcamentoId, procedimento: achado.procedimento,
+    aprovadoEm: orcamentoId ? dados.aprovados.get(orcamentoId) ?? null : null,
+    jaAtendida: !alvo.tratamentoId && dados.atendidos.has(achado.id),
+    deOutraUnidade: !alvo.tratamentoId && deFora(achado),
+  };
+}
+
+export type AprovacaoDesfeita = {
+  debitosCancelados: number;
+  valorCancelado: number;
+  tratamentosCancelados: number;
+  /** Já começados (com consulta atendida, ou mudados na ficha): continuam lá. */
+  tratamentosMantidos: number;
+  /** Consultas marcadas que contavam com o orçamento: seguem na agenda, com valor zero. */
+  consultasMarcadas: number;
+  /** Quais são elas (as que a pessoa pode ver). */
+  consultas: { id: number; data_hora: string }[];
+  /** O que já foi recebido continua no caixa. */
+  valorPago: number;
+};
+
+/** O que aconteceu ao desfazer a aprovação, para a pessoa saber o que ainda precisa olhar. */
+export function resumoDaAprovacaoDesfeita(r: AprovacaoDesfeita): string {
+  const plural = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
+  const partes = [[
+    'Aprovação desfeita.',
+    r.valorCancelado > 0 ? `${formatarDinheiro(r.valorCancelado)} ${r.valorCancelado === 1 ? 'saiu' : 'saíram'} de A receber.` : '',
+    r.tratamentosCancelados > 0 ? `${plural(r.tratamentosCancelados, 'tratamento planejado foi cancelado', 'tratamentos planejados foram cancelados')}.` : '',
+    r.tratamentosMantidos > 0 ? `${plural(r.tratamentosMantidos, 'tratamento já começado continua', 'tratamentos já começados continuam')} na ficha, sem cobrança. Para cobrar, abra Débitos na ficha e toque em Adicionar.` : '',
+    r.valorPago > 0 ? `${formatarDinheiro(r.valorPago)} já recebidos continuam no caixa. Se devolver ao paciente, lance uma despesa.` : '',
+  ].filter(Boolean).join(' ')];
+  if (r.consultasMarcadas > 0) {
+    const uma = r.consultasMarcadas === 1;
+    const quando = (iso: string) => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(',', ' às');
+    const semLer = r.consultasMarcadas - r.consultas.length;
+    const naTela = r.consultas.slice(0, 10);
+    partes.push([
+      uma
+        ? 'Esta consulta contava com o orçamento e ficou sem preço. Abra na Agenda e ponha o valor:'
+        : 'Estas consultas contavam com o orçamento e ficaram sem preço. Abra cada uma na Agenda e ponha o valor:',
+      ...naTela.map((c) => quando(c.data_hora)),
+      r.consultas.length > naTela.length ? `e mais ${r.consultas.length - naTela.length}` : '',
+      semLer > 0 ? `${r.consultas.length > 0 ? 'mais ' : ''}${plural(semLer, 'consulta', 'consultas')} em outra unidade` : '',
+    ].filter(Boolean).join('\n'));
+  }
+  return partes.join('\n\n');
 }
 
 /** Telefone para contato: o do paciente ou, sem ele, o do responsável. */

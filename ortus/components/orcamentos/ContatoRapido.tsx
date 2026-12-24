@@ -3,13 +3,17 @@
 /**
  * Ligar e mandar WhatsApp para o paciente a partir do funil.
  * O WhatsApp segue o mesmo caminho dos outros botões do app: a aba
- * WhatsApp do Ortus quando ela está ligada; senão, o WhatsApp do aparelho
+ * WhatsApp do Ortus quando a pessoa a abre; senão, o WhatsApp do aparelho
  * com a mensagem pronta.
  */
 import { useRouter } from 'next/navigation';
 import { MessageCircle, Phone } from 'lucide-react';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
-import { WHATSAPP_ATIVO } from '@/lib/whatsappCliente';
+import { guardarContato } from '@/components/orcamentos/contatosARegistrar';
+import { conversaNoOrtus, enderecoDaConversa } from '@/components/orcamentos/conversa';
+import { NO_APLICATIVO } from '@/lib/local/renovacao';
+import type { MotivoContato } from '@/lib/orcamentos';
+import { useModulos } from '@/lib/useModulos';
 import { linkWhatsappDoAparelho } from '@/lib/whatsappTelefone';
 
 type Props = {
@@ -18,13 +22,17 @@ type Props = {
   pacienteId: string;
   clinicaId: number;
   mensagem: string;
-  /** Chamado depois de abrir a ligação ou a conversa (ex.: abrir o registro do contato). */
-  onContato?: (canal: 'ligacao' | 'whatsapp') => void;
+  /**
+   * O que registrar depois do contato, e como abrir o registro nesta tela. A conversa que abre na tela do WhatsApp sai
+   * daqui: aí o registro fica guardado e abre quando a pessoa voltar (ContatoAoVoltar).
+   */
+  registro?: { orcamentoId: string | null; motivo: MotivoContato; abrir: (canal: 'ligacao' | 'whatsapp') => void };
   compacto?: boolean;
 };
 
-export default function ContatoRapido({ telefone, nome, pacienteId, clinicaId, mensagem, onContato, compacto }: Props) {
+export default function ContatoRapido({ telefone, nome, pacienteId, clinicaId, mensagem, registro, compacto }: Props) {
   const router = useRouter();
+  const acesso = useModulos();
   const { showAlert } = useCustomAlert();
   const digitos = (telefone || '').replace(/\D/g, '');
 
@@ -35,7 +43,7 @@ export default function ContatoRapido({ telefone, nome, pacienteId, clinicaId, m
       return;
     }
     window.location.href = `tel:${digitos}`;
-    onContato?.('ligacao');
+    registro?.abrir('ligacao');
   }
 
   function whatsapp(e: React.MouseEvent) {
@@ -44,7 +52,7 @@ export default function ContatoRapido({ telefone, nome, pacienteId, clinicaId, m
       void showAlert('Paciente sem telefone cadastrado.', { type: 'warning' });
       return;
     }
-    if (!WHATSAPP_ATIVO) {
+    if (!conversaNoOrtus(acesso, clinicaId)) {
       const link = linkWhatsappDoAparelho(telefone, mensagem);
       if (!link) {
         void showAlert('O telefone do paciente não parece um número de WhatsApp.', { type: 'warning' });
@@ -52,15 +60,13 @@ export default function ContatoRapido({ telefone, nome, pacienteId, clinicaId, m
       }
       const janela = window.open(link, '_blank');
       if (janela) janela.opener = null;
-      else window.location.assign(link);
-      onContato?.('whatsapp');
+      // No aplicativo quem abre é o navegador do computador, e não há janela para devolver: abrir de novo daria duas.
+      else if (!NO_APLICATIVO) window.location.assign(link);
+      registro?.abrir('whatsapp');
       return;
     }
-    const params = new URLSearchParams({ telefone: telefone || '', clinica: String(clinicaId), texto: mensagem });
-    if (nome?.trim()) params.set('nome', nome.trim());
-    params.set('paciente', pacienteId);
-    onContato?.('whatsapp');
-    router.push(`/whatsapp?${params.toString()}`);
+    if (registro) guardarContato({ pacienteId, pacienteNome: nome ?? null, clinicaId, orcamentoId: registro.orcamentoId, motivo: registro.motivo });
+    router.push(enderecoDaConversa({ telefone: telefone || '', clinicaId, pacienteId, nome, texto: mensagem }));
   }
 
   const classe = compacto

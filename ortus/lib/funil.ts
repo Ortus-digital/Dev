@@ -17,11 +17,13 @@
 import { dados as tabelas } from '@/lib/local/consulta';
 import { lerTudo } from '@/lib/paginar';
 import { listarContatos, listarOrcamentos } from '@/lib/db/orcamentos';
+import { diaDe, diasEntre, ehDebitoAntigo, inicioDoDia } from '@/lib/dinheiro';
 import {
   DIAS_SEM_CONTATO,
   STATUS_APRESENTADO,
   STATUS_EM_ANDAMENTO,
   diasParado,
+  normalizarProcedimento,
   somarDias,
   statusEfetivo,
   type ContatoComercial,
@@ -69,17 +71,6 @@ type LinhaAgenda = {
   pacientes: PacienteDoOrcamento | null;
 };
 
-/** Minúsculas, sem acento, sem o prefixo "Tratamento:" que a ficha põe na agenda. */
-export function normalizarProcedimento(texto: string | null | undefined): string {
-  return String(texto || '')
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .toLowerCase()
-    .replace(/^tratamento:\s*/, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 /** Instante em milissegundos (os textos de data chegam com fusos escritos de jeitos diferentes). */
 function ms(texto: string): number {
   const v = new Date(texto).getTime();
@@ -90,37 +81,33 @@ function pareceAvaliacao(texto: string): boolean {
   return texto.includes('avalia') || texto.includes('consulta');
 }
 
-function dias(desde: string, hoje: string): number {
-  const a = new Date(`${desde.slice(0, 10)}T12:00:00Z`).getTime();
-  const b = new Date(`${hoje}T12:00:00Z`).getTime();
-  return Math.max(0, Math.round((b - a) / 86_400_000));
-}
+const dias = (desde: string, hoje: string) => Math.max(0, diasEntre(diaDe(desde), hoje));
 
 /** O contato esconde a oportunidade? Até o próximo contato, ou por alguns dias sem data combinada. */
 function contatoSegura(contato: ContatoComercial | undefined, hoje: string): boolean {
   if (!contato) return false;
   if (contato.proximo_contato) return contato.proximo_contato > hoje;
-  return somarDias(contato.created_at.slice(0, 10), DIAS_SEM_CONTATO) > hoje;
+  return somarDias(diaDe(contato.created_at), DIAS_SEM_CONTATO) > hoje;
 }
 
 export async function carregarOportunidades(opts: { clinicaIds: number[]; hoje: string }): Promise<Oportunidade[]> {
   const { clinicaIds, hoje } = opts;
   if (clinicaIds.length === 0) return [];
-  const inicio = somarDias(hoje, -DIAS_FALTA);
+  const desde = inicioDoDia(somarDias(hoje, -DIAS_FALTA));
 
   const [agenda, orcamentosRecentes, emAndamento, contatos, catalogo] = await Promise.all([
     lerTudo<LinhaAgenda>((de, ate) =>
       tabelas.from('agendamentos')
         .select('id, paciente_id, clinica_id, data_hora, status, procedimento, tratamento_base_id, tipo_registro, observacoes, pacientes(id, nome, telefone, responsavel_telefone)')
         .in('clinica_id', clinicaIds)
-        .gte('data_hora', `${inicio}T00:00:00`)
+        .gte('data_hora', desde)
         .order('data_hora', { ascending: true })
         .order('id', { ascending: true })
         .range(de, ate) as unknown as PromiseLike<{ data: LinhaAgenda[] | null; error: { message: string } | null }>,
     ),
-    listarOrcamentos({ clinicaIds, desde: `${inicio}T00:00:00` }),
+    listarOrcamentos({ clinicaIds, desde }),
     listarOrcamentos({ clinicaIds, status: STATUS_EM_ANDAMENTO }),
-    listarContatos({ clinicaIds, desde: `${inicio}T00:00:00` }),
+    listarContatos({ clinicaIds, desde }),
     lerTudo<{ id: number; nome: string; avaliacao: boolean | null }>((de, ate) =>
       tabelas.from('tratamentos_base')
         .select('id, nome, avaliacao')
@@ -157,7 +144,7 @@ export async function carregarOportunidades(opts: { clinicaIds: number[]; hoje: 
   const porPaciente = new Map<string, LinhaAgenda[]>();
   for (const linha of agenda) {
     if (!linha.paciente_id) continue;
-    if (linha.tipo_registro === 'debito_manual' || linha.observacoes === 'Débito manual') continue;
+    if (ehDebitoAntigo(linha)) continue;
     const lista = porPaciente.get(linha.paciente_id) || [];
     lista.push(linha);
     porPaciente.set(linha.paciente_id, lista);
@@ -181,7 +168,7 @@ export async function carregarOportunidades(opts: { clinicaIds: number[]; hoje: 
 
     // 2. faltou ou cancelou e não remarcou
     const status = String(ultima.status || '').toLowerCase();
-    if ((status === 'faltou' || status === 'falta' || status === 'cancelado') && ultima.data_hora.slice(0, 10) <= hoje) {
+    if ((status === 'faltou' || status === 'falta' || status === 'cancelado') && diaDe(ultima.data_hora) <= hoje) {
       const tipo: TipoOportunidade = status === 'cancelado' ? 'cancelou_sem_retorno' : 'faltou_sem_retorno';
       const contato = contatoDe(pacienteId, tipo);
       const contatoDepois = contato && ms(contato.created_at) >= ms(ultima.data_hora) ? contato : undefined;
@@ -205,7 +192,7 @@ export async function carregarOportunidades(opts: { clinicaIds: number[]; hoje: 
     const atendidas = ordenadas.filter((l) => {
       const s = String(l.status || '').toLowerCase();
       return (s === 'concluido' || s === 'fiado')
-        && l.data_hora.slice(0, 10) >= limiteAvaliacao
+        && diaDe(l.data_hora) >= limiteAvaliacao
         && ms(l.data_hora) <= agora
         && ehAvaliacao(l);
     });

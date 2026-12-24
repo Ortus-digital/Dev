@@ -1,19 +1,14 @@
 /**
  * Meta de vendas: quanto a clínica quer aprovar em orçamentos no mês (no
- * total e por profissional), quanto já foi aprovado, quanto falta, o ritmo
- * e, à parte, quanto entrou no caixa.
+ * total e por profissional), quanto já foi aprovado, quanto falta e o ritmo.
  *
  * "Aprovado" é o valor final dos orçamentos aprovados no mês (aprovado_em).
- * "Entrou no caixa" é dinheiro recebido no mês:
- * - consulta concluída, pela data do pagamento (ou pelo dia da consulta
- *   quando a data do pagamento não foi guardada — pagou na hora);
- * - débito do paciente pago, pela data do pagamento (só os sem consulta
- *   ligada; os outros já entram pela consulta);
- * - entrada manual concluída, pela data do lançamento.
+ * "Entrou no caixa" não é calculado aqui: é a conta única de lib/caixa.ts.
  * Os meses seguem o horário de Brasília, como o Financeiro.
  */
 import { dados as tabelas } from '@/lib/local/consulta';
 import { lerTudo } from '@/lib/paginar';
+import { recusa } from '@/lib/dinheiro';
 import { FUSO_PADRAO, instanteLocal } from '@/lib/fuso';
 import { centavos, numero } from '@/lib/orcamentos';
 
@@ -30,8 +25,11 @@ export type ResumoMeta = {
   metaTotal: number | null;
   metasPorProfissional: Map<number, number>;
   aprovado: number;
+  /** Quanto do aprovado conta para a meta: em "Todas as clínicas", só o das que têm meta. */
+  aprovadoNaMeta: number;
+  /** Quantas das clínicas têm meta, quando não são todas. */
+  soAlgumas: number | null;
   aprovadoPorProfissional: Map<number, number>;
-  caixa: number;
   falta: number | null;
   /** Quanto já devia estar aprovado hoje, no ritmo da meta. */
   esperadoAteHoje: number | null;
@@ -88,7 +86,7 @@ export function calcularRitmo(meta: number | null, aprovado: number, mes: string
   };
 }
 
-type OrcAprovado = { valor_total: number | string | null; profissional_id: number | null; aprovado_em: string | null; status: string };
+type OrcAprovado = { clinica_id?: number | string | null; valor_total: number | string | null; profissional_id: number | null; aprovado_em: string | null; status: string };
 
 /** Soma dos orçamentos aprovados entre dois instantes (ISO), no total e por profissional. */
 export function calcularAprovado(orcamentos: OrcAprovado[], inicio: string, fim: string) {
@@ -110,60 +108,14 @@ export function calcularAprovado(orcamentos: OrcAprovado[], inicio: string, fim:
   return { total: centavos(total), porProfissional };
 }
 
-export type AgendamentoCaixa = {
-  status: string | null;
-  data_hora: string;
-  data_pagamento?: string | null;
-  valor_liquido?: number | string | null;
-  valor_final?: number | string | null;
-  valor?: number | string | null;
-  tipo_registro?: string | null;
-  observacoes?: string | null;
-};
-export type DebitoCaixa = { status: string | null; data_pagamento: string | null; valor: number | string | null; agendamento_id?: number | null };
-export type EntradaCaixa = { tipo: string | null; status: string | null; data: string | null; valor: number | string | null };
-
-/** Dinheiro que entrou entre dois instantes (ISO). Ver o comentário do arquivo. */
-export function calcularCaixa(
-  dados: { agendamentos: AgendamentoCaixa[]; debitos: DebitoCaixa[]; entradas: EntradaCaixa[] },
-  inicio: string,
-  fim: string,
-): number {
-  const ini = new Date(inicio).getTime();
-  const ate = new Date(fim).getTime();
-  const dentro = (valor: string | null | undefined) => {
-    if (!valor) return false;
-    const t = new Date(valor).getTime();
-    return t >= ini && t < ate;
-  };
-  let soma = 0;
-  for (const a of dados.agendamentos) {
-    if (a.status !== 'concluido') continue;
-    if (a.tipo_registro === 'debito_manual' || a.observacoes === 'Débito manual') continue;
-    const quando = a.data_pagamento || a.data_hora;
-    if (!dentro(quando)) continue;
-    soma += numero(a.valor_liquido ?? a.valor_final ?? a.valor);
-  }
-  for (const d of dados.debitos) {
-    if (d.status !== 'pago' || d.agendamento_id != null) continue;
-    if (dentro(d.data_pagamento)) soma += numero(d.valor);
-  }
-  for (const e of dados.entradas) {
-    if (e.tipo !== 'entrada' || e.status !== 'concluido' || !e.data) continue;
-    // A data da entrada manual é um dia (AAAA-MM-DD): meio-dia em Brasília cai no mesmo dia.
-    if (dentro(`${String(e.data).slice(0, 10)}T15:00:00Z`)) soma += numero(e.valor);
-  }
-  return centavos(soma);
-}
-
 export async function carregarMetas(clinicaIds: number[], mes: string): Promise<MetaVendas[]> {
   if (clinicaIds.length === 0) return [];
-  const { data, error } = await tabelas.from('metas_vendas')
+  const linhas = await lerTudo<Record<string, unknown>>((de, ate) => tabelas.from('metas_vendas')
     .select('id, clinica_id, mes, profissional_id, valor')
     .in('clinica_id', clinicaIds)
-    .eq('mes', `${mes}-01`);
-  if (error) throw new Error(error.message);
-  return ((data || []) as Record<string, unknown>[]).map((m) => ({
+    .eq('mes', `${mes}-01`)
+    .order('id').range(de, ate));
+  return linhas.map((m) => ({
     id: String(m.id),
     clinica_id: Number(m.clinica_id),
     mes: String(m.mes).slice(0, 10),
@@ -184,19 +136,20 @@ export async function salvarMetas(
   porProfissional: Map<number, number | null>,
 ): Promise<void> {
   const atuais = await carregarMetas([clinicaId], mes);
-  const gravar = async (profissionalId: number | null, valor: number | null) => {
+  // Alterar e apagar o que não se pode volta sem erro e sem linha: sem conferir, a tela diria "salvo".
+  const conferir = ({ data, error }: { data: unknown; error: { message?: string; code?: string } | null }) => {
+    if (error) throw error;
+    if (!Array.isArray(data) || data.length === 0) throw recusa('Nada foi salvo: só o administrador da clínica define a meta, ou ela mudou em outra tela. Feche e abra de novo.');
+  };
+  const gravar = async (profissionalId: number | null, digitado: number | null) => {
+    const valor = digitado == null ? null : centavos(digitado);
     const atual = atuais.find((m) => m.profissional_id === profissionalId);
     if (valor == null || valor <= 0) {
-      if (atual) {
-        const { error } = await tabelas.from('metas_vendas').delete().eq('id', atual.id);
-        if (error) throw new Error(error.message);
-      }
+      if (atual) conferir(await tabelas.from('metas_vendas').delete().eq('id', atual.id).select('id'));
       return;
     }
     if (atual) {
-      if (atual.valor === valor) return;
-      const { error } = await tabelas.from('metas_vendas').update({ valor }).eq('id', atual.id);
-      if (error) throw new Error(error.message);
+      if (atual.valor !== valor) conferir(await tabelas.from('metas_vendas').update({ valor }).eq('id', atual.id).select('id'));
       return;
     }
     const { error } = await tabelas.from('metas_vendas').insert({
@@ -206,7 +159,8 @@ export async function salvarMetas(
       profissional_id: profissionalId,
       valor,
     });
-    if (error) throw new Error(error.message);
+    if (error?.code === '23505') throw recusa('Esta meta acabou de ser definida em outra tela. Feche e abra de novo.');
+    if (error) throw error;
   };
   await gravar(null, total);
   for (const [id, valor] of porProfissional) await gravar(id, valor);
@@ -218,58 +172,49 @@ export async function carregarResumoMeta(opts: { clinicaIds: number[]; mes: stri
   const inicio = inicioDoMes(mes);
   const fim = inicioDoMes(proximoMes(mes));
   const vazio = (): ResumoMeta => ({
-    mes, metaTotal: null, metasPorProfissional: new Map(), aprovado: 0, aprovadoPorProfissional: new Map(), caixa: 0,
+    mes, metaTotal: null, metasPorProfissional: new Map(), aprovado: 0, aprovadoNaMeta: 0, soAlgumas: null, aprovadoPorProfissional: new Map(),
     falta: null, esperadoAteHoje: null, projecao: null, diaAtual: diaCorrido(mes, hoje), diasNoMes: diasNoMes(mes),
   });
   if (clinicaIds.length === 0) return vazio();
 
-  type Pagina<T> = PromiseLike<{ data: T[] | null; error: { message: string } | null }>;
-  const [metas, orcamentos, pagos, semData, debitos, entradas] = await Promise.all([
+  const [metas, orcamentos] = await Promise.all([
     carregarMetas(clinicaIds, mes),
     lerTudo<OrcAprovado>((de, ate) => tabelas.from('orcamentos')
-      .select('valor_total, profissional_id, aprovado_em, status')
+      .select('clinica_id, valor_total, profissional_id, aprovado_em, status')
       .in('clinica_id', clinicaIds).eq('status', 'aprovado')
       .gte('aprovado_em', inicio).lt('aprovado_em', fim)
-      .order('aprovado_em').order('id').range(de, ate) as unknown as Pagina<OrcAprovado>),
-    lerTudo<AgendamentoCaixa>((de, ate) => tabelas.from('agendamentos')
-      .select('status, data_hora, data_pagamento, valor_liquido, valor_final, valor, tipo_registro, observacoes')
-      .in('clinica_id', clinicaIds).eq('status', 'concluido')
-      .gte('data_pagamento', inicio).lt('data_pagamento', fim)
-      .order('data_pagamento').order('id').range(de, ate) as unknown as Pagina<AgendamentoCaixa>),
-    lerTudo<AgendamentoCaixa>((de, ate) => tabelas.from('agendamentos')
-      .select('status, data_hora, data_pagamento, valor_liquido, valor_final, valor, tipo_registro, observacoes')
-      .in('clinica_id', clinicaIds).eq('status', 'concluido').is('data_pagamento', null)
-      .gte('data_hora', inicio).lt('data_hora', fim)
-      .order('data_hora').order('id').range(de, ate) as unknown as Pagina<AgendamentoCaixa>),
-    lerTudo<DebitoCaixa>((de, ate) => tabelas.from('paciente_debitos')
-      .select('status, data_pagamento, valor, agendamento_id')
-      .in('clinica_id', clinicaIds).eq('status', 'pago').is('agendamento_id', null)
-      .gte('data_pagamento', inicio).lt('data_pagamento', fim)
-      .order('data_pagamento').order('id').range(de, ate) as unknown as Pagina<DebitoCaixa>),
-    lerTudo<EntradaCaixa>((de, ate) => tabelas.from('despesas')
-      .select('tipo, status, data, valor')
-      .in('clinica_id', clinicaIds).eq('tipo', 'entrada').eq('status', 'concluido')
-      .gte('data', `${mes}-01`).lt('data', `${proximoMes(mes)}-01`)
-      .order('data').order('id').range(de, ate) as unknown as Pagina<EntradaCaixa>),
+      .order('aprovado_em').order('id').range(de, ate)),
   ]);
 
-  const total = metas.filter((m) => m.profissional_id == null).reduce((s, m) => s + m.valor, 0);
-  const metaTotal = metas.some((m) => m.profissional_id == null) ? centavos(total) : null;
+  return resumirMeta({ clinicaIds, mes, hoje, metas, orcamentos });
+}
+
+/** A conta do cartão. A clínica sem meta entra no aprovado, mas não ajuda a bater a meta das outras. */
+export function resumirMeta({ clinicaIds, mes, hoje, metas, orcamentos }: {
+  clinicaIds: number[]; mes: string; hoje: string; metas: MetaVendas[]; orcamentos: OrcAprovado[];
+}): ResumoMeta {
+  const inicio = inicioDoMes(mes);
+  const fim = inicioDoMes(proximoMes(mes));
+  const daClinica = metas.filter((m) => m.profissional_id == null);
+  const metaTotal = daClinica.length > 0 ? centavos(daClinica.reduce((s, m) => s + m.valor, 0)) : null;
+  const comMeta = new Set(daClinica.map((m) => m.clinica_id));
+  const soAlgumas = comMeta.size > 0 && comMeta.size < new Set(clinicaIds).size ? comMeta.size : null;
   const metasPorProfissional = new Map<number, number>();
   for (const m of metas) {
     if (m.profissional_id != null) metasPorProfissional.set(m.profissional_id, centavos((metasPorProfissional.get(m.profissional_id) || 0) + m.valor));
   }
   const aprovado = calcularAprovado(orcamentos, inicio, fim);
-  const caixa = calcularCaixa({ agendamentos: [...pagos, ...semData], debitos, entradas }, inicio, fim);
-  const ritmo = calcularRitmo(metaTotal, aprovado.total, mes, hoje);
+  const aprovadoNaMeta = soAlgumas === null ? aprovado.total : calcularAprovado(orcamentos.filter((o) => comMeta.has(Number(o.clinica_id))), inicio, fim).total;
+  const ritmo = calcularRitmo(metaTotal, aprovadoNaMeta, mes, hoje);
   return {
     mes,
     metaTotal,
     metasPorProfissional,
     aprovado: aprovado.total,
+    aprovadoNaMeta,
+    soAlgumas,
     aprovadoPorProfissional: aprovado.porProfissional,
-    caixa,
-    falta: metaTotal == null ? null : Math.max(0, centavos(metaTotal - aprovado.total)),
+    falta: metaTotal == null ? null : Math.max(0, centavos(metaTotal - aprovadoNaMeta)),
     esperadoAteHoje: ritmo.esperadoAteHoje,
     projecao: ritmo.projecao,
     diaAtual: ritmo.diaAtual,
