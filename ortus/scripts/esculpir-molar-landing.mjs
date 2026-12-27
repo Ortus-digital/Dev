@@ -132,3 +132,7 @@ mesh.name = 'Molar';
 const glb = await new GLTFExporter().parseAsync(mesh, { binary: true });
 await writeFile(new URL('../public/landing/molar.glb', import.meta.url), Buffer.from(glb));
 console.log(`molar.glb: ${positions.count} vértices, ${glb.byteLength} bytes`);
+
+// Depois de gerar, o GLB é otimizado (metade dos vértices + quantização):
+//   npx @gltf-transform/cli optimize public/landing/molar.glb public/landing/molar.glb \
+//     --compress quantize --simplify true --simplify-ratio 0.5 --simplify-error 0.001
