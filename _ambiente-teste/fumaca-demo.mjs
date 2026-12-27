@@ -128,11 +128,16 @@ async function google() {
   const st = await chamar('/api/google/status').then((r) => r.json());
   ok('perfil: integração do Google ligada', st.integracao === true, JSON.stringify(st));
   if (st.conectado) await chamar('/api/google/desconectar', { method: 'POST', body: '{}' });
-  const con = await chamar('/api/google/conectar', { method: 'POST', body: '{}' }).then((r) => r.json());
+  const pedido = await chamar('/api/google/conectar', { method: 'POST', body: '{}' });
+  const con = await pedido.json();
+  // Só o navegador que começou termina a conexão: o retorno confere este cookie.
+  const cookie = pedido.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
   const url = new URL(con.url || 'http://x/');
   ok('conectar leva ao consentimento público com o retorno do site', url.origin === API && url.searchParams.get('redirect_uri') === `${SITE}/api/google/retorno`, con.url || JSON.stringify(con));
   const ida = await fetch(`${con.url}&auto=1&conta=fumaca@google.test`, { redirect: 'manual' });
-  const volta = await fetch(ida.headers.get('location') || `${SITE}/`, { redirect: 'manual' });
+  const alheio = await fetch(ida.headers.get('location') || `${SITE}/`, { redirect: 'manual' });
+  ok('outro navegador não termina a conexão', /google=erro$/.test(alheio.headers.get('location') || ''), String(alheio.headers.get('location')));
+  const volta = await fetch(ida.headers.get('location') || `${SITE}/`, { redirect: 'manual', headers: { cookie } });
   ok('o retorno conecta e volta ao perfil', /\/perfil\?google=conectado$/.test(volta.headers.get('location') || ''), `${ida.status} ${volta.status} ${volta.headers.get('location')}`);
   const st2 = await chamar('/api/google/status').then((r) => r.json());
   ok('perfil mostra a conta conectada', st2.conectado === true && st2.email === 'fumaca@google.test', JSON.stringify(st2));
