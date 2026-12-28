@@ -49,7 +49,7 @@ import {
   type PacienteBusca,
 } from './api';
 
-const ARQUIVO_MAXIMO = 3 * 1024 * 1024;
+const ARQUIVO_MAXIMO = 10 * 1024 * 1024;
 
 const EMOJIS = ['😀', '😃', '😄', '😁', '😊', '🙂', '😉', '😍', '🥰', '😘', '😎', '🤝', '👍', '👏', '🙏', '👌', '💪', '❤️', '🎉', '✨', '😅', '😂', '🤣', '😇', '🤗', '🤔', '😢', '😮', '😴', '🤒', '🦷', '🪥', '📅', '⏰', '📌', '✅', '❌', '⚠️', '📍', '💬'];
 
@@ -636,7 +636,7 @@ export default function Conversas({ clinicaId, clinicaNome, rascunho, onRascunho
     const escolhido = lista?.[0];
     if (!escolhido) return;
     if (escolhido.size > ARQUIVO_MAXIMO) {
-      setErro('Arquivo grande demais (máximo 3 MB).');
+      setErro('Arquivo grande demais (máximo 10 MB).');
       return;
     }
     if (!tipoVerificavel(escolhido.type)) {

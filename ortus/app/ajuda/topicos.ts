@@ -777,7 +777,7 @@ const TODOS_OS_TOPICOS: TopicoGuia[] = [
           lista(
             'O botão **+** começa uma conversa nova: procure o paciente por nome, telefone ou CPF, ou digite um número com DDD.',
             'O botão do raio, ao lado do campo de escrever, abre as **Respostas prontas**: os modelos de WhatsApp de **Configurações > Comunicação**. **Olá**, **Confirmar**, **Lembrete**, **Chegou a vez** e **Obrigado** já vêm no Ortus e não mudam; no computador, ficam acima do campo.',
-            'O clipe anexa um arquivo: imagem, PDF, Word, Excel, áudio ou vídeo, com até 3 MB.',
+            'O clipe anexa um arquivo: imagem, PDF, Word, Excel, áudio ou vídeo, com até 10 MB.',
             'Quando o contato é um paciente, **Ficha do paciente** abre o prontuário dele.',
             'O que você escreveu e não enviou fica guardado em cada conversa enquanto o Ortus estiver aberto. A lista mostra **Não enviada**.',
           ),
@@ -1325,7 +1325,7 @@ const TODOS_OS_TOPICOS: TopicoGuia[] = [
             '**Foto de HOF**: foto do celular ou da câmera. O Ortus reduz a imagem e grava em JPG, com até 5 MB.',
             '**Foto do paciente e foto de perfil**: JPG, PNG ou WebP, com até 8 MB no original. O Ortus recorta e reduz antes de gravar: o arquivo final tem até 1 MB.',
             '**Logo da clínica**: JPG, PNG ou WebP, com até 2 MB.',
-            '**Anexo no WhatsApp**: imagem, PDF, Word, Excel, áudio ou vídeo, com até 3 MB.',
+            '**Anexo no WhatsApp**: imagem, PDF, Word, Excel, áudio ou vídeo, com até 10 MB.',
           ),
           texto('O Ortus confere se o conteúdo do arquivo é mesmo do tipo que o nome diz. Arquivo com a extensão trocada é recusado. Programas, scripts, HTML, SVG e arquivos compactados, como ZIP e RAR, não entram.'),
           texto('Imagem anexada como documento é guardada como veio, sem perder detalhe: serve para radiografia. As fotos de HOF, do paciente e do perfil são reduzidas.'),

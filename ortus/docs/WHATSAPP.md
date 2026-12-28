@@ -364,7 +364,7 @@ confere as duas.
 - **Envios automáticos saem um por vez**, com alguns segundos entre eles, só
   dentro do horário configurado e só com o WhatsApp conectado. Com o processo
   parado, nada sai.
-- **Arquivos**: até 3 MB por envio. Texto: até 4000 caracteres.
+- **Arquivos**: até 10 MB por envio. Texto: até 4000 caracteres.
 - **Mais de um computador ligado funciona, mas um basta.** A reserva na nuvem
   (seção 11) garante que cada mensagem saia uma vez só, entre computadores e
   entre o aplicativo e o servidor. O limite diário de retornos é conferido antes

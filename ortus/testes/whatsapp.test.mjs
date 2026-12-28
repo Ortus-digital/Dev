@@ -363,7 +363,7 @@ describe('a rota /api/whatsapp, igual no site e no aplicativo', () => {
     assert.deepEqual(await mandar(null), { status: 200, corpo: { chatId: 'c', texto: 'oi', arquivo: null } });
     assert.deepEqual((await mandar(pdf)).corpo.arquivo, { ...pdf, nome: '.._exame da Rosa_.pdf' });
     assert.equal((await mandar({ ...pdf, mimetype: 'image/png' })).status, 415);
-    assert.equal((await mandar({ ...pdf, data: 'J'.repeat(4_200_001) })).status, 413);
+    assert.equal((await mandar({ ...pdf, data: 'J'.repeat(14_000_001) })).status, 413);
     emDia = false;
     await assert.rejects(mandar(null), { message: 'modo de consulta' });
     assert.equal(pedidos.length, 2, 'o que foi recusado não chegou ao serviço');

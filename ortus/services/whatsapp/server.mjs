@@ -105,7 +105,7 @@ async function garantirChrome() {
 }
 
 const CORPO_MAXIMO = 64_000;
-const CORPO_MAXIMO_MIDIA = 6_000_000;
+const CORPO_MAXIMO_MIDIA = 20_000_000;
 // Cada sessão é um Chromium aberto. O teto protege a máquina, e com ela o
 // WhatsApp das outras clínicas, de pedidos em excesso.
 const MAX_SESSOES = limiteDeSessoes();

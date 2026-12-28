@@ -56,7 +56,7 @@ export type PedidoWhatsapp = {
   paraTodos?: unknown;
 };
 
-const ARQUIVO_MAXIMO_BASE64 = 4_200_000;
+const ARQUIVO_MAXIMO_BASE64 = 14_000_000;
 const UM_MINUTO_MS = 60_000;
 const ESTADOS_DA_SESSAO = new Set(['desconectado', 'iniciando', 'qr', 'conectado', 'falha']);
 /** Por que as mensagens automáticas e agendadas estão esperando (services/whatsapp/lib/agendador.mjs). */
@@ -114,7 +114,7 @@ function resumoDaSessao(dados: unknown, podeConectar: boolean) {
 function lerArquivo(arquivo: PedidoWhatsapp['arquivo']): { mimetype: string; data: string; nome?: string } | null | RespostaWhatsapp {
   if (typeof arquivo?.data !== 'string' || typeof arquivo.mimetype !== 'string') return null;
   const mimetype = tipoLimpo(arquivo.mimetype);
-  if (arquivo.data.length > ARQUIVO_MAXIMO_BASE64) return recusar(413, 'Arquivo grande demais (máximo 3 MB).');
+  if (arquivo.data.length > ARQUIVO_MAXIMO_BASE64) return recusar(413, 'Arquivo grande demais (máximo 10 MB).');
   if (!tipoVerificavel(mimetype) || !conteudoConfere(inicioDoBase64(arquivo.data), mimetype)) {
     return recusar(415, 'Tipo de arquivo não permitido ou conteúdo diferente do tipo informado.');
   }
