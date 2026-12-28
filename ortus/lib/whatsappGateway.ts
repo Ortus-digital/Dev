@@ -26,7 +26,7 @@ import { registrarFalha, type ContextoFalha } from '@/lib/registro';
 const emProducao = () => process.env.NODE_ENV === 'production';
 const urlInformada = () => (process.env.WHATSAPP_GATEWAY_URL || '').trim();
 /** Cada ambiente tem a própria API (e a própria porta): o gateway filho não pode dividir a 3920 com outro. */
-const portaDoGateway = () => {
+export const portaDoGateway = () => {
   const propria = Number(process.env.WHATSAPP_GATEWAY_PORT || 0);
   if (Number.isInteger(propria) && propria > 0) return propria;
   const daApi = Number(process.env.API_PORT || 0);

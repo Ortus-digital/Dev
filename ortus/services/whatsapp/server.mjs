@@ -221,6 +221,56 @@ async function garantirChrome() {
   return CHROME;
 }
 
+const ARGS_CHROME_BASE = ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-software-rasterizer', '--disable-extensions', '--disable-background-networking'];
+
+/** Testa o navegador por conta própria: diz qual conjunto de flags abre uma página em branco. */
+async function diagnosticarNavegador() {
+  const inicio = Date.now();
+  const chrome = await garantirChrome();
+  const resultado = {
+    ok: false,
+    chrome: chrome || null,
+    libs: process.env.LD_LIBRARY_PATH || null,
+    faltam: [],
+    ldd: '',
+    tentativas: [],
+    ms: 0,
+  };
+  if (!chrome) return { ...resultado, erro: 'nenhum Chrome/Chromium encontrado ou baixado', ms: Date.now() - inicio };
+  try {
+    const ldd = execFileSync('/usr/bin/ldd', [chrome], { encoding: 'utf8', env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    resultado.ldd = ldd.trim().slice(0, 1500);
+    resultado.faltam = bibliotecasFaltando(chrome, process.env);
+  } catch (err) {
+    resultado.ldd = `${String(err?.stdout || '')}${String(err?.stderr || '')}`.trim().slice(0, 1500);
+    resultado.faltam = bibliotecasFaltando(chrome, process.env);
+  }
+  try {
+    const puppeteer = require('puppeteer');
+    const combinacoes = [
+      ['base', ARGS_CHROME_BASE],
+      ['sem-no-zygote', ARGS_CHROME_BASE.filter((a) => a !== '--no-zygote')],
+      ['single-process', [...ARGS_CHROME_BASE, '--single-process']],
+    ];
+    for (const [nome, args] of combinacoes) {
+      try {
+        const navegador = await comLimite(puppeteer.launch({ executablePath: chrome, headless: true, args }), 45_000);
+        const versao = await navegador.version();
+        await navegador.close().catch(() => {});
+        resultado.tentativas.push({ nome, ok: true, versao });
+        resultado.ok = true;
+        break;
+      } catch (err) {
+        resultado.tentativas.push({ nome, ok: false, erro: paraLog(err) });
+      }
+    }
+  } catch (err) {
+    resultado.erro = paraLog(err);
+  }
+  resultado.ms = Date.now() - inicio;
+  return resultado;
+}
+
 const CORPO_MAXIMO = 64_000;
 const CORPO_MAXIMO_MIDIA = 20_000_000;
 // Cada sessão é um Chromium aberto. O teto protege a máquina, e com ela o
@@ -468,7 +518,7 @@ async function abrirNavegador(sessao, anterior) {
     puppeteer: {
       headless: true,
       executablePath: CHROME,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-software-rasterizer', '--no-zygote', '--disable-extensions', '--disable-background-networking'],
+      args: [...ARGS_CHROME_BASE, '--no-zygote'],
     },
   });
   sessao.client = client;
@@ -1727,6 +1777,9 @@ const servidor = createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'GET' && url.pathname === '/diagnostico') {
+      return responder(res, 200, await diagnosticarNavegador());
+    }
     const partes = url.pathname.split('/').filter(Boolean);
     const clinicaId = partes[0] === 'sessoes' ? chaveDaClinica(partes[1]) : null;
     if (!clinicaId) {
