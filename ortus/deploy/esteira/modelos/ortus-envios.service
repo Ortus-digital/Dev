@@ -1,0 +1,26 @@
+# A tela de envios. Gerado por deploy/esteira/instalar.sh. Não tem poder nenhum na máquina: pede à esteira, pelo soquete.
+
+[Unit]
+Description=Ortus - tela de envios (127.0.0.1:3540)
+After=network-online.target postgresql.service ortus-esteira.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ortus-envios
+Group=ortus-envios
+Environment=NODE_ENV=production PORTA=3540
+EnvironmentFile=/etc/ortus-esteira/tela.env
+ExecStart=/usr/bin/node /opt/ortus-esteira/deploy/esteira/painel.mjs
+Restart=always
+RestartSec=3
+SyslogIdentifier=ortus-envios
+MemoryMax=250M
+StateDirectory=ortus-envios
+StateDirectoryMode=0700
+UMask=0077
+
+@TRANCAS@
+
+[Install]
+WantedBy=multi-user.target

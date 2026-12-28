@@ -1,0 +1,11 @@
+{
+  "name": "ortus-esteira",
+  "private": true,
+  "description": "A tela de envios. A esteira em si (esteira.mjs) não usa pacote nenhum.",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "pg": "^8.16.3"
+  }
+}

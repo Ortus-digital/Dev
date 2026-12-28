@@ -1,0 +1,39 @@
+# A esteira: olha as branches no GitHub e publica. Gerado por deploy/esteira/instalar.sh.
+#   O que ela está fazendo:  journalctl -u ortus-esteira -n 50 --no-pager
+
+[Unit]
+Description=Ortus - esteira (develop, staging e main)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Root porque publicar mexe em unidades e no banco. O grupo é o da tela de envios, para ela alcançar o soquete e mais nada.
+User=root
+Group=ortus-envios
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node /opt/ortus-esteira/deploy/esteira/esteira.mjs
+Restart=always
+RestartSec=3
+SyslogIdentifier=ortus-esteira
+MemoryMax=300M
+CPUWeight=30
+RuntimeDirectory=ortus-esteira
+RuntimeDirectoryMode=0750
+StateDirectory=ortus-esteira
+StateDirectoryMode=0700
+UMask=0077
+# Ela mesma não escreve quase nada. Cada publicação corre numa unidade à parte, com o que precisa.
+ProtectSystem=strict
+ReadWritePaths=/opt/ortus-esteira/repo.git
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
