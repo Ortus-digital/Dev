@@ -5,7 +5,7 @@ O GitHub só lê esta pasta na raiz do repositório. Aqui dentro de `ortus/` ela
 ```bash
 git mv ortus/.github .github
 git commit -m "Automação na raiz"
-git push origin main
+git push origin develop
 ```
 
 O envio pede uma credencial com a permissão `workflow`. Pelo site também dá: abra cada arquivo,

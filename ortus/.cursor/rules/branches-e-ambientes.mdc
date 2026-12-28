@@ -1,0 +1,23 @@
+---
+description: Em que branch trabalhar e o que cada push publica
+alwaysApply: true
+---
+
+# Branches e ambientes
+
+Cada push publica sozinho, em cerca de um minuto (`deploy/README.md`).
+
+| Branch | Vai para | Quem mexe |
+|---|---|---|
+| `develop` | develop.ortus.digital, com dados de exemplo | todo o trabalho do dia |
+| `staging` | staging.ortus.digital, com dados de exemplo | ninguém dá push: recebe do develop, pela tela de envios |
+| `main` | ortus.digital, com pacientes de verdade | ninguém dá push: recebe do staging, pela tela de envios |
+
+- Comece sempre do `develop` atualizado: `git switch develop && git pull`.
+- Nunca dê push direto na `main` nem use `--force` numa das três.
+- Conserto urgente segue o mesmo caminho: develop, staging, produção. Se a produção está quebrada agora, primeiro volte a versão na
+  tela de envios, em https://envios.ortus.digital.
+- Migration entra no banco na publicação, e voltar a versão não a desfaz. Por isso ela não apaga nem renomeia nada que a versão
+  anterior use.
+- Mudou algo em `ortus/deploy`? Isso roda como administrador da máquina e não entra com o push: quem cuida do servidor aceita
+  (`deploy/README.md`, "Quem manda no quê").

@@ -8,7 +8,7 @@ Código: `api/src/saude` (saúde, vigia e alertas), `api/src/backup`, `api/src/c
 `api/src/comum/registro.service.ts`. Publicar, voltar uma versão e as cópias do banco inteiro estão em
 [`deploy/README.md`](../deploy/README.md); o WhatsApp, em `docs/WHATSAPP.md`.
 
-Escrito em 18/11/2026 e atualizado em 27/12/2026. Onde aparece **conferir**, a informação não foi
+Escrito em 18/11/2026 e atualizado em 28/12/2026. Onde aparece **conferir**, a informação não foi
 confirmada na fonte (painel ou documentação do fornecedor) ou pode ter mudado.
 
 ---
@@ -436,7 +436,7 @@ Todo dia, às 2h30 de Brasília, e antes de cada publicação, `deploy/copiar-ba
 abre e guarda em `/var/lib/ortus/backup`, que só o `postgres` lê. Ficam todas por 14 dias e, daí até 30, só as de domingo e as de
 antes de publicar. Trazer uma de volta, primeiro num banco à parte: [`deploy/README.md`](../deploy/README.md).
 
-Perdeu a máquina? Instale o Ortus noutra, com o mesmo comando, e traga de volta a última cópia levada para fora. O arquivo tem o
+Perdeu a máquina? Instale o Ortus noutra (`deploy/README.md`, "Numa máquina nova") e traga de volta a última cópia levada para fora. O arquivo tem o
 prontuário de todas as clínicas e o resumo das senhas: guarde cifrado e fora do repositório.
 
 ### 6.3 Arquivos e o que mora na VM

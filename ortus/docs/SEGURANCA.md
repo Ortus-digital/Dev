@@ -38,6 +38,8 @@ Regras centrais:
 | Porta de dados das telas (`POST /api/dados`) | Só aceita tabela e coluna que existem no catálogo do banco; valor nunca entra no texto do SQL; mudar ou excluir sem dizer quais linhas é recusado | `api/src/dados/montar.ts` |
 | Arquivos | Privados: leitura só por caminho autorizado, conferido na API (seção 4) | `api/src/arquivos` |
 | Papéis do banco | O login da API sozinho não lê nada: a cada pedido ela troca para o papel da pessoa. Só as migrations usam o dono das tabelas | `scripts/instalar-banco.mjs` |
+| Publicação | Código de branch nunca roda como administrador: compila num usuário que só enxerga a pasta dele. O que roda como administrador só muda pela mão de quem cuida da máquina. Cada ambiente tem banco, segredos e usuários só dele | `deploy/README.md`, "Quem manda no quê" |
+| Tela de envios | Entra só dono da plataforma, com a senha do Ortus; o login dela no banco só chama a função que confere isso | `deploy/esteira/painel.mjs`, `auth.dono_da_plataforma` |
 | Proxy das páginas | Manda para o login quem não entrou e aplica o módulo do RBAC. É conforto, não barreira: quem barra é a API e o banco | `proxy.ts` |
 | Cabeçalhos | `nosniff`, `SAMEORIGIN`, `Referrer-Policy`, HSTS, `Permissions-Policy` | `next.config.ts` |
 | Auditoria | Ações do painel SaaS, vínculo, permissão, nível de acesso, conta desligada e troca de unidade gravam em `audit_log`. Autor e hora são do banco, não de quem envia | `20261114_saas_auditoria.sql`, `20261223_acesso.sql` |

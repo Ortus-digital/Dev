@@ -1,11 +1,11 @@
 name: Testes
 
-# Confere todo envio ao main e todo pull request. Nada aqui fala com serviço de
+# Confere todo envio às três branches dos ambientes e todo pull request. Nada aqui fala com serviço de
 # verdade: o e-mail, os arquivos, o pagamento e o Google são os de mentira de
 # _ambiente-teste, e não há segredo nenhum neste arquivo.
 on:
   push:
-    branches: [main]
+    branches: [develop, staging, main]
   pull_request:
   workflow_dispatch:
 

@@ -13,7 +13,7 @@ app/, components/, lib/   as telas
 api/                      a API: um módulo por assunto, o SQL no serviço de cada um
 banco/                    as tabelas e as regras de acesso
 desktop/                  o aplicativo de Windows, que trabalha sem internet
-deploy/                   publicar no servidor
+deploy/                   publicar no servidor, e a tela de envios
 ```
 
 ---
@@ -56,7 +56,9 @@ Para só experimentar, com dados de exemplo e sem instalar Postgres, use o
 
 O modelo completo, com comentários, está em [`.env.example`](.env.example).
 
-Publicar no servidor, voltar uma versão e as cópias do banco: [`deploy/README.md`](deploy/README.md).
+**Branches:** trabalhe no `develop`. Cada push publica sozinho: `develop` em develop.ortus.digital, `staging` em
+staging.ortus.digital e `main` em ortus.digital. Levar de uma à outra e voltar uma versão é na tela de envios,
+https://envios.ortus.digital. Como funciona, e as cópias do banco: [`deploy/README.md`](deploy/README.md).
 Segurança e modelo de acesso: [`docs/SEGURANCA.md`](docs/SEGURANCA.md).
 Operação (saúde, vigia, cópia de segurança e custos): [`docs/OPERACAO.md`](docs/OPERACAO.md).
 
@@ -73,7 +75,7 @@ Desde 27/12/2026 o Ortus não usa mais Supabase nem Vercel.
 | policy e função no banco | continuam: são do Postgres, e a API roda cada pedido com a identidade da pessoa |
 | SQL Editor do painel | mudança: migration em `banco/migrations` e `npm run db:pendentes`; consulta: `sudo -u postgres psql ortus` na VM |
 | chaves do Supabase no `.env` | `DATABASE_URL` e `ORTUS_JWT_SEGREDO`, só na API |
-| enviar ao `main` publica sozinho | um comando na VM: [`deploy/README.md`](deploy/README.md) |
+| enviar ao `main` publica sozinho | também, em três ambientes: `develop`, `staging` e `main` ([`deploy/README.md`](deploy/README.md)) |
 
 ## Desktop (Windows)
 
@@ -152,7 +154,7 @@ lib/                 regras de negócio e helpers das telas (a API usa os puros)
   local/consulta.ts  dados.from(…): a API no site, o SQLite no aplicativo
 banco/               base.sql e migrations: a fonte de verdade do banco
 scripts/             auditoria, migrations, testes de RLS, mídia
-deploy/              publicar, voltar, cópias do banco
+deploy/              publicar, voltar, cópias do banco e a tela de envios
 docs/                guias e documentação de segurança
 ```
 
@@ -167,7 +169,7 @@ npm run db:pendentes -- --aplicar
 ```
 
 Os testes de ponta a ponta e de tela ficam em [`../_ambiente-teste`](../_ambiente-teste/README.md)
-e rodam sozinhos a cada envio ao `main` (`.github/workflows/testes.yml`), assim que a
+e rodam sozinhos a cada envio às três branches (`.github/workflows/testes.yml`), assim que a
 pasta `ortus/.github` for movida para a raiz do repositório.
 
 Principais tabelas: `redes` → `clinicas` → `profissionais_clinicas` →

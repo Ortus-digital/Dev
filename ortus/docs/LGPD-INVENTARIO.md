@@ -743,6 +743,8 @@ no 16.1.
   (`lib/rotinas.ts`); a rota `/api/saude` e o vigia existem
   (`docs/OPERACAO.md`). Isso cuida de o sistema estar no ar. A
   retenção do journal do servidor depende da configuração dele.
+- **Tela de envios** (`deploy/esteira`): guarda, na própria máquina, o e-mail e o nome dos donos da plataforma que entraram
+  (`/var/lib/ortus-envios`, por 30 dias) e quem pediu cada publicação (`/var/lib/ortus-esteira`). Nenhum dado de paciente passa por ela.
 - **Falta:** alertas de segurança em cima da trilha (9.1): entrada fora do comum,
   exportação em massa, acesso do suporte, cópia baixada, novo dono da plataforma.
   Guardar logs de autenticação por prazo definido; rever de tempos em tempos quem

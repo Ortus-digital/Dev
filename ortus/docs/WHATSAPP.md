@@ -486,7 +486,7 @@ sudo env PUPPETEER_SKIP_DOWNLOAD=true npm --prefix /opt/ortus/atual/ortus/servic
 **4. Serviço.**
 
 ```bash
-sudo install -m 0644 /opt/ortus/atual/ortus/deploy/modelos/whatsapp.service /etc/systemd/system/ortus-whatsapp.service
+sudo install -m 0644 /opt/ortus-esteira/deploy/modelos/whatsapp.service /etc/systemd/system/ortus-whatsapp.service
 sudo systemctl daemon-reload && sudo systemctl enable --now ortus-whatsapp
 curl -sS http://127.0.0.1:3920/saude      # {"ok":true}
 ```

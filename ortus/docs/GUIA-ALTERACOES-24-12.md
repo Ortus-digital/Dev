@@ -30,7 +30,7 @@ Para quem toca o Ortus. O que as clínicas vão notar, como colocar no ar, o que
 ## 3. Colocar no ar
 
 Feito em 27/12/2026, junto com a saída do Supabase: o banco novo já nasceu com as cinco atualizações (`20261223` a `20261227`).
-Publicar daqui em diante é um comando: [`deploy/README.md`](../deploy/README.md).
+Publicar daqui em diante é um push na branch do ambiente: [`deploy/README.md`](../deploy/README.md).
 
 ## 4. O que só vocês podem fazer
 
