@@ -1509,7 +1509,7 @@ const TODOS_OS_TOPICOS: TopicoGuia[] = [
   },
 ];
 
-/** Com NEXT_PUBLIC_WHATSAPP_ATIVO=0 a aba do WhatsApp não existe neste endereço, e o assunto sai do guia. */
+/** O assunto do WhatsApp fica no guia do mesmo jeito que a aba fica no menu. */
 export const TOPICOS_GUIA: TopicoGuia[] = TODOS_OS_TOPICOS.filter((item) => WHATSAPP_ATIVO || item.id !== 'whatsapp');
 
 /**

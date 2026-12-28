@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { anotarFalhaDoGateway, type MotivoFalha } from '@/lib/whatsappGateway';
 
@@ -20,21 +21,38 @@ let esperarAte = 0;
 const pastaDoServico = () =>
   ['.', '..'].map((base) => path.resolve(base, 'services', 'whatsapp')).find((pasta) => fs.existsSync(path.join(pasta, 'server.mjs')));
 
-/** O segredo nasce aqui na primeira vez, e vai para o processo pelo ambiente. Em arquivo, para o serviço que já está de pé continuar valendo quando a API reinicia. */
+/** Pasta gravável pela API onde ficam sessão, segredo e navegador do WhatsApp (sobrevive a reinícios e publicações). */
+function pastaDeDados(): string {
+  const base = process.env.ORTUS_ARQUIVOS_PASTA
+    ? path.join(process.env.ORTUS_ARQUIVOS_PASTA, '.whatsapp')
+    : path.join(os.tmpdir(), 'ortus-whatsapp');
+  try { fs.mkdirSync(base, { recursive: true, mode: 0o700 }); } catch { /* usa a pasta mesmo assim */ }
+  return base;
+}
+
+/**
+ * O segredo nasce aqui na primeira vez, e vai para o processo pelo ambiente. Fica
+ * em arquivo para o serviço que já está de pé continuar valendo quando a API
+ * reinicia; sem arquivo gravável, deriva de um segredo que já existe na API
+ * (o mesmo processo e o gateway renascido chegam ao mesmo valor).
+ */
 function garantirSegredo(pasta: string): string {
-  const arquivo = path.join(pasta, '.gateway-secret');
+  const dados = pastaDeDados();
+  let gravavel = false;
+  try { fs.accessSync(pasta, fs.constants.W_OK); gravavel = true; } catch { /* pasta da versão é só leitura */ }
+  const arquivo = gravavel ? path.join(pasta, '.gateway-secret') : path.join(dados, 'segredo');
   let segredo = process.env.WHATSAPP_GATEWAY_SECRET || '';
-  try {
-    segredo ||= fs.readFileSync(arquivo, 'utf8').trim();
-  } catch {
-    /* o arquivo ainda não existe */
+  for (const caminho of [arquivo, path.join(pasta, '.gateway-secret'), path.join(dados, 'segredo')]) {
+    if (segredo) break;
+    try { segredo = fs.readFileSync(caminho, 'utf8').trim(); } catch { /* ainda não existe */ }
   }
   if (!segredo) {
-    segredo = randomBytes(32).toString('hex');
-    try {
-      fs.writeFileSync(arquivo, segredo, { mode: 0o600 });
-    } catch {
-      /* segue só na memória desta execução */
+    const base = process.env.ORTUS_JWT_SEGREDO || process.env.ORTUS_CHAVE_CIFRA || process.env.CRON_SECRET || '';
+    segredo = base
+      ? createHash('sha256').update(`ortus-whatsapp:${base}`).digest('hex')
+      : randomBytes(32).toString('hex');
+    for (const caminho of [arquivo, path.join(dados, 'segredo')]) {
+      try { fs.writeFileSync(caminho, segredo, { mode: 0o600 }); break; } catch { /* tenta o próximo */ }
     }
   }
   process.env.WHATSAPP_GATEWAY_SECRET = segredo;
@@ -58,9 +76,23 @@ function resumoDaSaida(saida: string): string {
 
 function ligar(pasta: string, porta: number, segredo: string): void {
   const { PORT: _daApi, ...ambiente } = process.env;
+  const dados = pastaDeDados();
+  const sessao = path.join(dados, 'sessao');
+  const navegador = path.join(dados, 'chromium');
+  try { fs.mkdirSync(sessao, { recursive: true, mode: 0o700 }); } catch { /* tenta usar assim */ }
   const filho = spawn(process.execPath, [path.join(pasta, 'server.mjs')], {
     cwd: pasta,
-    env: { ...ambiente, WHATSAPP_GATEWAY_HOST: '127.0.0.1', WHATSAPP_GATEWAY_PORT: String(porta), WHATSAPP_GATEWAY_SECRET: segredo } as NodeJS.ProcessEnv,
+    env: {
+      ...ambiente,
+      WHATSAPP_GATEWAY_HOST: '127.0.0.1',
+      WHATSAPP_GATEWAY_PORT: String(porta),
+      WHATSAPP_GATEWAY_SECRET: segredo,
+      WHATSAPP_DATA_DIR: sessao,
+      WHATSAPP_BROWSER_DIR: navegador,
+      HOME: dados,
+      XDG_CACHE_HOME: dados,
+      PUPPETEER_CACHE_DIR: navegador,
+    } as NodeJS.ProcessEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });

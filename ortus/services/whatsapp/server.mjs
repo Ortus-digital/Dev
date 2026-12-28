@@ -1,7 +1,8 @@
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import os from 'node:os';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,10 +40,70 @@ const PORTA = Number(process.env.WHATSAPP_GATEWAY_PORT || (EXPOSTO ? process.env
 if ((process.env.PUPPETEER_CACHE_DIR || '').includes('cursor-sandbox-cache')) {
   delete process.env.PUPPETEER_CACHE_DIR;
 }
-const CHROME_EXPLICITO = process.env.PUPPETEER_EXECUTABLE_PATH || '';
-const CHROME = CHROME_EXPLICITO && !CHROME_EXPLICITO.includes('cursor-sandbox-cache') && existsSync(CHROME_EXPLICITO)
-  ? CHROME_EXPLICITO
-  : undefined;
+const CANDIDATOS_CHROME = [
+  process.env.PUPPETEER_EXECUTABLE_PATH,
+  '/usr/bin/google-chrome-stable',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  '/snap/bin/chromium',
+  '/opt/google/chrome/chrome',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+].filter(Boolean);
+const chromeValido = (caminho) => Boolean(caminho) && !String(caminho).includes('cursor-sandbox-cache') && existsSync(caminho);
+function acharChrome() {
+  for (const caminho of CANDIDATOS_CHROME) if (chromeValido(caminho)) return caminho;
+  try {
+    const doPuppeteer = require('puppeteer').executablePath();
+    if (chromeValido(doPuppeteer)) return doPuppeteer;
+  } catch { /* o puppeteer ainda não tem navegador baixado */ }
+  return undefined;
+}
+let CHROME = acharChrome();
+let chromeTentado = false;
+
+/** Onde guardar o Chrome baixado: na pasta persistente da clínica/ambiente, ou no temporário se não houver outra. */
+function pastaDoNavegador() {
+  const candidatas = [
+    process.env.WHATSAPP_BROWSER_DIR,
+    process.env.PUPPETEER_CACHE_DIR,
+    process.env.ORTUS_ARQUIVOS_PASTA ? path.join(process.env.ORTUS_ARQUIVOS_PASTA, '.whatsapp', 'chromium') : '',
+    path.join(RAIZ, '.chromium'),
+    path.join(os.tmpdir(), 'ortus-whatsapp-chromium'),
+  ].filter(Boolean);
+  for (const pasta of candidatas) {
+    try {
+      mkdirSync(pasta, { recursive: true });
+      accessSync(pasta, fsConstants.W_OK);
+      return pasta;
+    } catch { /* tenta a próxima */ }
+  }
+  return null;
+}
+
+/** Sem Chrome/Chromium no sistema, baixa o Chrome for Testing uma vez e usa esse. */
+async function garantirChrome() {
+  if (chromeValido(CHROME)) return CHROME;
+  if (chromeTentado) return CHROME;
+  chromeTentado = true;
+  const pasta = pastaDoNavegador();
+  if (!pasta) return CHROME;
+  try {
+    const { Browser, detectBrowserPlatform, install, resolveBuildId } = require('@puppeteer/browsers');
+    const plataforma = detectBrowserPlatform();
+    const buildId = await resolveBuildId(Browser.CHROME, plataforma, 'stable');
+    const instalado = await install({ browser: Browser.CHROME, buildId, cacheDir: pasta });
+    if (chromeValido(instalado.executablePath)) {
+      CHROME = instalado.executablePath;
+      console.log('Navegador do WhatsApp baixado (Chrome for Testing).');
+    }
+  } catch (err) {
+    console.warn('Navegador do WhatsApp não baixado:', paraLog(err));
+  }
+  return CHROME;
+}
+
 const CORPO_MAXIMO = 64_000;
 const CORPO_MAXIMO_MIDIA = 6_000_000;
 // Cada sessão é um Chromium aberto. O teto protege a máquina, e com ela o
@@ -282,6 +343,9 @@ async function abrirNavegador(sessao, anterior) {
   await saindo.get(clinicaId);
   if (!ehAtual(sessao)) return; // desconectaram no meio do caminho
 
+  await comLimite(garantirChrome(), 4 * 60_000).catch(() => CHROME);
+  if (!ehAtual(sessao)) return;
+  sessao.sinalEm = Date.now();
   const client = new Client({
     authStrategy: new LocalAuth({ clientId: clinicaId, dataPath: PASTA_SESSAO }),
     puppeteer: {

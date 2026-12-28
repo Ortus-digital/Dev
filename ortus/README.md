@@ -51,7 +51,7 @@ Para só experimentar, com dados de exemplo e sem instalar Postgres, use o
 | `MERCADOPAGO_ACEITAR_TESTE` | só em homologação | `1` aceita pagamento de teste num servidor em modo produção; vazio em produção |
 | `NEXT_PUBLIC_SUPORTE_WHATSAPP_1` / `_2` | sim para o suporte | números do suporte na Ajuda (só dígitos, com DDI) |
 | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_FROM` | não | lembrete da véspera por SMS |
-| `NEXT_PUBLIC_WHATSAPP_ATIVO` | não | `0` esconde a aba WhatsApp |
+| `NEXT_PUBLIC_WHATSAPP_ATIVO` | não | mantido por compatibilidade; a aba WhatsApp fica sempre visível |
 | `WHATSAPP_GATEWAY_URL` / `WHATSAPP_GATEWAY_SECRET` / `WHATSAPP_GATEWAY_AUTOSTART` | não | WhatsApp em servidor — ver [`docs/WHATSAPP.md`](docs/WHATSAPP.md) |
 
 O modelo completo, com comentários, está em [`.env.example`](.env.example).

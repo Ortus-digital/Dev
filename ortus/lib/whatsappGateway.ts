@@ -25,7 +25,14 @@ import { registrarFalha, type ContextoFalha } from '@/lib/registro';
 
 const emProducao = () => process.env.NODE_ENV === 'production';
 const urlInformada = () => (process.env.WHATSAPP_GATEWAY_URL || '').trim();
-const urlBase = () => (urlInformada() || 'http://127.0.0.1:3920').replace(/\/$/, '');
+/** Cada ambiente tem a própria API (e a própria porta): o gateway filho não pode dividir a 3920 com outro. */
+const portaDoGateway = () => {
+  const propria = Number(process.env.WHATSAPP_GATEWAY_PORT || 0);
+  if (Number.isInteger(propria) && propria > 0) return propria;
+  const daApi = Number(process.env.API_PORT || 0);
+  return Number.isInteger(daApi) && daApi > 0 ? daApi + 1000 : 3920;
+};
+const urlBase = () => (urlInformada() || `http://127.0.0.1:${portaDoGateway()}`).replace(/\/$/, '');
 
 export type ModoWhatsapp = 'aplicativo' | 'servidor' | 'indisponivel';
 type ModoInterno = ModoWhatsapp | 'filho';
@@ -108,8 +115,13 @@ function modoInterno(): ModoInterno {
   if (process.env.ORTUS_DESKTOP === '1') {
     return urlInformada() && segredoNoAmbiente ? 'aplicativo' : 'indisponivel';
   }
-  if (daApi.garantirServico && enderecoLocal() && (!emProducao() || process.env.WHATSAPP_GATEWAY_AUTOSTART === '1')) return 'filho';
-  return urlInformada() && segredoNoAmbiente ? 'servidor' : 'indisponivel';
+  const servicoExterno = Boolean(urlInformada() && segredoNoAmbiente);
+  if (daApi.garantirServico && enderecoLocal()) {
+    // Sem um serviço externo configurado, a própria API sobe o gateway (inclusive
+    // em produção): é o que faz o QR aparecer sem depender de systemd/arquivo de ambiente.
+    if (!servicoExterno || !emProducao() || process.env.WHATSAPP_GATEWAY_AUTOSTART === '1') return 'filho';
+  }
+  return servicoExterno ? 'servidor' : 'indisponivel';
 }
 
 let avisouSemServico = false;
@@ -195,7 +207,7 @@ export async function chamarWhatsappGateway(
   const modo = modoInterno();
   if (modo === 'indisponivel') return falha(503, 'nao_configurado');
   if (modo === 'filho') {
-    const impedimento = await daApi.garantirServico!(Number(new URL(urlBase()).port || 3920));
+    const impedimento = await daApi.garantirServico!(portaDoGateway());
     if (impedimento) return falha(503, impedimento);
   }
   const segredo = process.env.WHATSAPP_GATEWAY_SECRET;

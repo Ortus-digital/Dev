@@ -32,29 +32,32 @@ navegador ──► /api/whatsapp (a API confere login, clínica e permissão)
 | Modo | Quem sobe o serviço | O que configurar | A aba aparece? |
 |---|---|---|---|
 | **A. Aplicativo de computador** | o próprio Ortus instalado na clínica (Electron) | nada: o aplicativo escolhe a porta, gera o segredo e entrega os dois ao servidor local | sim |
-| **B. Servidor sempre ligado** | o sistema da máquina (systemd numa VM) | `WHATSAPP_GATEWAY_URL` e `WHATSAPP_GATEWAY_SECRET` no ambiente da API, `NEXT_PUBLIC_WHATSAPP_ATIVO=1` no do site | sim |
-| **C. Nenhum dos dois** | ninguém | `NEXT_PUBLIC_WHATSAPP_ATIVO=0` | não |
+| **B. Servidor com serviço externo** | o sistema da máquina (systemd numa VM) | `WHATSAPP_GATEWAY_URL` e `WHATSAPP_GATEWAY_SECRET` no ambiente da API | sim |
+| **B2. Servidor com gateway junto da API** | a própria API, como processo filho (padrão quando não há URL/segredo externos) | nada no site; a API usa a porta `API_PORT + 1000`, guarda sessão/segredo/navegador em `arquivos/.whatsapp` e baixa o Chrome for Testing se não houver Chrome/Chromium no sistema | sim |
+| **C. Aplicativo sem serviço** | ninguém (só no aplicativo) | — | sim, com o aviso no aplicativo |
 
 O passo a passo do modo B está na seção 13.
 
 O código segue essa tabela (`lib/whatsappGateway.ts`):
 
-- **Em produção a API não sobe o serviço.** Quem sobe é o systemd da VM ou o
-  Electron. A única exceção é `WHATSAPP_GATEWAY_AUTOSTART=1`, que autoriza a API
-  a abrir o serviço como processo filho (só com endereço local). Em
-  desenvolvimento ela sobe sozinha.
-- **Sem serviço configurado**, a rota responde
+- **Sem serviço externo configurado**, a API sobe o gateway como processo filho
+  (inclusive em produção). Com `WHATSAPP_GATEWAY_URL` e
+  `WHATSAPP_GATEWAY_SECRET` definidos, em produção vale o serviço externo
+  (systemd), a não ser com `WHATSAPP_GATEWAY_AUTOSTART=1`. A porta do gateway
+  filho é `WHATSAPP_GATEWAY_PORT` ou, na falta, `API_PORT + 1000`, para os
+  ambientes da mesma máquina não brigarem pela 3920.
+- **Sem serviço possível** (só no aplicativo sem gateway), a rota responde
   `{ "configurado": false, "modo": "indisponivel" }` e a tela explica que o
   WhatsApp funciona no aplicativo de computador ou num servidor sempre ligado,
-  com o caminho para a Ajuda. Não aparece botão de conectar.
+  com o caminho para a Ajuda.
 - **Com serviço configurado mas fora do ar**, a rota responde
   `{ "configurado": true, "status": "offline", "erro": "<frase fixa>" }` e a
   tela mostra a frase com o botão "Tentar de novo".
-- **Com `NEXT_PUBLIC_WHATSAPP_ATIVO=0`**, a aba sai do menu lateral e do menu
-  do celular, a página `/whatsapp` explica que o recurso está desligado e o
-  botão de WhatsApp da ficha, da lista de pacientes e dos lembretes da agenda
-  abre a conversa no WhatsApp do próprio aparelho (`wa.me`), com a mensagem
-  pronta.
+- **Ao abrir a tela do WhatsApp sem sessão ligada**, a tela já pede o QR Code
+  sozinha (não precisa clicar em "Gerar QR Code"). Quem clicou em
+  **Desconectar** não é religado automaticamente na mesma visita.
+- **A aba WhatsApp fica sempre no menu lateral e no do celular** (o
+  `NEXT_PUBLIC_WHATSAPP_ATIVO` continua aceito, mas não some mais com a aba).
 
 ## 3. Variáveis
 
@@ -62,10 +65,11 @@ O código segue essa tabela (`lib/whatsappGateway.ts`):
 
 | Variável | Para quê |
 |---|---|
-| `NEXT_PUBLIC_WHATSAPP_ATIVO` (site) | `0` esconde a aba e troca os atalhos por `wa.me`. Qualquer outro valor mostra. É lida no build: mudou, publique de novo. |
-| `WHATSAPP_GATEWAY_URL` | endereço do serviço, por exemplo `http://127.0.0.1:3920`. Em produção é obrigatória (modo B). |
-| `WHATSAPP_GATEWAY_SECRET` | segredo compartilhado com o serviço. Gere com `openssl rand -hex 32`. Em produção é obrigatória (modo B). |
-| `WHATSAPP_GATEWAY_AUTOSTART` | `1` autoriza a API a subir o serviço como processo filho em produção. Padrão: não sobe. |
+| `NEXT_PUBLIC_WHATSAPP_ATIVO` (site) | mantido por compatibilidade; a aba fica visível sempre. |
+| `WHATSAPP_GATEWAY_URL` | endereço de um serviço externo, por exemplo `http://127.0.0.1:3920`. Vazio = a API sobe o gateway filho. |
+| `WHATSAPP_GATEWAY_SECRET` | segredo compartilhado com o serviço externo. Gere com `openssl rand -hex 32`. Vazio = o gateway filho gera/deriva o próprio. |
+| `WHATSAPP_GATEWAY_AUTOSTART` | `1` autoriza a API a subir o serviço como processo filho mesmo com serviço externo configurado em produção. |
+| `WHATSAPP_BROWSER_DIR` | pasta em que o Chrome for Testing baixado é guardado (no filho: `arquivos/.whatsapp/chromium`). |
 
 Em desenvolvimento não precisa de nenhuma: a API gera o segredo em
 `services/whatsapp/.gateway-secret` (fora do git) e sobe o serviço na primeira
@@ -504,8 +508,10 @@ curl -fsSLo /tmp/google-chrome.deb "https://dl.google.com/linux/direct/google-ch
 sudo apt-get install -y /tmp/google-chrome.deb && google-chrome-stable --version
 ```
 
-**2. Variáveis.** Em `/etc/ortus/api.env`, `WHATSAPP_GATEWAY_SECRET` (gere com `openssl rand -hex 32`) e
-`WHATSAPP_GATEWAY_URL=http://127.0.0.1:3920`. Em `/etc/ortus/site.env`, `NEXT_PUBLIC_WHATSAPP_ATIVO=1`.
+**2. Variáveis (opcional no modo B2).** Sem nada configurado, a API sobe o
+gateway filho e baixa o Chrome for Testing na primeira conexão, se não achar Chrome/Chromium no sistema. Para
+usar o serviço externo, em `/etc/ortus/api.env`, `WHATSAPP_GATEWAY_SECRET`
+(gere com `openssl rand -hex 32`) e `WHATSAPP_GATEWAY_URL=http://127.0.0.1:3920`.
 
 **3. Publique de novo.** Com `NEXT_PUBLIC_WHATSAPP_ATIVO=1`, a publicação instala as dependências do serviço junto com as outras, e
 o reinicia a cada versão. Nunca rode `npm` como administrador na pasta das versões.

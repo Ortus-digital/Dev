@@ -1,12 +1,11 @@
 import { login } from '@/lib/login';
 
 /**
- * A aba entra no menu do site publicado e do aplicativo. `NEXT_PUBLIC_WHATSAPP_ATIVO=0`
- * esconde a aba e faz os atalhos de contato abrirem o WhatsApp do próprio aparelho.
- * É o valor certo para um endereço sem aplicativo de computador nem servidor sempre
- * ligado (veja docs/WHATSAPP.md).
+ * A aba do WhatsApp entra sempre no menu: é a conversa da clínica com os pacientes.
+ * Antes ela sumia quando `NEXT_PUBLIC_WHATSAPP_ATIVO=0` (valor padrão dos modelos de
+ * publicação), e quem procurava o WhatsApp caía no chat interno da equipe.
  */
-export const WHATSAPP_ATIVO = process.env.NEXT_PUBLIC_WHATSAPP_ATIVO !== '0';
+export const WHATSAPP_ATIVO = true;
 
 /**
  * O que as outras telas precisam saber do WhatsApp do Ortus para a clínica.

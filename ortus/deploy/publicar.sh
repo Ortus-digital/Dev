@@ -148,7 +148,7 @@ compilar() {
   passo "dependências"
   dependencias ortus
   dependencias ortus/api
-  [[ "$(variavel "$ETC/site.env" NEXT_PUBLIC_WHATSAPP_ATIVO)" != 1 ]] || dependencias ortus/services/whatsapp
+  [[ "$(variavel "$ETC/site.env" NEXT_PUBLIC_WHATSAPP_ATIVO)" == 0 ]] || dependencias ortus/services/whatsapp
   local site="$NOVA/ortus" api="$NOVA/ortus/api" linha variaveis=()
   install -d -o ortus-build -g ortus-build "$api/dist" "$site/.next"
   install -o ortus-build -g ortus-build -m 0644 /dev/null "$site/next-env.d.ts"

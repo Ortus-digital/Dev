@@ -254,7 +254,7 @@ export default function DashboardSidebar({
           <NavItem key={item.href} href={item.href} label={item.label} Icon={item.icon} collapsed={collapsed} />
         ))}
         {podeAbrir('/conversas') && (
-          <NavItem href="/conversas" label="Conversas" Icon={MessagesSquare} collapsed={collapsed} badge={conversasBadge} />
+          <NavItem href="/conversas" label="Conversas da equipe" Icon={MessagesSquare} collapsed={collapsed} badge={conversasBadge} />
         )}
         {podeAbrir('/tarefas') && (
           <NavItem

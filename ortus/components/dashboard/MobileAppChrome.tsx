@@ -109,7 +109,7 @@ export default function MobileAppChrome({
     { href: '/proteses', label: 'Laboratório', icon: Smile },
     { href: '/financeiro', label: 'Financeiro', icon: DollarSign },
     { href: '/relatorios', label: 'Relatórios', icon: BarChart3 },
-    { href: '/conversas', label: 'Conversas', icon: MessagesSquare, badge: conversasBadge },
+    { href: '/conversas', label: 'Conversas da equipe', icon: MessagesSquare, badge: conversasBadge },
     { href: '/tarefas', label: 'Tarefas', icon: CheckSquare, badge: tarefasBadge },
     { href: '/ajustes/equipe', label: 'Equipe', icon: ShieldCheck },
     { href: '/ajustes/tratamentos', label: 'Tratamentos', icon: ClipboardList },

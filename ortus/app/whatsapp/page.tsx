@@ -95,6 +95,9 @@ function WhatsappConteudo() {
   clinicaAtual.current = clinicaId;
   const [rascunho, setRascunho] = useState<Rascunho | null>(() => rascunhoDaUrl(params));
   const naoSairam = useNaoSairam(clinicaId, aba);
+  /** Primeira ida ao WhatsApp já pede o QR; Desconectar na tela não pode religar sozinho. */
+  const autoIniciado = useRef('');
+  const desconectadoManual = useRef(false);
 
   // Quem já está nesta tela e toca no WhatsApp de um paciente (busca, avisos) muda só o endereço: a conversa abre do mesmo jeito.
   const enderecoVisto = useRef(endereco);
@@ -138,6 +141,8 @@ function WhatsappConteudo() {
 
   useEffect(() => {
     semResposta.current = 0;
+    autoIniciado.current = '';
+    desconectadoManual.current = false;
     setSessao(lerSessaoGuardada(clinicaId));
     void atualizarStatus();
   }, [clinicaId, atualizarStatus]);
@@ -157,6 +162,8 @@ function WhatsappConteudo() {
   }, [router]);
 
   async function conectar() {
+    desconectadoManual.current = false;
+    autoIniciado.current = clinicaId;
     setSessao((atual) => ({ ...(atual || { configurado: true }), status: 'iniciando', erro: null, religando: false }));
     try {
       const nova = await chamarWhatsapp<Sessao>('/api/whatsapp', { clinicaId, acao: 'iniciar' });
@@ -195,9 +202,21 @@ function WhatsappConteudo() {
       podeConectar: sessao?.podeConectar,
       podeConversar: sessao?.podeConversar,
     };
+    desconectadoManual.current = true;
+    autoIniciado.current = clinicaId;
     guardarSessao(clinicaId, nova);
     if (clinicaAtual.current === clinicaId) setSessao(nova);
   }
+
+  // Assim que a tela abre e não há sessão ligada, já pede o QR Code para a pessoa escanear.
+  useEffect(() => {
+    if (!clinicaId || !sessao) return;
+    if (sessao.status === 'conectado' || sessao.status === 'iniciando' || sessao.status === 'qr' || sessao.status === 'offline') return;
+    if (sessao.configurado === false || sessao.podeConectar === false || desconectadoManual.current) return;
+    if (autoIniciado.current === clinicaId) return;
+    void conectar();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clinicaId, sessao?.status, sessao?.configurado, sessao?.podeConectar]);
 
   /** Mensagem que não saiu: a pessoa confere na conversa e manda ela mesma. */
   function escreverNaConversa(envio: Envio) {
