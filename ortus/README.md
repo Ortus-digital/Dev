@@ -4,34 +4,47 @@ Sistema de gestão para clínicas odontológicas (SaaS multi-tenant): agenda,
 prontuário, odontograma, HOF, financeiro, relatórios, laboratório de próteses,
 tarefas e comunicação com o paciente.
 
-**Stack:** Next.js 16 (App Router) · React 19 · TypeScript estrito · Tailwind
-CSS · Supabase (Postgres + Auth + Storage) · Cloudflare R2 (arquivos).
+**Telas:** Next.js 16 · React 19 · TypeScript estrito · Tailwind CSS.
+**API:** NestJS 12 · Postgres 16, com SQL escrito à mão (`pg`, sem ORM).
+**Arquivos:** Cloudflare R2 ou o disco do servidor.
+
+```
+app/, components/, lib/   as telas
+api/                      a API: um módulo por assunto, o SQL no serviço de cada um
+banco/                    as tabelas e as regras de acesso
+desktop/                  o aplicativo de Windows, que trabalha sem internet
+deploy/                   publicar no servidor
+```
 
 ---
 
 ## Começando
 
+Precisa de Node 22 e de um Postgres 15 ou mais novo.
+
 ```bash
-npm install
-cp .env.example .env.local   # preencha as chaves (veja abaixo)
-npm run dev
+npm install && npm --prefix api install
+cp .env.example .env.local   # veja abaixo
+PG_ADMIN=postgresql://postgres:<senha>@127.0.0.1:5432/postgres SENHA_DONO=dono SENHA_API=api npm run db:instalar
+npm --prefix api run dev     # a API, em 127.0.0.1:3510
+npm run dev                  # as telas, em http://localhost:3000
 ```
 
-Abra `http://localhost:3000`.
+Para só experimentar, com dados de exemplo e sem instalar Postgres, use o
+[ambiente de teste](../_ambiente-teste/README.md): ele traz tudo.
 
 ### Variáveis de ambiente
 
 | Variável | Obrigatória | Para quê |
 |---|---|---|
-| `NEXT_PUBLIC_APP_URL` | sim em produção | endereço público: links de e-mail e de anamnese, retorno do pagamento, webhook e Google Agenda. Na Vercel, sem ela, vale o endereço do próprio projeto e o vigia avisa |
-| `NEXT_PUBLIC_SUPABASE_URL` | sim | projeto Supabase |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | sim | chave pública (cliente) |
-| `SUPABASE_SERVICE_ROLE_KEY` | sim | **somente servidor** — APIs e rotinas; nunca no aplicativo desktop |
-| `DATABASE_URL` | só para os scripts | pooler do Supabase (porta 6543): `npm test`, `db:audit`, migrations, limpeza |
-| `SUPABASE_PROJECT_REF` | não | identifica o projeto nos scripts |
+| `DATABASE_URL` | sim | o Postgres, com o login da API |
+| `ORTUS_JWT_SEGREDO` | sim | assina o login; 32 caracteres ou mais, ao acaso |
+| `NEXT_PUBLIC_APP_URL` | sim em produção | endereço público: links de e-mail e de anamnese, retorno do pagamento, webhook, Google Agenda |
+| `ORTUS_API_URL` / `API_PORT` | não | onde a API escuta (`http://127.0.0.1:3510`) |
 | `CRON_SECRET` | sim em produção | protege as rotinas agendadas: lembretes, assinaturas, cópia de segurança, vigia e rotina rápida (401 sem ela) |
 | `ORTUS_CHAVE_CIFRA` | sim para Integrações e Google Agenda | cifra as credenciais guardadas no banco; não troque depois de usar |
-| `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET_PUBLICO` / `R2_BUCKET_PRIVADO` | sim em produção | arquivos e cópias de segurança no Cloudflare R2 (sem elas, os arquivos caem no Storage do Supabase e as cópias ficam no próprio banco) |
+| `ORTUS_ARQUIVOS_PASTA` | sem o R2, sim | pasta das fotos e dos documentos |
+| `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET_PUBLICO` / `R2_BUCKET_PRIVADO` | não | arquivos e cópias de segurança no Cloudflare R2 |
 | `RESEND_API_KEY` / `RESEND_FROM_EMAIL` | sim para e-mail | e-mail pela Resend; remetente de domínio verificado |
 | `ALERTA_EMAILS` | não | quem recebe relatos e alertas (vazio = donos da plataforma) |
 | `PAGAMENTO_PROVEDOR` / `MERCADOPAGO_ACCESS_TOKEN` / `MERCADOPAGO_WEBHOOK_SECRET` | sim para vender pela página (ou preencha em **Painel SaaS → Integrações**) | assinatura com Pix ou cartão (Mercado Pago Checkout Pro). As credenciais do painel, cifradas no banco, têm prioridade sobre as variáveis |
@@ -43,15 +56,30 @@ Abra `http://localhost:3000`.
 
 O modelo completo, com comentários, está em [`.env.example`](.env.example).
 
-Segurança, modelo de acesso e checklist de deploy: [`docs/SEGURANCA.md`](docs/SEGURANCA.md).
+Publicar no servidor, voltar uma versão e as cópias do banco: [`deploy/README.md`](deploy/README.md).
+Segurança e modelo de acesso: [`docs/SEGURANCA.md`](docs/SEGURANCA.md).
 Operação (saúde, vigia, cópia de segurança e custos): [`docs/OPERACAO.md`](docs/OPERACAO.md).
-Publicação na Oracle Cloud (gratuito): [`docs/ORACLE.md`](docs/ORACLE.md).
+
+## Para quem conhecia a versão com Supabase
+
+Desde 27/12/2026 o Ortus não usa mais Supabase nem Vercel.
+
+| Antes | Agora |
+|---|---|
+| `supabase.from('x')` na tela | `dados.from('x')`, que serve também ao aplicativo sem internet; ou uma rota da API |
+| `supabase.rpc('f')` | `api.post('/assunto/acao', …)`, com o SQL no serviço do assunto |
+| rota em `app/api/…/route.ts` | módulo em `api/src/<assunto>`: o controller recebe, o service tem o SQL |
+| `supabase.auth` | `login`, de `lib/login.ts` |
+| policy e função no banco | continuam: são do Postgres, e a API roda cada pedido com a identidade da pessoa |
+| SQL Editor do painel | mudança: migration em `banco/migrations` e `npm run db:pendentes`; consulta: `sudo -u postgres psql ortus` na VM |
+| chaves do Supabase no `.env` | `DATABASE_URL` e `ORTUS_JWT_SEGREDO`, só na API |
+| enviar ao `main` publica sozinho | um comando na VM: [`deploy/README.md`](deploy/README.md) |
 
 ## Desktop (Windows)
 
 Além do site, o Ortus roda como aplicativo instalável na clínica (Electron +
 NSIS), com **banco local** e **WhatsApp embutido** (whatsapp-web.js), sincronizando
-com o Supabase quando há internet.
+com a API do site quando há internet.
 
 ```bash
 npm --prefix services/whatsapp ci
@@ -72,24 +100,26 @@ Passo a passo de instalação por sistema: [`docs/INSTALACAO.md`](docs/INSTALACA
 npm run dev            # desenvolvimento
 npm run build          # build de produção
 npm run start          # servir o build
+npm --prefix api run dev | build | start   # a API
 npm run lint           # ESLint
 
+npm run db:instalar    # cria o banco do zero
 npm run db:pendentes   # migrations que faltam no banco (com `-- --aplicar`, aplica na ordem)
 npm run db:conferir    # o que a atualização muda para alguém (só lê)
 npm run db:migrate -- <arquivo>.sql   # aplica a próxima que falta; recusa repetir migration antiga
-npm run db:audit       # inventário de tabelas, policies e buckets
+npm run conta          # cria o primeiro dono, ou um link de senha para quem ficou sem
+npm run db:audit       # inventário de tabelas e regras de acesso
 npm run db:inventory   # inventário detalhado (e-mails mascarados)
 npm test               # suíte de segurança do banco (roda em transação e desfaz tudo)
 npm run test:regras    # regras puras (dinheiro, datas, horário…) e o dinheiro no banco do aplicativo, sem servidor
-npm run db:types       # regenera tipos do Supabase (requer CLI)
-npm run db:clean       # limpeza para o lançamento: sem parâmetros só mostra o inventário
-node scripts/limpar-orfaos.mjs    # arquivos órfãos no R2/Storage: sem parâmetros só lista
+npm run db:orfaos      # arquivos sem dono no R2 ou no disco: sem parâmetros só lista
+npm run arquivos:r2    # leva os arquivos do servidor para o R2: sem parâmetros só conta
 ```
 
 ## Estrutura
 
 ```
-app/                 rotas (App Router) e APIs
+app/                 as telas (App Router)
   agenda/            agenda (dia, semana, mês, lista, por profissional)
   pacientes/         lista e ficha do paciente (prontuário, HOF, odontograma)
   financeiro/        caixa, lançamentos, cobranças
@@ -101,7 +131,14 @@ app/                 rotas (App Router) e APIs
   configuracoes/     preferências, unidades, integrações
   mensagens/         caixa de mensagens, notificações e convites
   super-admin/       painel SaaS (exclusivo dos donos da plataforma)
-  api/               rotas de servidor (service role, JWT obrigatório)
+  api/               só o que o aplicativo de Windows atende no próprio computador
+
+api/src/             a API
+  banco/             a conexão: SQL como a pessoa (a RLS recorta) ou como o servidor
+  login/             entrar, continuar dentro, sair, senha
+  dados/             a porta das telas: ler e gravar tabelas (POST /api/dados)
+  comum/             erros, limites, rotinas, registro de falhas
+  <assunto>/         assinaturas, equipe, google, lembretes, arquivos, backup…
 
 components/
   ui/                primitivos (Modal, CustomSelect, Tabs, Switch, ...)
@@ -110,15 +147,18 @@ components/
   clinico/           odontograma e HOF
   landing/           site institucional
 
-lib/                 regras de negócio, integrações e helpers
-supabase/migrations/ DDL versionado — fonte de verdade do banco
+lib/                 regras de negócio e helpers das telas (a API usa os puros)
+  api.ts, login.ts   falar com a API
+  local/consulta.ts  dados.from(…): a API no site, o SQLite no aplicativo
+banco/               base.sql e migrations: a fonte de verdade do banco
 scripts/             auditoria, migrations, testes de RLS, mídia
+deploy/              publicar, voltar, cópias do banco
 docs/                guias e documentação de segurança
 ```
 
 ## Banco de dados
 
-As migrations em `supabase/migrations/` são a fonte de verdade. Para ver o que
+As migrations em `banco/migrations/` são a fonte de verdade ([`banco/README.md`](banco/README.md)). Para ver o que
 falta no banco e aplicar na ordem certa:
 
 ```bash
@@ -147,5 +187,7 @@ Principais tabelas: `redes` → `clinicas` → `profissionais_clinicas` →
 - **Tipagem:** TypeScript estrito, sem `any` novo.
 - **UI:** Português do Brasil, PT-BR; mobile-first de verdade (reorganizar,
   não encolher); alvos de toque ≥ 44px.
-- **Supabase no cliente:** sempre `try/catch`, estado de carregamento e
-  `disabled` durante o envio.
+- **SQL à mão, sem ORM:** o SQL fica no serviço do assunto, com `$1`, `$2`…; valor nunca entra no texto. O que é
+  pedido por uma pessoa roda com a identidade dela: `banco.comoPessoa(pessoa, db => …)`.
+- **Tela que também funciona sem internet** lê e grava por `dados.from(…)`; o resto é rota da API, por `api.post(…)`.
+- **Ao gravar:** estado de carregamento, `disabled` durante o envio, e o erro na tela com `fraseDeErro`.

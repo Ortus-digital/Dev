@@ -11,7 +11,7 @@ Fluidez não relaxa auth. Toda query de negócio fica no perímetro do usuário 
 
 - Rotas internas: cookie `ortus_auth` pode liberar a **casca** na hora; validar sessão em background. Sem cookie, não renderize dados.
 - Sem sessão válida → `/login`. Sem clínica quando há várias → `/selecao`. Troca de senha obrigatória → `/primeiro-acesso`.
-- Logout: `signOut` + limpar `ortus_auth`, `ortus_modules`, `ortus_clinica_id`, `ortus_clinics_cache` e caches de lista em `sessionStorage`.
+- Logout: `login.sair()` + limpar `ortus_auth`, `ortus_modules`, `ortus_clinica_id`, `ortus_clinics_cache` e caches de lista em `sessionStorage`.
 
 ## Dados
 
@@ -22,7 +22,7 @@ Fluidez não relaxa auth. Toda query de negócio fica no perímetro do usuário 
 
 ```tsx
 // ❌ BAD — lista global ou fetch sem perímetro
-supabase.from('pacientes').select('*');
+dados.from('pacientes').select('*');
 
 // ✅ GOOD — só clínicas do usuário (+ null se o produto permitir)
 query.or(`clinica_id.in.(${ids}),clinica_id.is.null`);

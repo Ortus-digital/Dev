@@ -13,7 +13,7 @@ rede (redes)
       ├── vínculo (profissionais_clinicas) ← profissional_id + clinica_id
       └── dados (pacientes, agendamentos, financeiro, ...)
 
-profissional (profissionais)     ← 1 por usuário do Supabase Auth (user_id)
+profissional (profissionais)     ← 1 por conta (`auth.users`, user_id)
 ```
 
 Regras centrais:
@@ -34,9 +34,11 @@ Regras centrais:
 | Gatilhos de regra | O que não pode acontecer em nenhuma tela é recusado no banco: evolução, documento emitido e orçamento aprovado não mudam, horário ocupado não se repete, e o que entra em Débitos é do mesmo paciente e cabe no que ainda se deve. Valor recebido que é corrigido ou excluído fica registrado em `audit_log` | `20261224_prontuario.sql`, `20261225_dinheiro.sql`, `20261226_agenda_e_indices.sql` |
 | Funções `SECURITY DEFINER` | Operações sensíveis (convites, sair da equipe, painel SaaS, cópia de segurança) validam quem chamou dentro do banco. A suíte tem a lista das que quem está logado pode chamar: função nova fora dela reprova | `20261223_acesso.sql`, `20261227_backup.sql`, `scripts/testar-rls.mjs` |
 | Grants | `anon` não tem `SELECT/INSERT/UPDATE/DELETE` em nenhuma tabela, sequência ou função do domínio | `20261114_seguranca_total.sql` |
-| Storage | Os três buckets são privados; leitura só por caminho autorizado ou pelo proxy do Ortus | idem |
-| APIs (`/api/*`) | Verificam o JWT do Supabase no servidor (`auth.getUser`) e revalidam o perfil com service role | `lib/chamadorApi.ts`, `lib/armazenamentoServidor.ts` |
-| Proxy (antigo middleware) | Bloqueia rotas protegidas sem sessão e aplica o módulo do RBAC | `proxy.ts` (Next 16) |
+| API (`api/`) | Toda rota pede login; só as marcadas com `@Aberta()` atendem quem não entrou. O que a pessoa pede vai ao banco **com a identidade dela** (`banco.comoPessoa`), e quem recorta é a RLS. O que o servidor faz por ela é conferido antes, na rota | `api/src/login/login.guard.ts`, `api/src/banco/banco.service.ts`, `api/src/chamador` |
+| Porta de dados das telas (`POST /api/dados`) | Só aceita tabela e coluna que existem no catálogo do banco; valor nunca entra no texto do SQL; mudar ou excluir sem dizer quais linhas é recusado | `api/src/dados/montar.ts` |
+| Arquivos | Privados: leitura só por caminho autorizado, conferido na API (seção 4) | `api/src/arquivos` |
+| Papéis do banco | O login da API sozinho não lê nada: a cada pedido ela troca para o papel da pessoa. Só as migrations usam o dono das tabelas | `scripts/instalar-banco.mjs` |
+| Proxy das páginas | Manda para o login quem não entrou e aplica o módulo do RBAC. É conforto, não barreira: quem barra é a API e o banco | `proxy.ts` |
 | Cabeçalhos | `nosniff`, `SAMEORIGIN`, `Referrer-Policy`, HSTS, `Permissions-Policy` | `next.config.ts` |
 | Auditoria | Ações do painel SaaS, vínculo, permissão, nível de acesso, conta desligada e troca de unidade gravam em `audit_log`. Autor e hora são do banco, não de quem envia | `20261114_saas_auditoria.sql`, `20261223_acesso.sql` |
 
@@ -84,6 +86,10 @@ de cada módulo e compara com esta tabela: mudou aqui, muda lá.
 | configuracoes_clinica, metas_vendas | todos | administrador | administrador | administrador |
 | conversas da equipe (mensagens) | quem trabalha na clínica, sem exceção para o dono da plataforma | os mesmos | ninguém | cada um a sua |
 
+Do cadastro da equipe (`profissionais`), quem está logado lê só o que as telas usam: nome, cargo, foto, nível, situação da conta,
+conselho e registro. CPF, telefone, e-mail e endereço ficam para a API (`20261228_equipe.sql`). Tela que precisar de outra
+coluna precisa também do `GRANT SELECT (coluna)` numa migration.
+
 Marcar e ver a consulta de todos não pede nada além do módulo Agenda. Quem vê
 só a própria agenda é regra de tela (`lib/agendaAcesso.ts`), não de segurança.
 
@@ -128,7 +134,29 @@ CREATE TRIGGER trg_numero_da_sequencia BEFORE INSERT OR UPDATE OF id ON public.m
     FOR EACH ROW EXECUTE FUNCTION public.numero_da_sequencia();
 ```
 
+### 2.3 Login
+
+As contas ficam no nosso Postgres (`auth.users`), com a senha em bcrypt. Quem entra recebe:
+
+- um **passe** (JWT assinado com `ORTUS_JWT_SEGREDO`), que vai em cada pedido e vale uma hora. Leva só quem é e de que
+  sessão, nada do que pode;
+- uma **chave** que troca o passe vencido por outro. Vale uma vez, e o banco guarda só o resumo dela. A sessão tem uma chave viva
+  por vez: se aparece outra, há duas cópias, e a sessão acaba para as duas.
+
+Cada aparelho é uma linha em `auth.sessoes`. Sair, trocar a senha ou apagar a conta encerra a sessão, e o passe para de
+valer em até 10 segundos, sem esperar a hora vencer. Aparelho sem uso por 60 dias pede a senha de novo. Quem fica sem unidade
+nenhuma não renova mais: o passe que tem vence em até uma hora, e nesse meio-tempo o banco não mostra nada a ela.
+
+Senha errada demais espera 15 minutos: 10 por pessoa e endereço, 60 por endereço, 50 por e-mail (este não vale para o endereço
+de onde a conta já entrou, para ninguém trancar a de outra pessoa). A tentativa conta antes de ser conferida. A resposta é igual, e demora
+o mesmo, com ou sem conta. Não há cadastro público: conta nasce da compra do plano, de um administrador ou de um dono
+(`npm run conta`). O link de "Esqueci a senha" vale uma hora, uma vez, e pedir outro mata o anterior.
+
+`_ambiente-teste/e2e-login.mjs` e `e2e-dados.mjs` provam cada frase acima.
+
 ## 3. Brechas encontradas e corrigidas
+
+O que segue é de quando o sistema usava o Supabase; as correções do banco continuam valendo.
 
 Auditoria completa em 14/11/2026 (`node scripts/audit-db.mjs` + inspeção de
 `pg_policies`, `pg_proc`, `storage.buckets`).
@@ -151,30 +179,21 @@ Auditoria completa em 14/11/2026 (`node scripts/audit-db.mjs` + inspeção de
 | 14 | `profissionais.INSERT` aberto | criação de perfis fora do fluxo | só super admin / service role |
 | 15 | Telas com `zoom` calculado pela altura da janela | em telas baixas tudo ficava minúsculo (não é responsividade) | removido; layout fluido |
 
-## 4. Storage
+## 4. Arquivos
 
-- Buckets: `arquivos_ortus` (10 MB/objeto), `avatars` (1 MB, só JPEG),
-  `arquivos` (legado, vazio para o app).
-- Upload passa por `/api/armazenamento` → valida caminho, tipo, tamanho,
-  cota da clínica e do projeto, e devolve URL assinada ou URL do R2.
-- Leitura privada: `/api/armazenamento/arquivo?caminho=...` (exige JWT e
-  confere o vínculo com a clínica do paciente). Documento e foto de HOF pedem
-  também o módulo Ficha do Paciente, na rota e no bucket.
-- Ninguém apaga arquivo direto no bucket: só a rota do servidor, que confere a
-  permissão e acerta a cota.
-- Leitura pública: `/api/public/midia/...` serve **apenas** a logo da clínica
-  (`clinicas/<id>/logo-<ts>.png|jpg|jpeg|webp`) e a foto do profissional
-  (`avatares/<uid>/avatar.jpg`), no formato exato e em minúsculas; com R2,
-  só o que está registrado em `armazenamento_objetos` (o resto é 404 sem
-  consultar o Storage).
-- Foto de paciente (`pacientes/<uuid>/avatar.jpg`), documento e foto de HOF
-  ficam no bucket privado e só abrem por `/api/armazenamento/arquivo`
-  (login + vínculo com a clínica). A ficha mostra a foto como objectURL
-  (`hooks/useFotoPaciente.ts`), sem cache público. Fotos antigas que ainda
-  estão no bucket público: `node scripts/mover-fotos-pacientes.mjs`
-  (simulação) e depois `--aplicar`.
-- O banco recusa documento que aponte para arquivo de outro paciente ou que
-  leve conteúdo embutido que não seja imagem (`20261128_ajustes_finais`).
+- Moram no Cloudflare R2 (bucket público para logotipo e foto de perfil, privado para o resto) ou, sem ele, no disco do
+  servidor (`ORTUS_ARQUIVOS_PASTA`), que só a API lê.
+- Envio passa por `/api/armazenamento`: valida caminho, tipo, tamanho, cota da clínica e do projeto, e devolve um endereço
+  assinado, de vida curta, que só serve para aquele arquivo. Depois do envio o servidor confere o que chegou.
+- Leitura privada: `/api/armazenamento/arquivo?caminho=...` (exige login e confere o vínculo com a clínica do paciente).
+  Documento e foto de HOF pedem também o módulo Ficha do Paciente.
+- Leitura pública: `/api/public/midia/...` serve **apenas** a logo da clínica (`clinicas/<id>/logo-<ts>.png|jpg|jpeg|webp`) e a
+  foto do profissional (`avatares/<uid>/avatar.jpg`), no formato exato, e só o que está registrado em
+  `armazenamento_objetos`.
+- Foto de paciente (`pacientes/<uuid>/avatar.jpg`), documento e foto de HOF só abrem com login e vínculo. A ficha mostra a
+  foto como objectURL (`hooks/useFotoPaciente.ts`), sem cache público.
+- O banco recusa documento que aponte para arquivo de outro paciente ou que leve conteúdo embutido que não seja imagem
+  (`20261128_ajustes_finais`).
 
 ## 5. Como verificar
 
@@ -200,7 +219,7 @@ No banco de teste a cópia entra sempre. No de produção ela fica de fora, a n�
 Pela internet cada suíte leva de 5 a 10 minutos, e só escreve no fim.
 
 `testar-rls.mjs` cobre: RLS ligada em toda tabela, nenhuma policy para visitante
-nem com nome fora do padrão, buckets privados, `anon` sem acesso a tabela nem a
+nem com nome fora do padrão, `anon` sem acesso a tabela nem a
 função, nenhuma função interna aberta a quem está logado, isolamento entre
 clínicas, registro que não sai da rede, número que é do banco, cada operação por
 módulo, conta desligada (as 29 perguntas de acesso, uma a uma), saída da equipe,
@@ -214,15 +233,15 @@ apagam, ficha gravada por partes (os mesmos casos de `testes/ficha.test.mjs`),
 consulta, débito, parcelas, orçamento aprovado e desfeito, comissão, horário
 ocupado, lembrete, senha da TV, lista de pacientes e a cópia de segurança.
 
-Num Postgres de verdade, em 127.0.0.1 (as quatro recusam qualquer outro endereço),
-na pasta `_ambiente-teste`:
+Num servidor de teste, em 127.0.0.1 e com o superusuário `postgres` (as quatro recusam qualquer outro: no
+servidor o banco de verdade também está em 127.0.0.1), na pasta `_ambiente-teste`:
 
 | Comando | O que prova |
 |---|---|
 | `node montar-postgres.mjs` | todas as migrations num banco vazio, as novas duas vezes |
 | `node concorrencia.mjs` | duas pessoas ao mesmo tempo, cada corrida 30 vezes: sem valor em dobro, sem perda e sem travar |
 | `node dado-antigo.mjs` | banco com dado antigo e torto recebe as migrations sem falhar nem perder nada, e cada linha antiga continua editável |
-| `node atualizacao.mjs` | o roteiro da seção 7.1 num banco que não nasceu do projeto: outros tipos de coluna, regra de acesso que sobrou, servidor que corta comando demorado, e os comandos que não deixam repetir migration antiga |
+| `node atualizacao.mjs` | a atualização de um banco que não nasceu do projeto: outros tipos de coluna, regra de acesso que sobrou, servidor que corta comando demorado, e os comandos que não deixam repetir migration antiga |
 
 Rodam a cada envio, no Postgres 15 e no 17 (`.github/workflows/testes.yml`).
 
@@ -231,9 +250,10 @@ Rodam a cada envio, no Postgres 15 e no 17 (`.github/workflows/testes.yml`).
 A lista completa, com o que cada uma faz, está em [`.env.example`](../.env.example)
 e na tabela do [`README.md`](../README.md). O que importa para a segurança:
 
-- `SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL`, `CRON_SECRET`, `RESEND_API_KEY`,
-  `MERCADOPAGO_*`, `TWILIO_*`, `R2_*` e `WHATSAPP_GATEWAY_SECRET` ficam só no
-  servidor. O build do aplicativo desktop recusa qualquer uma delas.
+- Os segredos (`DATABASE_URL`, `ORTUS_JWT_SEGREDO`, `ORTUS_CHAVE_CIFRA`, `CRON_SECRET`, `RESEND_API_KEY`, `MERCADOPAGO_*`,
+  `TWILIO_*`, `R2_*`, `WHATSAPP_GATEWAY_SECRET`) ficam só com a API (`/etc/ortus/api.env`). O site não tem nenhum, e o build do
+  aplicativo recusa qualquer um deles.
+- Quem tem o `ORTUS_JWT_SEGREDO` entra como qualquer pessoa. Se vazar, troque: todo mundo entra de novo, e só.
 - Sem `CRON_SECRET` as rotinas do agendador respondem 401 (falha fechada).
 - Sem o segredo do webhook do Mercado Pago (painel ou ambiente) o webhook
   recusa todo aviso de pagamento. O Access Token e o segredo do webhook podem
@@ -256,174 +276,22 @@ e na tabela do [`README.md`](../README.md). O que importa para a segurança:
   (prontuário, documentos, HOF e foto de paciente); `R2_BUCKET` e `R2_ENDPOINT`
   não existem mais.
 
-## 7. Checklist de deploy
+## 7. Antes de abrir para as clínicas
 
-- [ ] Rodar as migrations em ordem (as de 14/11 na ordem abaixo; as demais pela data):
-      `20261114_seguranca_total`,
-      `20261114_agenda_partes`,
-      `20261114_equipe_convites`,
-      `20261114_saas_painel`,
-      `20261114_saas_auditoria`,
-      `20261114_saas_clinicas`,
-      `20261114_agenda_preservar`,
-      `20261115_normalizar_urls`,
-      `20261117_desktop_sync`,
-      `20261118_sync_multimaquina`,
-      `20261119_offline_completo`,
-      `20261120_armazenamento_usuario`,
-      `20261121_seguranca_reforco`,
-      `20261122_operacao`,
-      `20261123_relatos`,
-      `20261124_assinaturas`,
-      `20261125_seguranca_revisao`,
-      `20261126_painel_assinaturas`,
-      `20261127_seguranca_rede`,
-      `20261128_ajustes_finais`,
-      `20261129_orcamentos`,
-      `20261130_metas_vendas`,
-      `20261201_conversas`,
-      `20261202_chamadas`,
-      `20261203_google_agenda`,
-      `20261223_acesso`,
-      `20261224_prontuario`,
-      `20261225_dinheiro`,
-      `20261226_agenda_e_indices`,
-      `20261227_backup`.
-      `npm run db:pendentes` diz quais faltam e, com `-- --aplicar`, aplica na ordem.
-      Nunca cole migration antiga no SQL Editor: as anteriores à `20261223` recriam
-      funções e policies sem as regras novas, e `npm run db:migrate` recusa repetir
-      uma delas. Se já aconteceu, `npm run db:conferir` mostra o que sobrou, e
-      `npm run db:migrate -- --de-novo 20261223_acesso.sql` conserta.
-- [ ] `npm test` com 100% OK. Com `ORTUS_SUPER_ADMINS="email1,email2"` ela
-      confere também que só os donos têm `is_super_admin`.
-- [ ] `CRON_SECRET` definido no servidor e o agendador chamando as cinco rotinas
-      (cópia de segurança, lembretes, assinaturas, vigia e a rápida: Google
-      Agenda, aviso do suporte e cópia que parou no meio) — ver `docs/ORACLE.md`
-      ou `vercel.json`.
-- [ ] `ORTUS_CHAVE_CIFRA` definida no servidor (`openssl rand -hex 32`), só lá,
-      e guardada fora da VM. Ela cifra o segredo do Google e os tokens dos
-      profissionais: trocada ou perdida, a tela de Integrações pede o segredo de
-      novo e cada profissional conecta o Google outra vez.
-- [ ] Confirmar que `SUPABASE_SERVICE_ROLE_KEY` existe **apenas** no servidor.
-- [ ] Conferir no painel do Supabase que os buckets estão privados.
-- [ ] SMTP do Supabase Auth apontado para a Resend (confirmação de conta e
-      redefinição de senha saem do mesmo domínio verificado).
+Publicar, voltar e as cópias do banco: [`deploy/README.md`](../deploy/README.md).
+
+- [ ] `npm test` com 100% OK no banco de produção (roda numa transação e desfaz tudo). Com
+      `ORTUS_SUPER_ADMINS="email1,email2"` confere também que só os donos têm `is_super_admin`.
+- [ ] `ORTUS_JWT_SEGREDO`, `CRON_SECRET` e `ORTUS_CHAVE_CIFRA` guardados também fora da VM.
+- [ ] E-mail configurado (Resend): sem ele não há "Esqueci a senha", convite nem lembrete.
 - [ ] Webhook do Mercado Pago cadastrado com a assinatura secreta.
-- [ ] Conferir que apenas os donos têm `is_super_admin = true`.
+- [ ] As seis rotinas dando sinal de vida em **Painel → Operação**.
+- [ ] Uma cópia do banco trazida de volta num banco à parte, para saber que ela serve.
+- [ ] Cópias saindo da máquina de algum jeito (R2, ou levadas à mão).
 
-### 7.1 As cinco de 23 a 27/12, numa noite só
-
-Fora do horário de atendimento, num computador com o código desta versão (com
-`npm ci` já feito) e a `DATABASE_URL` de produção no `.env.local`. Os comandos rodam
-na pasta `ortus`. Nesta ordem:
-
-1. **Cópia completa do banco**, com `pg_dump` pela porta 5432 (a 6543 do Supabase não
-   serve para ele). A de Database > Backups é automática, uma por dia e só em plano
-   pago: se for contar com ela, veja a hora.
-2. **`npm run db:conferir`**: só lê, e diz em frases o que vai mudar para alguém.
-   PARE se resolve antes; REVISE se lê e decide. Ele escreve também o tipo de cada
-   coluna criada no painel do Supabase: tipo que não foi testado sai com PARE. Com
-   `-- --funcoes` mostra o texto das funções que só existem no banco: guarde.
-3. **`npm run db:pendentes -- --aplicar`**: confere de novo, pede o nome do projeto
-   (o que ele escreve na primeira linha, tirado da `DATABASE_URL`) e aplica as cinco
-   em sequência. Num banco pequeno leva segundos; num grande, a terceira e a quarta
-   podem levar um minuto cada, com o site esperando. Cada uma é uma transação: a que
-   falha não deixa nada pela metade, e rodar de novo continua dali. Tabela em uso faz
-   a migration desistir em 15 segundos, e a internet pode cair: espere um minuto e
-   rode de novo.
-4. **Publicar o site logo em seguida**, com as cinco no banco: sem a `20261225`, o
-   site novo deixa de lançar comissão. Parou no meio e não dá para resolver na hora?
-   Não publique: veja a seção 7.2.
-5. **`npm run test:rls`** e **`npm run test:banco -- --copia`**, com 100% OK, e uma
-   volta por Início, Agenda, Ficha, Financeiro e Equipe com uma conta de cada cargo.
-   Cada comando leva de 5 a 10 minutos pela internet, e só escreve no fim.
-6. **Aplicativo 0.2.0.** Na manhã seguinte, antes de abrir a clínica, nos computadores
-   de quem usa o Financeiro e de quem manda WhatsApp; nos outros, na mesma semana.
-   Antes de atualizar cada um, abrir Sincronização e resolver o que estiver parado.
-   Depois, é lá que aparece a versão: computador que não mostra versão nenhuma ainda
-   está na 0.1.0.
-
-| Combinação | O que a pessoa vê |
-|---|---|
-| Banco novo, site antigo | Grava certo. Tela sem o módulo abre vazia, e algumas recusas parecem ter dado certo. Financeiro, Início e Relatórios somam errado (veja abaixo) |
-| Banco antigo, site novo | Marcar consulta grava. O que depende da atualização é recusado inteiro, com a frase "O banco de dados ainda não recebeu a atualização que esta tela usa" |
-| Banco novo, aplicativo 0.1.0 | Continua sincronizando. O que ele não pode mudar aparece em Sincronização. Financeiro, Início e Relatórios somam errado (veja abaixo). A ficha do paciente ainda é reenviada inteira e pode voltar ao que estava no computador: o que saiu fica em Histórico |
-
-**Não feche o caixa nem cobre paciente por uma versão antiga.** O aplicativo 0.1.0 e
-o site antigo mostram a consulta recebida em parte como recebida inteira, escondem
-o que falta e não descontam a taxa do cartão. O dado está certo no banco: quem erra
-é a tela. A conta certa está no Financeiro do site novo.
-
-O que as clínicas vão notar, e convém avisar antes:
-
-- O recebimento passa para o dia do pagamento, e a inadimplência passa a contar o
-  débito de orçamento. Mês fechado pode mostrar outro valor.
-- Clínica do Acre, Amazonas, Mato Grosso, Mato Grosso do Sul, Rondônia ou Roraima
-  que ainda estava no horário de Brasília passa para o de lá: o lembrete diz ao
-  paciente a hora certa. Nenhuma consulta muda. O `db:conferir` lista quais são.
-
-### 7.2 Se algo der errado
-
-- **Volte o site, não o banco.** O site anterior funciona sobre o banco novo. Ele
-  só não oferece encaixar, cancelar evolução, nem desfazer recebimento de consulta
-  ou de débito: o banco recusa com a frase, e nada se perde. Enquanto ele estiver no
-  ar, **não feche o caixa nele**: Financeiro, Início e Relatórios contam a consulta
-  recebida em parte como inteira e escondem o que falta (seção 7.1). A conta certa
-  volta com o site novo.
-- **A atualização parou no meio e a noite acabou.** Abra a clínica com o site antigo:
-  ele trabalha com as que já entraram. Publique o novo só com as cinco no banco.
-- Voltar o banco é restaurar a cópia do passo 1, e perde o que foi gravado depois
-  dela. Só se dado estiver sendo perdido.
-- **Se uma regra atrapalhar**, dá para afrouxar só ela no SQL Editor, sem mexer em dado:
-
-  ```sql
-  -- exemplo: qualquer pessoa da clínica volta a apagar consulta
-  DROP POLICY agendamentos_delete ON public.agendamentos;
-  CREATE POLICY agendamentos_delete ON public.agendamentos FOR DELETE TO authenticated
-      USING (clinica_id = ANY (ARRAY(SELECT public.clinicas_da_pessoa())));
-  -- exemplo: desligar e religar a conferência de horário
-  ALTER TABLE public.agendamentos DISABLE TRIGGER trg_agendamentos_conferir_horario;
-  ALTER TABLE public.agendamentos ENABLE TRIGGER trg_agendamentos_conferir_horario;
-  ```
-
-- **Google Agenda lento no começo**: as consultas futuras que tinham 60 minutos
-  por padrão passam ao intervalo do profissional e são reenviadas. Acompanhe com
-  `SELECT count(*) FROM public.google_fila;`.
-- **Paciente apagado por engano**: Configurações > Backup, com a conta do dono. A
-  devolução só recoloca o que falta, liga de novo o que ficou solto (o débito ao
-  tratamento, o pedido de prótese ao paciente), e a prévia mostra o que voltaria. As
-  duas seguram, enquanto rodam, as tabelas que recebem linhas: faça fora do horário.
-  Clínica devolvida volta sem cobrança automática: quem liga de novo é o dono.
-- **Pessoa que saiu continua com a tela aberta em outro aparelho.** O banco já não
-  entrega nada: ela vê listas vazias até a sessão vencer.
-
-### 7.3 Depois que todos os computadores estiverem na 0.2.0
-
-Estes passos esperam porque o site antigo e o aplicativo 0.1.0 pedem a linha inteira
-dessas tabelas, e parariam. Para saber se alguém ainda usa um deles: Supabase >
-Logs > API Gateway, procure pedidos a `profissionais` com `select=*`. Só as versões
-antigas pedem assim. Uma semana sem nenhum, com o site novo no ar, e pode seguir.
-
-**1. Dados pessoais da equipe só pelo servidor.** O banco passa a entregar às telas
-só as colunas da equipe que elas usam. No SQL Editor:
-
-```sql
-BEGIN;
-REVOKE SELECT ON TABLE public.profissionais FROM authenticated;
-GRANT SELECT (id, user_id, nome, cargo, foto_url, nivel_acesso, ativo, is_super_admin,
-              precisa_trocar_senha, conselho, cro, created_at, updated_at)
-    ON TABLE public.profissionais TO authenticated;
-COMMIT;
-```
-
-Confira com `npm test` e abrindo Equipe e Perfil. Se alguma tela reclamar, volte com
-`GRANT SELECT ON TABLE public.profissionais TO authenticated;`. Daí em diante, tela que
-precisar de outra coluna da equipe precisa também do `GRANT SELECT (coluna)` numa
-migration.
-
-**2. Ficha clínica só para quem tem o módulo.** A ficha passa a ter um registro
-próprio, separado do cadastro, lido só por quem tem o módulo Ficha do Paciente. Não
-é um comando: muda tabela, telas e aplicativo, e é trabalho da próxima versão.
+**Ainda por fazer: a ficha clínica num registro próprio**, separado do cadastro do paciente e lido só por quem tem o módulo Ficha
+do Paciente. Não é um comando: muda tabela, telas e aplicativo, e é trabalho da próxima versão. O segundo fator de autenticação
+também falta (`docs/LGPD-INVENTARIO.md`, 16.3).
 
 ---
 
@@ -436,14 +304,12 @@ segurança muda de "tudo na nuvem" para "dado na máquina + backup na nuvem".
 
 | Segredo | Por quê |
 |---|---|
-| `SUPABASE_SERVICE_ROLE_KEY` | ignora RLS; com ela, um .exe extraído daria acesso total |
-| `DATABASE_URL` | conexão direta ao Postgres |
+| `DATABASE_URL`, `ORTUS_JWT_SEGREDO`, `ORTUS_CHAVE_CIFRA` | dariam acesso ao banco ou à conta de qualquer pessoa |
+| `CRON_SECRET`, `RESEND_API_KEY`, `MERCADOPAGO_*`, `R2_*`, `TWILIO_*` | são da API |
 | `.env.local` | arquivo de desenvolvimento |
-| `CRON_SECRET`, `RESEND_API_KEY`, `TWILIO_*` | rotinas do servidor do site |
 
-`scripts/desktop-config.mjs` decodifica o JWT da chave e **recusa o build** se
-a chave for `service_role`. Só a chave anônima (pública, a mesma do navegador)
-vai em `resources/config.json`.
+O instalador leva só o endereço do site (`resources/config.json`). O build confere duas vezes que nenhum segredo foi junto e
+**para** se achar um.
 
 ### Superfície de rede
 
@@ -464,13 +330,11 @@ vai em `resources/config.json`.
 
 ### Sincronização
 
-- Usa o **JWT do usuário** logado: toda escrita passa pelas policies, com o
+- Usa o **login da pessoa**, pela mesma API do site: toda escrita passa pelas policies, com o
   módulo de quem está logado no aplicativo. O que o banco recusa fica em
   Sincronização, com a frase, e não segura o resto.
 - `acesso_do_aplicativo()` diz quais clínicas e módulos a pessoa tem. Quando o
   acesso muda, o aplicativo se ajusta.
-- Onde o gateway antes gravava com service role, agora grava no SQLite e o
-  sincronizador envia com o token do usuário.
 - `updated_at` é carimbado por gatilho no Postgres, então edições vindas do
   site também entram na fila do pull.
 
@@ -495,10 +359,9 @@ vai em `resources/config.json`.
   nesse cookie; no aplicativo (o navegador do sistema ou a janela do YouTube
   Music não tem os cookies da janela do Ortus) o state/PKCE fica na memória
   do servidor local até a volta.
-- As rotas `/api/musica/*` (menos o `/retorno`, público) dependem do cookie
-  de sessão do proxy e do cookie httpOnly do provedor; não expõem dado de
-  clínica. `POST /usar` só troca qual provedor está ativo; `DELETE /sair`
-  apaga só os cookies daquele navegador.
+- As rotas `/api/musica/*` pedem o login (menos o `/retorno`, público) e leem o cookie httpOnly do provedor; não expõem dado de
+  clínica. No aplicativo quem responde é o servidor local, atrás do segredo da janela. `POST /usar` só troca qual provedor está
+  ativo; `DELETE /sair` apaga só os cookies daquele navegador.
 - No aplicativo, a janela do YouTube Music usa partição própria, sandbox,
   `contextIsolation`, sem Node, navegação só para domínios Google/YouTube e o
   login do Google é feito nela (UA e APIs de navegador são ajustados para o

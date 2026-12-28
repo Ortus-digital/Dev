@@ -1,5 +1,7 @@
 # Ortus — Guia das Alterações (PDF 02.08)
 
+> **Registro da época.** Hoje o sistema não usa mais Supabase nem Vercel: veja o [`README.md`](../README.md).
+
 **Data de entrega:** 3 de agosto de 2026  
 **Commits:** `1108d30` (implementação principal) · `20f9f2a` (gaps + polish)  
 **Repositório:** github.com/JulianoFVS/Dev  

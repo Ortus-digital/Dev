@@ -174,10 +174,8 @@ instalação real.
 Rode **no sistema do alvo** (o `.exe` só sai no Windows ou no CI):
 
 ```bash
-# 1. variáveis públicas (nunca a service role: o build recusa)
-export NEXT_PUBLIC_SUPABASE_URL=https://SEU_PROJETO.supabase.co
-export NEXT_PUBLIC_SUPABASE_ANON_KEY=...
-export NEXT_PUBLIC_APP_URL=https://ENDERECO_DO_SITE   # onde o aplicativo guarda arquivos, gera links e procura versão nova
+# 1. o endereço do site: é com ele que o aplicativo entra, sincroniza e guarda arquivos
+export NEXT_PUBLIC_APP_URL=https://ortus.digital
 
 # 2. dependências do WhatsApp + Chromium da plataforma
 npm --prefix services/whatsapp ci
@@ -203,13 +201,12 @@ Trusted Signing), o custo e o efeito no SmartScreen estão em
 [`desktop/README.md`](../desktop/README.md#assinatura-digital-windows).
 
 Sem `NEXT_PUBLIC_APP_URL` (ou com um endereço que não seja `https`) o build
-para: o aplicativo não teria para onde mandar os arquivos.
+para: o aplicativo não teria com quem falar.
 
 Sem um Windows à mão, o caminho é o workflow **Ortus Desktop (Windows)** no
 GitHub Actions (`.github/workflows/desktop-windows.yml`, na raiz do
 repositório). Configure em *Settings → Secrets and variables → Actions →
-Variables*: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`,
-`NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_SUPORTE_WHATSAPP_1` e `_2`; e, para assinar,
+Variables*: `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_SUPORTE_WHATSAPP_1` e `_2`; e, para assinar,
 `ORTUS_ASSINATURA` com os segredos da opção escolhida. O artefato sem
 assinatura sai com `-SEM-ASSINATURA` no nome.
 
@@ -221,7 +218,7 @@ passo a passo em [`desktop/README.md`](../desktop/README.md#lançar-uma-versão)
 ## 7. Várias máquinas na mesma clínica
 
 Pode instalar em quantos computadores quiser. **Cada máquina tem o seu banco
-local**, e todas conversam com o mesmo Supabase.
+local**, e todas conversam com o mesmo servidor.
 
 - O que uma máquina faz **chega nas outras** em ~5 segundos (com internet).
 - Sem internet, cada uma trabalha sozinha e envia quando a conexão voltar.
@@ -254,7 +251,7 @@ Detalhes técnicos ficam em [`desktop/README.md`](../desktop/README.md).
 - [ ] Instalador assinado (se for o caso): **Propriedades → Assinaturas Digitais** mostra a empresa
 - [ ] Login feito com internet
 - [ ] Indicador mostra **Sincronizado**
-- [ ] Um paciente de teste aparece no Supabase
+- [ ] Um paciente de teste cadastrado no aplicativo aparece no site
 - [ ] Aba WhatsApp conectada pelo QR
 - [ ] Mensagem de teste enviada
 - [ ] Fechou e abriu o app: WhatsApp continua conectado
@@ -275,7 +272,7 @@ está em [`desktop/README.md`](../desktop/README.md#roteiro-de-teste-real-aceite
 | Windows bloqueia o instalador | sem assinatura: *Mais informações → Executar assim mesmo*; assinado e novo: o aviso diminui conforme a reputação se forma |
 | Aviso “O servidor local não reconheceu esta janela” | feche e abra o Ortus; se voltar, envie o log (menu **Ajuda → Abrir pasta de dados → logs**) |
 | “O banco deste computador estava danificado e foi refeito” | acontece depois de faltar energia no meio de uma gravação: deixe na internet até aparecer **Sincronizado** e confira o último trabalho; o arquivo antigo fica guardado por 30 dias na pasta de dados |
-| “Falha no backup” só na rede da clínica | o antivírus ou a rede está bloqueando: peça para liberar o endereço do site do Ortus e `*.supabase.co`. O que foi feito continua guardado e sobe depois |
+| “Falha no backup” só na rede da clínica | o antivírus ou a rede está bloqueando: peça para liberar o endereço do site do Ortus. O que foi feito continua guardado e sobe depois |
 | “O relógio deste computador está adiantado/atrasado” | acerte a data e a hora do Windows (de preferência automáticas) |
 | Arquivo em “Arquivos com problema” | leia o motivo (espaço cheio, permissão, tipo de arquivo), resolva e use **Tentar de novo** |
 | Conectar Spotify ou YouTube diz que a porta 3000 está em uso | outro programa ocupou a porta: feche-o e abra o Ortus de novo. O resto do Ortus funciona normalmente |

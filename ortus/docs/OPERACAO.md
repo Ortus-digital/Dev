@@ -4,13 +4,11 @@ Para os donos da plataforma. Diz como saber que algo parou, como funcionam a
 cópia de segurança e a devolução do que foi apagado, por quanto tempo um dado
 apagado continua nas cópias e onde ver o uso e a cobrança do R2 na Cloudflare.
 
-Código citado: `lib/vigia.ts`, `lib/configServidor.ts`, `lib/alertas.ts`,
-`app/api/saude/route.ts`, `app/api/saude/vigia/route.ts`, `lib/rotinas.ts`,
-`lib/registro.ts`, `lib/backupServidor.ts`, `vercel.json` e `deploy/oracle/`.
-A instalação na VM está em `docs/ORACLE.md`; o WhatsApp, em
-`docs/WHATSAPP.md`.
+Código: `api/src/saude` (saúde, vigia e alertas), `api/src/backup`, `api/src/comum/rotinas.service.ts`,
+`api/src/comum/registro.service.ts`. Publicar, voltar uma versão e as cópias do banco inteiro estão em
+[`deploy/README.md`](../deploy/README.md); o WhatsApp, em `docs/WHATSAPP.md`.
 
-Escrito em 18/11/2026 e atualizado em 24/12/2026. Onde aparece **conferir**, a informação não foi
+Escrito em 18/11/2026 e atualizado em 27/12/2026. Onde aparece **conferir**, a informação não foi
 confirmada na fonte (painel ou documentação do fornecedor) ou pode ter mudado.
 
 ---
@@ -20,9 +18,9 @@ confirmada na fonte (painel ou documentação do fornecedor) ou pode ter mudado.
 | O que para | Quem percebe | Como você fica sabendo |
 |---|---|---|
 | O site inteiro (VM desligada, publicação quebrada) | monitor externo em `GET /api/saude` | e-mail do monitor |
-| Banco (Supabase) | `GET /api/saude` responde 503; o vigia também | e-mail do monitor; e-mail do vigia só para `ALERTA_EMAILS` (seção 3.3) |
+| Banco (Postgres) | `GET /api/saude` responde 503; o vigia também | e-mail do monitor; e-mail do vigia só para `ALERTA_EMAILS` (seção 3.3) |
 | O agendador inteiro (nenhuma rotina roda, nem o vigia) | `GET /api/saude`: `"agendador": "atrasado"` e 503 | e-mail do monitor |
-| Lembretes, assinaturas, cópia de segurança ou rotina rápida | vigia: sem execução dentro da tolerância, execução com erro ou que não terminou | e-mail do vigia |
+| Lembretes, assinaturas, cópia de segurança, cópia do banco ou rotina rápida | vigia: sem execução dentro da tolerância, execução com erro ou que não terminou | e-mail do vigia |
 | A cópia de segurança do dia falhou | a própria rotina | e-mail na hora |
 | Falta configurar algo no servidor (endereço, Resend, chave de cifra, R2 pela metade, pagamento) | vigia | e-mail do vigia; `GET /api/saude` responde `"configuracao": "incompleta"` |
 | Pagamento a conferir, compra paga sem conta, link de acesso que não saiu | quem recebeu o pagamento; o vigia confere depois | e-mail na hora |
@@ -38,23 +36,21 @@ Sem monitor externo, uma VM desligada não avisa ninguém.
 
 ## 2. `GET /api/saude` — para o monitor externo
 
-Pública (o `proxy.ts` libera `/api/saude`), sem segredo e sem login.
+Pública, sem segredo e sem login.
 
 ```json
-{"ok":true,"banco":"ok","configuracao":"ok","agendador":"ok","versao":"0.1.0","verificado_em":"2026-11-18T06:30:00.000Z"}
+{"ok":true,"banco":"ok","configuracao":"ok","agendador":"ok","versao":"0.2.0+abc1234","verificado_em":"2026-12-28T06:30:00.000Z"}
 ```
 
 | Campo | Valores | O que quer dizer |
 |---|---|---|
-| `banco` | `ok`, `erro` | uma consulta trivial (uma linha de `ortus_schema_migrations`, limite de 5 s) respondeu ou não |
-| `configuracao` | `ok`, `incompleta` | existem as variáveis sem as quais o site ou as rotinas não funcionam (as três do Supabase, `CRON_SECRET` e um endereço público) e o vigia não tem item obrigatório em aberto (`config:…`, seção 3.1). A resposta nunca diz qual falta |
+| `banco` | `ok`, `erro` | o banco respondeu em até 5 s, ou não |
+| `configuracao` | `ok`, `incompleta` | existem as variáveis sem as quais as rotinas não funcionam (`CRON_SECRET` e um endereço público) e o vigia não tem item obrigatório em aberto (`config:…`, seção 3.1). A resposta nunca diz qual falta |
 | `agendador` | `ok`, `atrasado`, `falhou`, `sem_registro`, `desconhecido` | último batimento do vigia em `rotinas_execucoes`: dentro da tolerância; fora dela; terminou com erro ou não terminou; o vigia nunca rodou; não deu para ler |
-| `versao` | ex.: `0.1.0` ou `0.1.0+abc1234` | `version` do `package.json`; na Vercel, mais os 7 primeiros caracteres do commit |
+| `versao` | ex.: `0.2.0+abc1234` | a versão e o commit publicado |
 | `ok` | `true`, `false` | `banco`, `configuracao` e `agendador` em `ok` |
 
-Tolerância do vigia (`ROTINAS.vigia` em `lib/rotinas.ts`): 1 h na VM, onde o
-timer roda a cada 15 minutos, e 16 h na Vercel, onde o `vercel.json` chama o
-vigia três vezes por dia.
+Tolerância do vigia: 1 h, com o timer rodando a cada 15 minutos.
 
 | Status | Quando |
 |---|---|
@@ -67,8 +63,9 @@ vigia três vezes por dia.
 - `HEAD /api/saude` devolve o mesmo status, sem corpo.
 - Logo depois da primeira publicação, até o vigia rodar uma vez, a resposta é
   200 com `"agendador": "sem_registro"` e `"ok": false`.
-- Quando o banco não responde, a falha vai para o stderr (journal na VM, logs
-  na Vercel); a resposta continua sendo só o 503.
+- Quando o banco não responde, a falha vai para o journal; a resposta continua sendo só o 503.
+- `GET /api/saude/viva` só diz se a API está de pé e o banco responde, sem olhar vigia, configuração nem rotina: é o que o
+  comando de publicar pergunta à versão nova.
 
 Testar:
 
@@ -78,7 +75,7 @@ curl -sS -w '\nHTTP %{http_code}\n' https://ortus.exemplo.com.br/api/saude
 
 ### 2.1 Monitor externo
 
-A configuração é a da seção 13 do `docs/ORACLE.md`:
+Num serviço gratuito (UptimeRobot, Better Stack ou outro), crie um monitor:
 
 - tipo HTTP(S), endereço `https://<seu domínio>/api/saude`;
 - intervalo de 5 minutos;
@@ -95,8 +92,8 @@ Como ler o aviso do monitor: abra a rota no navegador.
 
 | Corpo | O que parou |
 |---|---|
-| sem resposta | o site (VM, Nginx, processo `ortus`, publicação na Vercel) |
-| `"banco":"erro"` | o Supabase, ou as credenciais dele no ambiente |
+| sem resposta | a VM, o Nginx ou a API (`systemctl status ortus-api ortus-site`) |
+| `"banco":"erro"` | o Postgres (`systemctl status postgresql`), ou a `DATABASE_URL` em `/etc/ortus/api.env` |
 | `"banco":"ok"` e `"agendador":"atrasado"` | o site está de pé, mas as rotinas pararam (seção 4) |
 | `"agendador":"falhou"` | o vigia roda, mas quebra no meio: veja `falhas_servidor`, origem `rotina/vigia` |
 
@@ -106,8 +103,7 @@ Como ler o aviso do monitor: abra a rota no navegador.
 
 Só o agendador chama: `Authorization: Bearer <CRON_SECRET>`. Sem o
 cabeçalho certo a resposta é 401; sem a variável no ambiente, 401 para
-qualquer um. Na VM roda a cada 15 minutos; na Vercel, três vezes por dia
-(seção 4).
+qualquer um. Roda a cada 15 minutos (seção 4).
 
 ### 3.1 O que confere
 
@@ -115,25 +111,19 @@ qualquer um. Na VM roda a cada 15 minutos; na Vercel, três vezes por dia
 |---|---|---|
 | `rotina:lembretes`, `rotina:assinaturas`, `rotina:backup`, `rotina:rapida` | o último batimento em `rotinas_execucoes` não existe, é mais velho que a tolerância, terminou com `ok = false`, ou começou há mais de 20 min e não terminou. A rotina rápida só abre se nenhuma execução deu certo dentro da tolerância | o último batimento está dentro da tolerância e não falhou |
 | `config:<item>` | falta algo sem o que uma parte do Ortus não funciona: endereço, Resend, chave de cifra que não abre os segredos guardados, R2 pela metade, pagamento fora (sem credencial, ou com o Access Token recusado pelo Mercado Pago) com rede sendo cobrada | o item foi completado |
-| `aviso:<item>` | o Ortus funciona, mas falta algo: endereço próprio (está valendo o da Vercel), R2, chave de cifra ainda sem uso, venda fechada, Google Agenda ligado sem credencial, SMS pela metade, `ALERTA_EMAILS`, telefone do suporte | o item foi completado |
+| `aviso:<item>` | o Ortus funciona, mas falta algo: R2, chave de cifra ainda sem uso, venda fechada, Google Agenda ligado sem credencial, SMS pela metade, `ALERTA_EMAILS` | o item foi completado |
 | `falhas` | mais de 20 linhas em `falhas_servidor` desde a última conferência (no mínimo 1 h, no máximo 26 h) | 10 ou menos (a folga evita abrir e fechar a cada execução) |
+| `copia_banco` | a última cópia do banco inteiro tem mais de 30 h, saiu vazia, ou a API não consegue olhar a pasta | há uma cópia nova |
+| `disco` | sobra menos de 10% no disco do banco, das cópias ou dos arquivos | sobra 12% ou mais |
 | `whatsapp` | o `GET /saude` do gateway falha duas vezes seguidas (3 s entre as tentativas, 5 s de limite em cada) | o gateway responde |
 | `pagamento:<nº>`, `compra:<pedido>`, `acesso:<pedido>`, `cobranca_emails` | a cobrança deixou algo para uma pessoa resolver (seção 9) | foi resolvido no painel |
 
-Tolerâncias (`lib/rotinas.ts`), em horas:
-
-| Rotina | VM | Vercel |
-|---|---|---|
-| Lembretes | 20 | 20 |
-| Assinaturas | 20 | 20 |
-| Cópia de segurança | 26 | 26 |
-| Vigia | 1 | 16 |
-| Rápida | 1 | 14 |
+Tolerâncias, em horas: lembretes e assinaturas, 20; cópia de segurança, 26; cópia do banco, 30; vigia e rápida, 1.
 
 Detalhes:
 
 - **Batimento** é uma linha em `rotinas_execucoes`, gravada por
-  `executarRotina` (`lib/rotinas.ts`) a cada passada. Simulação (lembretes sem
+  `rotinas.service.ts` a cada passada. Simulação (lembretes sem
   `enviar=true`, assinaturas com `simular=true`) e chamada limitada a uma
   clínica não gravam batimento: não são a passada do dia.
 - **Passada pela metade não é sucesso.** Se a cota da Resend ou o tempo
@@ -141,14 +131,8 @@ Detalhes:
   ficaram e a passada seguinte continua dali. Endereço de paciente que a
   Resend não aceita não conta como falha da rotina: fica em `recusados` e em
   `falhas_servidor`.
-- **Gateway** só é conferido quando `modoWhatsapp()` é `servidor` e
-  `NEXT_PUBLIC_WHATSAPP_ATIVO` não é `0`. Numa VM sem gateway (o
-  `ortus.env.exemplo` vem com `WHATSAPP_GATEWAY_SECRET` vazio), o modo é
-  `indisponivel` e não há alerta de gateway. No aplicativo de computador
-  também não. Em desenvolvimento (`npm run dev`) o site sobe o serviço como
-  processo filho, o que conta como `servidor`: o vigia tenta subir o serviço
-  e, sem as dependências de `services/whatsapp` instaladas, abre o alerta
-  "o serviço não está instalado neste servidor".
+- **Gateway** só é conferido quando `WHATSAPP_GATEWAY_URL` e
+  `WHATSAPP_GATEWAY_SECRET` estão preenchidos. Sem ele não há o que vigiar.
 - **Assinaturas** divide o tempo da passada: a conferência com o Mercado Pago
   usa no máximo a metade, e o que ela não alcançar vai primeiro na passada
   seguinte (`conferencia_incompleta` no resumo; não conta como falha). Criar a
@@ -176,7 +160,7 @@ Detalhes:
   para caber no atraso do agendador). Os itens `aviso:` saem uma vez só.
 - **Na hora:** pagamento a conferir, compra paga sem conta, link de acesso que
   não saiu e cópia de segurança que falhou não esperam o vigia
-  (`alertarDonos`, em `lib/alertas.ts`). O que não sair na hora, o vigia manda.
+  (`alertarDonos`, em `api/src/saude/alertas.service.ts`). O que não sair na hora, o vigia manda.
 - **Se a Resend recusar ou não responder:** o alerta continua aberto,
   `avisado_em` volta a vazio, a resposta traz `"nao_enviados": 1` em `email`
   e o motivo em `avisos`, e a recusa vai para `falhas_servidor`. A execução
@@ -201,11 +185,9 @@ Detalhes:
 Com o banco fora, o vigia não lê nem grava nada: responde 503 e não deixa
 batimento. O e-mail dos donos mora no banco, então o aviso só sai para quem
 estiver em `ALERTA_EMAILS` — **defina essa variável** para receber esse
-e-mail. O processo do site lembra que já avisou (na VM, até o site
-reiniciar) e, quando o banco volta, "Banco de dados" entra no e-mail de volta
-ao normal. Na Vercel cada chamada pode cair num processo novo: no máximo três
-e-mails por dia. O caminho que não depende de nada
-disso é o monitor externo, que recebe 503 em `/api/saude`.
+e-mail. A API lembra que já avisou (até reiniciar) e, quando o banco volta,
+"Banco de dados" entra no e-mail de volta ao normal. O caminho que não depende
+de nada disso é o monitor externo, que recebe 503 em `/api/saude`.
 
 ### 3.4 Limpeza
 
@@ -234,7 +216,7 @@ para junto.
 | 500 | parou no meio; o motivo está em `falhas_servidor`, origem `rotina/vigia` |
 | 503 | o banco não respondeu; nada foi gravado |
 
-Na VM, o `ortus-chamar-rotina` leva para o journal só os números e os
+O `deploy/chamar-rotina.sh` leva para o journal só os números e os
 verdadeiro/falso dessa resposta (por exemplo `alertas_abertos=1
 email.enviados=1 itens[]=1`). O texto dos itens não vai para o journal.
 
@@ -242,16 +224,16 @@ email.enviados=1 itens[]=1`). O texto dos itens não vai para o journal.
 
 Logo depois de publicar, uma rotina que ainda não rodou aparece como
 "nenhuma execução registrada" e abre alerta. Para não receber esse e-mail,
-rode cada rotina uma vez antes de ligar o vigia (na VM,
-`sudo systemctl start ortus-assinaturas.service ortus-backup.service
+rode cada rotina uma vez antes de ligar o vigia
+(`sudo systemctl start ortus-assinaturas.service ortus-backup.service
 ortus-rapida.service`; os lembretes escrevem para os pacientes, então deixe a
 primeira execução para o horário dela), ou aceite o primeiro aviso: o "voltou
 ao normal" chega quando a rotina rodar.
 
 ### 3.7 Rodar à mão
 
-Na VM (o script lê o segredo do arquivo de ambiente; não ponha o segredo na
-linha de comando):
+O script lê o segredo do arquivo de ambiente; não ponha o segredo na linha de
+comando:
 
 ```
 sudo systemctl start ortus-vigia.service
@@ -261,24 +243,16 @@ sudo systemctl start ortus-vigia.service
 sudo journalctl -u ortus-vigia.service -n 5 --no-pager
 ```
 
-Na Vercel: o CLI `vercel crons` lista e dispara os crons do projeto
-(**conferir** a sintaxe em https://vercel.com/docs/cli/crons).
-
 ---
 
 ## 4. Agendador
 
-Use um agendador só: ou os crons da Vercel, ou os timers da VM. Os dois
-juntos não duplicam lembrete, fatura nem alerta (cada lembrete é reservado no
-banco, a fatura é única por competência e o alerta é único por chave), mas
-rodam tudo duas vezes. Ao ligar os timers da VM, desligue os crons da Vercel
-(botão **Disable Cron Jobs**, seção 4.2).
+Timers do systemd, criados pelo comando de publicar:
 
-### 4.1 Na VM (`deploy/oracle/`)
-
-| Rotina | Rota | Quando | Unidades |
+| Rotina | Rota | Quando | Unidade |
 |---|---|---|---|
-| Cópia de segurança | `/api/backup/processar` | todo dia 06:00 e 08:00 UTC (3h e 5h de Brasília) | `ortus-backup` |
+| Cópia do banco inteiro | (não passa pela API) | todo dia 05:30 UTC (2h30 de Brasília) | `ortus-copia` |
+| Cópia de segurança por clínica | `/api/backup/processar` | todo dia 06:00 e 08:00 UTC (3h e 5h de Brasília) | `ortus-backup` |
 | Assinaturas e cobranças | `/api/assinaturas/processar` | todo dia 09:00 e 15:00 UTC (6h e 12h de Brasília) | `ortus-assinaturas` |
 | Lembretes de consulta | `/api/lembretes/processar?enviar=true` | todo dia 13:00, 16:00 e 19:00 UTC (10h, 13h e 16h de Brasília) | `ortus-lembretes` |
 | Vigia da operação | `/api/saude/vigia` | a cada 15 minutos e 3 minutos depois do boot | `ortus-vigia` |
@@ -286,86 +260,23 @@ rodam tudo duas vezes. Ao ligar os timers da VM, desligue os crons da Vercel
 
 A segunda passada de cada rotina só faz o que sobrou da primeira: ninguém
 recebe o mesmo lembrete nem a mesma cobrança duas vezes, e a cópia do dia é
-uma só.
-
-Instalar e ligar: `docs/ORACLE.md`, seção 10. Conferir:
+uma só. Conferir:
 
 ```
 systemctl list-timers 'ortus-*' --no-pager
 ```
 
 ```
-sudo journalctl -u ortus-backup.service -u ortus-lembretes.service -u ortus-assinaturas.service -u ortus-vigia.service -u ortus-rapida.service --since "2 days ago" --no-pager
+sudo journalctl -u ortus-copia -u ortus-backup -u ortus-lembretes -u ortus-assinaturas -u ortus-vigia -u ortus-rapida --since "2 days ago" --no-pager
 ```
-
-### 4.2 Na Vercel (`vercel.json`)
-
-| Rotina | Rota | Horários (UTC) |
-|---|---|---|
-| Cópia de segurança | `/api/backup/processar` | 06:00 e 08:00 |
-| Assinaturas | `/api/assinaturas/processar` | 09:00 e 15:00 |
-| Lembretes | `/api/lembretes/processar?enviar=true` | 13:00, 16:00 e 19:00 |
-| Vigia | `/api/saude/vigia` | 10:30, 15:30 e 21:00 |
-| Rápida | `/api/rotinas/rapida` | 10:45, 13:30, 16:30, 19:30 e 22:30 |
-
-No plano gratuito cada linha do `vercel.json` só roda uma vez por dia. Para
-rodar mais vezes, a mesma rota aparece em várias linhas, com `passada=2`,
-`passada=3`… no fim: o número não muda nada na rota, só torna a linha única.
-
-Limites por plano, segundo
-https://vercel.com/docs/cron-jobs/usage-and-pricing (página de 15/07/2026,
-lida em 18/11/2026):
-
-| Plano | Crons por projeto | Intervalo mínimo | Precisão |
-|---|---|---|---|
-| Hobby (gratuito) | 100 | uma vez por dia | dentro da hora marcada (até 59 min depois) |
-| Pro | 100 | uma vez por minuto | dentro do minuto marcado |
-
-No Hobby, uma expressão que roda mais de uma vez por dia **faz a publicação
-falhar**: por isso uma linha para cada horário.
-
-Os horários encaixam um no outro, contando até 59 minutos de atraso: o vigia
-das 10:30 confere a cópia (06:00 e 08:00) e as assinaturas (09:00); o das
-15:30, os lembretes das 13:00; o das 21:00, o resto do dia. Uma rotina que não
-rodou aparece no mesmo dia.
-
-O que se perde em relação à VM: um agendador inteiro parado só aparece no
-`/api/saude` depois de 16 h, e o gateway do WhatsApp é conferido três vezes por
-dia.
-
-A rotina rápida cinco vezes por dia no Hobby: a consulta salva na web vai para
-o Google na hora (a tela chama `/api/google/empurrar` depois de salvar, e com a
-Agenda aberta os horários ocupados são relidos a cada 5 minutos), e o aviso ao
-suporte sai quando a clínica envia a mensagem. O que fica para o horário da
-rotina: a nova tentativa depois de uma falha do Google, as mudanças feitas pelo
-aplicativo de computador e o aviso de mensagem ao suporte mandada pelo
-aplicativo.
-
-No Pro, troque as linhas repetidas por uma só: `*/2 * * * *` na rápida e
-`*/15 * * * *` no vigia. As tolerâncias da Vercel ficam em `lib/rotinas.ts`
-(`NA_VERCEL`); com o vigia de 15 em 15 minutos, 1 h basta para as duas.
-
-Na Vercel, segundo https://vercel.com/docs/cron-jobs/manage-cron-jobs (página
-de 11/08/2026):
-
-- `CRON_SECRET` nas variáveis do projeto, ambiente Production. A Vercel manda
-  o valor sozinha, como `Authorization: Bearer <valor>`. Trocou o valor:
-  publique de novo, porque cada publicação guarda a cópia que tinha.
-- Cron só roda na publicação de produção, nunca em preview.
-- Cron que falha não é repetido: quem recupera é a passada seguinte.
-- Logs: projeto → **Schedules** → aba **Cron Jobs** → **View Logs**.
-- **Disable Cron Jobs**, na mesma aba, desliga todos e vale até alguém
-  religar.
-- A Vercel chama os Cron Jobs de recurso legado, com migração prevista para
-  "Schedules". **Conferir** antes de mexer no `vercel.json`.
 
 ---
 
 ## 5. Onde ver falhas, batimentos e alertas
 
-As três tabelas são escritas só pelo servidor (service role) e lidas só por
-super-admin logado (`supabase/migrations/20261122_operacao.sql`). No SQL
-Editor do Supabase, estas consultas só leem:
+As três tabelas são escritas só pelo servidor e lidas só por super-admin logado
+(`banco/migrations/20261122_operacao.sql`); a aba Operação do painel mostra as
+três. Para consultar direto, `sudo -u postgres psql ortus`. Estas só leem:
 
 Alertas abertos:
 
@@ -396,32 +307,29 @@ SELECT criado_em, mensagem, codigo, tipo, onde, clinica_id, extra
 ```
 
 O que há em `falhas_servidor`: origem (rota ou rotina), mensagem, código,
-tipo e a linha do código onde quebrou. `registrarFalha` (`lib/registro.ts`)
-troca e-mail, CPF, CNPJ, telefone, token, chave, URL do banco e UUID por
+tipo e a linha do código onde quebrou. O registro (`lib/registro.ts`) troca e-mail, CPF, CNPJ, telefone, token, chave, URL do banco e UUID por
 marcadores antes de gravar, e nunca grava o objeto de erro inteiro.
 `clinica_id` é o número interno da clínica, quando houver.
 
-Cada falha também vai para o stderr, numa linha JSON com `"nivel":"erro"`:
-
-- VM: `sudo journalctl -u ortus -n 200 --no-pager | grep '"nivel":"erro"'`
-- Vercel: projeto → **Logs**, busca por `"nivel":"erro"` (**conferir** o nome
-  do menu).
+Cada falha também vai para o journal, numa linha JSON com `"nivel":"erro"`:
+`sudo journalctl -u ortus-api -n 200 --no-pager | grep '"nivel":"erro"'`.
 
 ### 5.1 Quando chega um alerta
 
 | Alerta | Onde olhar primeiro |
 |---|---|
-| Lembretes ou assinaturas sem execução | VM: `systemctl list-timers 'ortus-*'` e `journalctl -u ortus-lembretes.service -n 50` (ou `ortus-assinaturas`). Vercel: **View Logs** do cron; um 401 ali é `CRON_SECRET` diferente entre o projeto e a publicação |
+| Lembretes ou assinaturas sem execução | `systemctl list-timers 'ortus-*'` e `journalctl -u ortus-lembretes -n 50` (ou `ortus-assinaturas`) |
+| Cópia do banco atrasada, ou disco acabando | `journalctl -u ortus-copia -n 20`, `ls -lh /var/lib/ortus/backup` e `df -h /` |
 | Execução que terminou com erro | o `resumo` do batimento (consulta da seção 5) e `falhas_servidor` com origem `rotina/<nome>` ou a da rota |
 | "O limite de envios da Resend acabou" | o plano da Resend não cobre o volume do dia. O que sobrou sai nas passadas seguintes, quando a cota voltar; se repetir, mude de plano |
 | Cópia de segurança falhou | `falhas_servidor` com origem `backup` ou `rotina/backup`. "Não saiu do banco para o armazenamento": R2 fora ou credencial errada; a cópia está inteira no banco e a próxima passada tenta de novo |
-| Configuração do servidor | o próprio texto do alerta diz qual variável falta. Na Vercel, publique de novo depois de mudar; na VM, reinicie o site |
+| Configuração do servidor | o próprio texto do alerta diz qual variável falta. Edite `/etc/ortus/api.env` (`sudoedit`) e `sudo systemctl restart ortus-api` |
 | Pagamento a conferir, compra sem conta, link ou e-mail de cobrança que não saiu | painel SaaS → Assinaturas (seção 9) |
 | "O Mercado Pago não aceita o Access Token em uso" | Painel SaaS → Integrações: copie de novo o Access Token das credenciais de produção (a Public Key é outra) e salve. Até lá a venda fica fechada e ninguém entra em modo de consulta por atraso |
-| Execução que não terminou | o processo foi interrompido: tempo limite (`maxDuration` de 60 s na Vercel; `TimeoutStartSec` na VM) ou site reiniciado no meio |
+| Execução que não terminou | o processo foi interrompido: tempo limite (`TimeoutStartSec` da unidade) ou a API reiniciada no meio |
 | Falhas do servidor | a consulta por origem da seção 5 |
 | Gateway do WhatsApp | `systemctl status ortus-whatsapp`, `curl -s http://127.0.0.1:3920/saude` e `docs/WHATSAPP.md`, seções 7 e 8 |
-| Banco de dados | https://status.supabase.com, o painel do projeto e as credenciais no ambiente |
+| Banco de dados | `systemctl status postgresql`, `df -h /` e a `DATABASE_URL` em `/etc/ortus/api.env` |
 
 ### 5.2 Qual variável é cada item
 
@@ -430,15 +338,13 @@ aqui (e no **Copiar detalhe** de cada alerta):
 
 | Item na tela | Variável |
 |---|---|
-| Ligação com o banco | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` |
 | Rotinas agendadas | `CRON_SECRET` |
 | Endereço do site | `NEXT_PUBLIC_APP_URL` |
 | Envio de e-mail | `RESEND_API_KEY`, `RESEND_FROM_EMAIL` |
 | Segredos guardados | `ORTUS_CHAVE_CIFRA` |
-| Arquivos | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` |
+| Arquivos | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`; sem elas, `ORTUS_ARQUIVOS_PASTA` |
 | SMS | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` |
 | Quem recebe os alertas | `ALERTA_EMAILS` |
-| Contato do suporte | `NEXT_PUBLIC_SUPORTE_WHATSAPP_1` |
 
 Pagamento e Google Agenda se completam em Painel SaaS → Integrações.
 
@@ -448,13 +354,15 @@ Pagamento e Google Agenda se completam em Painel SaaS → Integrações.
 
 Há três camadas:
 
-1. a cópia do Ortus, uma por dia, com todas as tabelas (6.1);
-2. o backup do Supabase, que depende do plano (6.2);
-3. a cópia do que mora só na VM (`docs/ORACLE.md`, seção 17).
+1. a cópia do Ortus, uma por dia, com todas as tabelas: é a que devolve o que
+   alguém apagou (6.1);
+2. a cópia do banco inteiro, uma por dia, em arquivo: é a que refaz o banco (6.2);
+3. as fotos e os documentos (6.3).
 
-Nenhuma cobre os arquivos (fotos e documentos): veja 6.3.
+As duas primeiras moram na mesma máquina do banco enquanto o R2 não estiver
+configurado: leve uma para fora de tempos em tempos.
 
-### 6.1 A cópia do Ortus (`lib/backupServidor.ts` e a migration `20261227_backup`)
+### 6.1 A cópia do Ortus (`api/src/backup` e a migration `20261227_backup`)
 
 **O que copia.** Todas as tabelas de clínica, no mesmo instante, de todas as
 clínicas juntas: `backup_tabelas()` diz quais são, e tabela nova entra
@@ -522,75 +430,36 @@ As funções antigas (`criar_backup_completo` e `restaurar_backup`, que apagava
 tudo antes de regravar) recusam com uma frase. As cópias feitas por elas foram
 convertidas e aparecem na lista, com as seis tabelas que tinham.
 
-#### Perdeu o banco inteiro
+### 6.2 A cópia do banco inteiro
 
-1. Prefira o backup do Supabase (6.2), que restaura o banco como estava.
-2. Sem ele: crie um projeto novo, aplique as migrations (`npm run
-   db:pendentes -- --aplicar`) e baixe do R2 a pasta `backups/<id>/` da última
-   cópia. Cada arquivo é a lista de linhas de uma tabela, em JSON comprimido;
-   `auth.users` traz as contas sem senha. Não há botão para isto: recolocar as
-   linhas num banco vazio pede um script e **não foi ensaiado**.
+Todo dia, às 2h30 de Brasília, e antes de cada publicação, `deploy/copiar-banco.sh` tira uma cópia com `pg_dump`, confere que ela
+abre e guarda em `/var/lib/ortus/backup`, que só o `postgres` lê. Ficam todas por 14 dias e, daí até 30, só as de domingo e as de
+antes de publicar. Trazer uma de volta, primeiro num banco à parte: [`deploy/README.md`](../deploy/README.md).
 
-### 6.2 O backup do Supabase
-
-Segundo https://supabase.com/docs/guides/platform/backups (lida em
-18/11/2026):
-
-| Plano | Backup diário | Recuperação a um ponto no tempo (PITR) |
-|---|---|---|
-| Free | a página não lista backup para o Free; recomenda exportar com o CLI (`supabase db dump`) | não |
-| Pro | últimos 7 dias | complemento pago, 7, 14 ou 28 dias |
-| Team | últimos 14 dias | complemento pago, 7, 14 ou 28 dias |
-| Enterprise | até 30 dias | complemento pago, 7, 14 ou 28 dias |
-
-- Ligar o PITR desliga os backups diários.
-- O backup é só do banco: **não inclui os arquivos** guardados pelo Storage
-  (o banco guarda só os metadados deles).
-- Restaurar deixa o projeto fora do ar enquanto dura, e o tempo cresce com o
-  tamanho do banco. Restaurar com PITR substitui o estado atual: para não
-  perder o que foi feito depois, restaure num projeto novo.
-- A página traz o preço do PITR por período; consulte lá antes de contratar.
-
-O que conferir no painel (o plano deste projeto não está no repositório):
-
-1. O plano da organização (configurações da organização → cobrança;
-   **conferir** o nome do menu).
-2. **Database → Backups**: se aparece a lista de backups diários e de quantos
-   dias.
-3. **Database → Backups → Point in Time**: se o PITR está ligado e com quantos
-   dias.
-4. Se o plano for o Free: não há cópia do fornecedor, e a do Ortus (6.1) é a
-   única. Confira que ela vai para o R2 e exporte o banco de vez em quando pelo
-   CLI do Supabase (`supabase db dump`; **conferir** as opções em
-   https://supabase.com/docs/reference/cli). O arquivo tem o prontuário de
-   todas as clínicas: cifre (como na seção 17 do `docs/ORACLE.md`) e guarde
-   fora do repositório.
-5. Uma vez, restaure um backup num projeto de teste e confira que abre. Backup
-   que nunca foi restaurado não está provado.
+Perdeu a máquina? Instale o Ortus noutra, com o mesmo comando, e traga de volta a última cópia levada para fora. O arquivo tem o
+prontuário de todas as clínicas e o resumo das senhas: guarde cifrado e fora do repositório.
 
 ### 6.3 Arquivos e o que mora na VM
 
-- **R2:** o código apaga o objeto na hora (`DeleteObjectCommand`,
-  `lib/r2.ts`) e não liga versão nem replicação. A página de
+- **R2:** o código apaga o objeto na hora e não liga versão nem replicação. A página de
   compatibilidade S3 do R2 lista `PutBucketVersioning` como não implementado
   (**conferir** em https://developers.cloudflare.com/r2/api/s3/api/). Arquivo
-  apagado no R2 não volta, e nenhum backup do Supabase o cobre.
-- **Storage do Supabase** (arquivos antigos): também fora do backup do banco.
-- **VM:** variáveis, sessões do WhatsApp, certificado e configuração do Nginx
-  — `docs/ORACLE.md`, seção 17.
+  apagado no R2 não volta.
+- **Sem R2:** `/var/lib/ortus/arquivos`. Não entra nas cópias do banco: leve junto com elas para fora da máquina.
+- **O resto da VM:** `/etc/ortus` (variáveis e segredos; sem a `ORTUS_CHAVE_CIFRA` as credenciais guardadas não abrem),
+  `/var/lib/ortus` e as sessões do WhatsApp.
 
 ### 6.4 Por quanto tempo um dado apagado continua nas cópias
 
 | Onde | Até quando |
 |---|---|
 | Cópias do Ortus (R2, ou o próprio banco sem ele) | até 30 dias: é o prazo de todas, automáticas e feitas à mão. Sai antes se a conta de cópias encher ou se o dono excluir a cópia. Exceção: se as rotinas pararem, a mais nova fica até a próxima dar certo |
-| JSON baixado pela tela | para sempre, fora do alcance do sistema |
-| Backups diários do Supabase | 7 (Pro), 14 (Team) ou até 30 dias (Enterprise) depois do último backup que ainda continha o dado. Com as cópias do Ortus no R2, os dois prazos não se somam. Sem o R2 elas moram no banco e vão junto: some os 30 dias |
-| PITR | a janela contratada (7, 14 ou 28 dias), com a mesma ressalva |
-| R2 | sem versão: o objeto some quando é apagado. Mas o código não apaga os arquivos de paciente excluído (`docs/LGPD-INVENTARIO.md`, 7.2): eles ficam |
+| JSON baixado pela tela, ou cópia levada para outro lugar | para sempre, fora do alcance do sistema |
+| Cópias do banco inteiro | até 30 dias |
+| Arquivos (R2 ou disco) | sem versão: some quando é apagado. Mas o código não apaga os arquivos de paciente excluído (`docs/LGPD-INVENTARIO.md`, 7.2): eles ficam |
 | Computadores com o aplicativo | a exclusão viaja e apaga a linha local, mas a versão apagada é copiada para `sync_conflitos` (`docs/LGPD-INVENTARIO.md`, 7.2) |
 | `falhas_servidor` e `rotinas_execucoes` | 30 e 90 dias (limpeza do vigia). Não guardam dado pessoal |
-| Logs (journal da VM, logs da Vercel) | conforme a configuração de cada um (**conferir**) |
+| Journal da VM | conforme a configuração dela (**conferir**) |
 
 ---
 
@@ -623,7 +492,7 @@ Access), segundo https://developers.cloudflare.com/r2/pricing/ (página de
 | Saída para a internet | grátis | grátis |
 
 O armazenamento é a média dos picos diários no ciclo de 30 dias. O que o
-Ortus gasta de cada classe (`lib/r2.ts`):
+Ortus gasta de cada classe (`api/src/arquivos/r2.ts`):
 
 - **Classe A:** cada envio de arquivo (`PutObject`): dois por foto ou
   documento (a área de espera e o lugar definitivo) e um por parte da cópia de
@@ -636,23 +505,16 @@ Ortus gasta de cada classe (`lib/r2.ts`):
 
 ## 8. O que ficou para conferir
 
-1. **Produção:** se as migrations estão todas aplicadas (`npm run
-   db:pendentes`), se `CRON_SECRET`, `NEXT_PUBLIC_APP_URL`, `RESEND_*`,
-   `ORTUS_CHAVE_CIFRA`, as do R2 e `ALERTA_EMAILS` estão definidas e quem são os
-   donos da plataforma (são eles que recebem os alertas quando `ALERTA_EMAILS`
-   está vazia). O primeiro e-mail do vigia lista o que falta.
-2. **Plano do Supabase**, backup diário e PITR (6.2).
-3. **Plano da Vercel** (4.2) e se os 15 crons apareceram em Schedules → Cron
-   Jobs depois da publicação.
-4. **Plano da Resend:** quantos e-mails por dia ele permite. Lembretes,
+1. **E-mail e R2**, enquanto não estiverem configurados: o primeiro alerta do vigia lista o que falta.
+2. **Plano da Resend:** quantos e-mails por dia ele permite. Lembretes,
    cobranças, convites e alertas saem da mesma cota.
-5. **Monitor externo** apontado para `/api/saude`, e se o plano dele tem
+3. **Monitor externo** apontado para `/api/saude`, e se o plano dele tem
    palavra-chave (2.1).
-6. **Provado só fora da produção:** abertura, repetição, volta ao normal,
-   Resend fora e sem cota, duas execuções juntas, limpeza, cópia no R2 falhando
-   no meio, retomada, devolução com prévia e parte danificada foram provados
-   contra bancos e serviços de teste. O caminho de banco fora (3.3), o gateway
-   num servidor de verdade e uma cópia no R2 de verdade não foram executados.
+4. **Uma cópia fora da máquina**, e uma cópia trazida de volta num banco à parte
+   de tempos em tempos. Cópia que nunca foi aberta não está provada.
+5. **Provado só com serviços de teste:** Resend fora e sem cota, cópia no R2
+   falhando no meio, retomada. O gateway num servidor de verdade e uma cópia no
+   R2 de verdade não foram executados.
 
 ---
 
@@ -765,24 +627,22 @@ cancelar.
 
 ---
 
-## 10. Homologação (build de produção contra serviços falsos)
+## 10. Homologação (os serviços de mentira)
 
-Em produção (`NODE_ENV=production`) o site ignora as variáveis
+Em produção (`NODE_ENV=production`) a API ignora as variáveis
 `ORTUS_TESTE_URL_RESEND`, `ORTUS_TESTE_URL_R2`, `ORTUS_TESTE_URL_PAGAMENTO` e
 `ORTUS_TESTE_URL_GOOGLE` (com `ORTUS_TESTE_URL_GOOGLE_PUBLICA`, o endereço do
-consentimento que o navegador abre; o Google falso só atende Client ID que
-começa com `teste-`): um servidor publicado nunca troca o endereço da Resend, do R2 ou do Mercado
-Pago por descuido. Um servidor de homologação, que roda o build de produção
-contra serviços falsos, liga a exceção com as três juntas:
+consentimento que o navegador abre; o Google de mentira só atende Client ID que
+começa com `teste-`): um servidor publicado nunca troca o endereço da Resend, do
+R2 ou do Mercado Pago por descuido. Um servidor de homologação liga a exceção
+com as três juntas:
 
 | Variável | Valor | Para quê |
 |---|---|---|
-| `ORTUS_HOMOLOGACAO` | `1` | aceita as `ORTUS_TESTE_URL_*` no build de produção (`lib/servicosExternos.ts`) |
+| `ORTUS_HOMOLOGACAO` | `1` | aceita as `ORTUS_TESTE_URL_*` no build de produção (`api/src/comum/servicosExternos.ts`) |
 | `ORTUS_TESTE_URL_*` | endereço do serviço falso | e-mail, arquivos e pagamento vão para lá |
 | `MERCADOPAGO_ACEITAR_TESTE` | `1` | pagamento de teste cria a conta, como em produção faria o de verdade |
 
 Na produção de verdade, nenhuma das três existe no arquivo de ambiente.
 
-A demonstração da preparação do lançamento roda assim numa VPS (relatório,
-item 20): `https://ortus.trinityforce.duckdns.org`, com banco PGlite em
-memória e Supabase, R2, Resend e Mercado Pago falsos.
+A demonstração (`https://ortus.trinityforce.duckdns.org`) roda assim: veja `_ambiente-teste/vps/README.md`.

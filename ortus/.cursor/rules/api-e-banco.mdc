@@ -1,0 +1,41 @@
+---
+description: Onde fica o código do servidor e como falar com o banco
+alwaysApply: true
+---
+
+# API e banco
+
+O Ortus não usa Supabase nem ORM. O servidor é a API em `api/src` (NestJS), e o SQL é escrito à mão com `pg`.
+
+## Rota
+
+- Um módulo por assunto: o controller recebe o pedido, o service tem o SQL. Nada novo em `app/api`: lá só fica o que o aplicativo de Windows atende no próprio computador.
+- Recusa que a pessoa vai ler: `throw new Recusa(403, 'Você não tem acesso a esta clínica.')`.
+
+## SQL
+
+- Valor sempre por parâmetro (`$1`, `$2`). Nunca monte SQL com texto que veio da pessoa.
+- `banco.comoPessoa(pessoa, (db) => ...)` roda com o acesso de quem pediu: a RLS recorta a clínica. É o padrão.
+- `banco.linhas(...)`, `linha`, `executar` e `transacao` rodam como o servidor e passam por cima da RLS. Só depois de conferir quem pede, com o `ChamadorService`.
+- Duas gravações que só valem juntas vão na mesma transação.
+
+```ts
+// ❌ BAD — texto da pessoa dentro do SQL, e sem o recorte da clínica
+banco.linhas(`SELECT * FROM pacientes WHERE nome = '${nome}'`);
+
+// ✅ GOOD — com o acesso da pessoa, valor por parâmetro, só as colunas usadas
+banco.comoPessoa(pessoa, (db) => db.linhas('SELECT id, nome FROM pacientes WHERE nome = $1', [nome]));
+```
+
+## Tela
+
+- Tabela que também funciona sem internet: `dados.from(...)`, de `lib/local/consulta.ts`. É o mesmo código no site e no aplicativo.
+- O resto: `api.get` / `api.post`, de `lib/api.ts`.
+- Os dois devolvem `{ data, error }` e não lançam: confira o `error` antes de usar o `data`.
+- `dados.from` devolve no máximo 1000 linhas. Lista que pode passar disso usa `lib/paginar.ts`.
+
+## Mudança no banco
+
+- Uma migration nova em `banco/migrations`, que possa rodar duas vezes. A versão que está no ar tem de continuar funcionando com o banco já mudado.
+- Tabela nova: RLS ligada, policy por clínica e o `GRANT` mínimo.
+- Confira com `npm test` (acesso) e `npm run test:regras`.

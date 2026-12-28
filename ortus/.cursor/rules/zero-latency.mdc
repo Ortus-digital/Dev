@@ -5,7 +5,7 @@ alwaysApply: true
 
 # Zero Latency (fluidez obrigatória)
 
-O sistema precisa parecer instantâneo. Nunca bloqueie a casca da tela (sidebar, header, títulos, tabs) esperando Supabase. `loading = true` no mount **não** autoriza `return <Spinner />`.
+O sistema precisa parecer instantâneo. Nunca bloqueie a casca da tela (sidebar, header, títulos, tabs) esperando a API. `loading = true` no mount **não** autoriza `return <Spinner />`.
 
 ## Data fetching
 

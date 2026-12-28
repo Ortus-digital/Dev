@@ -29,22 +29,12 @@ Para quem toca o Ortus. O que as clínicas vão notar, como colocar no ar, o que
 
 ## 3. Colocar no ar
 
-Numa noite só, fora do horário de atendimento. Passo a passo em `docs/SEGURANCA.md`, 7.1; como voltar atrás, em 7.2; o que fazer semanas depois, em 7.3.
-
-1. Cópia do banco.
-2. `npm run db:conferir`: só lê, e diz em frases o que resolver antes.
-3. `npm run db:pendentes -- --aplicar`: aplica as cinco atualizações (`20261223` a `20261227`).
-4. Publicar o site.
-5. `npm run test:rls`, `npm run test:banco -- --copia` (de 5 a 10 minutos cada) e uma volta com uma conta de cada cargo.
-6. Aplicativo 0.2.0 (`desktop/README.md`, "Lançar uma versão").
-
-Se algo der errado, **volte o site, não o banco**.
+Feito em 27/12/2026, junto com a saída do Supabase: o banco novo já nasceu com as cinco atualizações (`20261223` a `20261227`).
+Publicar daqui em diante é um comando: [`deploy/README.md`](../deploy/README.md).
 
 ## 4. O que só vocês podem fazer
 
-**No servidor (Vercel ou VM), e publicar de novo depois:** `NEXT_PUBLIC_APP_URL`, `RESEND_API_KEY` e `RESEND_FROM_EMAIL` (domínio verificado), `ORTUS_CHAVE_CIFRA`, `CRON_SECRET`, as três do R2, `ALERTA_EMAILS` e os números de suporte. A aba **Operação** do painel lista o que faltar.
-
-**No Supabase:** fechar o cadastro público de contas; conferir os buckets privados e a cópia automática do banco.
+**No servidor** (`/etc/ortus/api.env` e `site.env`, veja `deploy/README.md`): `RESEND_API_KEY` e `RESEND_FROM_EMAIL` (domínio verificado), as três do R2, `ALERTA_EMAILS` e os números de suporte. A aba **Operação** do painel lista o que faltar.
 
 **No Mercado Pago:** credencial de produção e a assinatura do webhook. Depois, decidir quais clínicas de hoje passam a ser cobradas e por quanto: a tela mostra o mês e a data da primeira fatura antes de ligar.
 
@@ -76,6 +66,6 @@ Também esperam decisão: o cartão em branco no meio do Início (existe desde o
 
 ## 6. Como conferir
 
-- Com a pasta `.github` na raiz (seção 4), o GitHub roda a cada envio ao `main`: tipos, lint, regras, banco em Postgres 15 e 17, aplicativo, build e telas (`.github/workflows/testes.yml`).
+- Com a pasta `.github` na raiz (seção 4), o GitHub roda a cada envio ao `main`: tipos, lint, regras, API, banco nos Postgres 16 e 17, aplicativo, build e telas (`.github/workflows/testes.yml`).
 - No computador: `_ambiente-teste/README.md`. Tudo com serviços de mentira, sem tocar no banco real.
 - Dentro do sistema: a Ajuda diz o que cada tela faz. Quem mudar uma tela muda o texto na mesma entrega.

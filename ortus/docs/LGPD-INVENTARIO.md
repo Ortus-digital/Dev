@@ -21,8 +21,9 @@ painel do Supabase, fora das migrations — as colunas citadas vêm do espelho e
 `desktop/lib/esquema.cjs`. Em 23/12/2026 foram relidos os itens 2.1, 4.3, 5.4,
 6.6, 7.2, 9.1, 9.2, 11, 11.1, 12, 13.3, 13.8, 15.1 a 15.4, 16.5, 16.6 e 18.6
 (veja a atualização desse dia, no fim); as linhas citadas nos outros continuam
-sendo as de 18/11. Em 24/12/2026 foram revistos os pontos de segurança (última
-atualização, no fim).
+sendo as de 18/11. Em 24/12/2026 foram revistos os pontos de segurança. Em
+27/12/2026 o sistema saiu do Supabase e da Vercel: o banco, o login e os arquivos
+passaram a morar no servidor do Ortus, em São Paulo (última atualização, no fim).
 
 **Como ler.** Cada ponto traz **Lei** (o que se pede, em uma frase), **Hoje**
 (o estado — existe, parcial ou ausente — com a evidência em `arquivo:linha` ou
@@ -133,7 +134,7 @@ controlador.
 
 | Dado | Onde fica | Finalidade | Base legal provável |
 |---|---|---|---|
-| E-mail de login e senha | Supabase Auth (`auth.users`: e-mail, hash da senha, `user_metadata` com nome e cargo) | autenticar | art. 7º, V |
+| E-mail de login e senha | `auth.users` no banco do Ortus: e-mail, resumo da senha (bcrypt), nome e cargo; `auth.sessoes`: aparelhos com acesso e a data do último uso | autenticar | art. 7º, V |
 | Nome, cargo, nível, foto | `profissionais.nome`, `.cargo`, `.nivel_acesso`, `.is_super_admin`, `.foto_url` (arquivo `avatares/<user_id>/avatar.jpg`) | identificar na equipe; permissões; assinar evoluções | art. 7º, V |
 | Conselho e CRO | `profissionais.cro`, `.conselho`, `.numero_conselho`, `.uf_conselho`, `.especialidade`, `.bio` | identificação profissional em documentos | art. 7º, V; II se o conselho exigir — conferir |
 | CPF, telefone, e-mail de contato, sexo, endereço | `profissionais.cpf`, `.telefone`, `.email`, `.usuario_email`, `.sexo`, `.endereco`, `.cep`, `.cidade`, `.estado`, `.uf` | nenhuma tela atual grava nem lê | sem finalidade clara: candidato a eliminar (art. 6º, III) |
@@ -142,7 +143,7 @@ controlador.
 | Comissões | `comissoes_regras`, `comissoes_lancamentos` | remuneração | art. 7º, V |
 | Convites | `convites_equipe` (e-mail, nome, cargo, mensagem) | entrar em outra clínica | art. 7º, V ou IX |
 | Notificações | `notificacoes` | avisos do sistema | art. 7º, V |
-| Registros de uso | `audit_log`, `sync_exclusoes.usuario_id`, `armazenamento_envios.usuario_id`, logs do Supabase Auth | segurança e prestação de contas | art. 7º, II e IX; o Marco Civil da Internet pede guarda de registros de acesso — conferir |
+| Registros de uso | `audit_log`, `sync_exclusoes.usuario_id`, `armazenamento_envios.usuario_id`, `auth.sessoes` | segurança e prestação de contas | art. 7º, II e IX; o Marco Civil da Internet pede guarda de registros de acesso — conferir |
 | Sessão no aparelho | navegador (item 12); desktop (`sessao.json`, item 13) | manter o login | art. 7º, V |
 
 **Clínica (pessoa jurídica) e seu responsável** — controlador: Ortus.
@@ -167,7 +168,7 @@ controlador.
   tela atual grava nem usa — o cadastro antigo saiu como código morto
   (`docs/RELATORIO-LANCAMENTO.md:55`). Documentos antigos podem estar dentro
   do banco como `dataUrl`
-  (`supabase/migrations/20260730_ficha_relacional.sql:135-139`). Tabelas
+  (`banco/migrations/20260730_ficha_relacional.sql:135-139`). Tabelas
   legadas (`anamneses`, `anexos`, `prontuarios`, `audit_logs`) seguem no banco
   sem uso (`docs/RELATORIO-LANCAMENTO.md:94-97`).
 - **Mudar:** decidir o que é obrigatório de fato; contar linhas e apagar
@@ -178,8 +179,8 @@ controlador.
 ## 2. Dados sensíveis de saúde
 
 **Onde ficam.** No banco: as tabelas clínicas do item 1. Em arquivo: Cloudflare
-R2 (`ortus-privado` e `ortus-publico`, `lib/r2.ts:16-22`) ou, sem R2, Supabase
-Storage (`arquivos_ortus`, `avatars`). Em cópia: no navegador (12.3), no
+R2 (`ortus-privado` e `ortus-publico`) ou, sem R2, no disco do servidor
+(`api/src/arquivos`). Em cópia: no navegador (12.3), no
 computador da clínica (item 13), nos backups (item 15), nos arquivos
 exportados (6.1, 18.6) e no papel impresso. O isolamento entre clínicas está
 no 16.1.
@@ -189,7 +190,7 @@ no 16.1.
 - **Lei:** acesso só de quem precisa (art. 6º, III) como medida de segurança
   (art. 46).
 - **Hoje:** a permissão por módulo vale no banco
-  (`supabase/migrations/20261223_acesso.sql`): administrador passa sempre, os
+  (`banco/migrations/20261223_acesso.sql`): administrador passa sempre, os
   outros precisam do módulo marcado em Equipe na clínica do dado, e conta
   desligada não lê nem grava nada. Evolução, anamnese, documento e histórico do
   prontuário são de quem tem a Ficha do paciente. Documento e foto de HOF seguem a
@@ -216,8 +217,7 @@ no 16.1.
 - **Lei:** art. 46.
 - **Hoje:** ficam em bucket privado e só saem pelo Ortus depois de conferir
   login e vínculo com a clínica do paciente
-  (`lib/armazenamentoServidor.ts:28-42`, `74-80`, `390-396`;
-  `app/api/armazenamento/arquivo/route.ts:13-27`). Documento e foto de HOF
+  (`api/src/arquivos/arquivos.service.ts`). Documento e foto de HOF
   estão fora da lista de caminhos públicos (`lib/caminhosArquivo.ts:28-35`).
   O envio confere tipo, tamanho e os primeiros bytes
   (`lib/assinaturaArquivo.ts`) e a resposta sai com `no-store`.
@@ -233,8 +233,6 @@ no 16.1.
   (`hooks/useFotoPaciente.ts`). A rota pública responde 404 para foto de
   paciente. A foto do profissional continua pública (decisão do pedido). A
   foto é recomprimida sem EXIF (`lib/prepararFotoPaciente.ts`).
-- **Falta:** em produção, rodar `node scripts/mover-fotos-pacientes.mjs` e
-  depois `--aplicar` para tirar as fotos antigas do bucket público.
 
 ---
 
@@ -289,7 +287,7 @@ no 16.1.
   (`app/primeiro-acesso/page.tsx:60`, `160-172`), mas nada é gravado: só
   `precisa_trocar_senha = false` (`:70-72`). Sem data, versão ou autor.
   Quem já existia em 14/05 nunca passou pela tela
-  (`supabase/migrations/20260514_equipe_onboarding.sql:13`). `/login`,
+  (`banco/migrations/20260514_equipe_onboarding.sql:13`). `/login`,
   `/cadastro` e `/checkout` não mostram os textos.
 - **Mudar:** tabela de aceites (usuário, documento, versão, data); pedir de
   novo quando a versão mudar; link no login.
@@ -315,7 +313,7 @@ no 16.1.
   (art. 18; art. 8º, §5º).
 - **Hoje:** não há campo "não enviar" no paciente nem nas rotinas. O lembrete
   por e-mail e SMS vai para toda consulta do dia seguinte que tenha contato
-  (`lib/lembretesServidor.ts`); a clínica liga e desliga cada canal para todos
+  (`api/src/lembretes/lembretes.service.ts`); a clínica liga e desliga cada canal para todos
   em Configurações → Comunicação. As automações de WhatsApp —
   confirmação, lembrete, pós-consulta, aniversário e "retorno" depois de N
   meses — vão para todo paciente com telefone
@@ -324,7 +322,7 @@ no 16.1.
   consentimento. A mensagem não diz como sair. A Política joga o
   consentimento para a clínica (`app/privacidade/page.tsx:42`).
 - **Mudar:** preferência por paciente e por canal (lembrete; relacionamento),
-  respeitada em `lembretesServidor`, no serviço de WhatsApp e nos botões de
+  respeitada em `api/src/lembretes`, no serviço de WhatsApp e nos botões de
   contato; origem e data registradas (4.2); aviso ao ligar aniversário e
   retorno; texto de saída nessas mensagens.
 
@@ -403,8 +401,7 @@ no 16.1.
 
 | Afirmação | Onde | O que o código mostra |
 |---|---|---|
-| Servidores "nos Estados Unidos" | `privacidade:57` | os docs do repositório usam pooler `sa-east-1` (`supabase/README.md:8`); conferir no painel |
-| "Cláusulas contratuais padrão firmadas com a AWS e Supabase" e país "com grau de proteção adequado" | `privacidade:60-61` | nenhum contrato no repositório; não afirmar adequação sem decisão que a sustente |
+| "Cláusulas contratuais padrão firmadas com esses provedores" e país "com grau de proteção adequado" | `privacidade:60-61` | nenhum contrato no repositório; não afirmar adequação sem decisão que a sustente |
 | Transferência amparada no "art. 33, III" | `privacidade:62` | o inciso citado não parece ser o de execução de contrato — conferir |
 | "logs de acesso (IP, horário, ações, user-agent)" | `privacidade:32` | a trilha guarda ação, autor e horário (9.1) |
 | Portabilidade pelo "Exportar Prontuário (LGPD)" | `privacidade:77`; `termos:67` | o prontuário de um paciente sai inteiro, menos os arquivos; não há a exportação integral da clínica (6.1, 6.6) |
@@ -472,7 +469,7 @@ no 16.1.
   que a lei manda guardar — caso do prontuário).
 - **Hoje:** nenhuma tela apaga paciente: não há exclusão em `pacientes` em
   `app/`, `components/` ou `lib/`. O banco permite ao administrador
-  (`supabase/migrations/20261114_seguranca_total.sql:223-224`). Também não
+  (`banco/migrations/20261114_seguranca_total.sql:223-224`). Também não
   há "bloquear" ou "arquivar" para quando não se pode apagar por causa do
   prazo de guarda. O que sobraria se apagasse está no 7.2.
 - **Mudar:** fluxo na ficha: registrar o pedido, conferir o prazo de guarda
@@ -511,7 +508,7 @@ no 16.1.
   clínicas juntas: não servem de exportação. Não há exportação do prontuário
   completo nem exclusão da clínica pelo cliente; o painel SaaS apaga filial, não
   a matriz, e sem tratar arquivos
-  (`supabase/migrations/20261114_saas_clinicas.sql:107-135`).
+  (`banco/migrations/20261114_saas_clinicas.sql:107-135`).
 - **Mudar:** (1) "Exportar dados da clínica": pacote por clínica, com tabelas
   e arquivos, gerado no servidor, registrado e com link de vida curta;
   (2) "Encerrar conta", com carência e rotina de eliminação por clínica
@@ -555,7 +552,7 @@ no 16.1.
   registro", não impede apagar antes, não avisa quando vence e não tem
   descarte programado. Evolução, anamnese e documento
   emitido não se apagam um a um: cancelam-se com o motivo, e o que foi corrigido
-  fica no histórico (`supabase/migrations/20261224_prontuario.sql`). Os Termos mandam a clínica "manter uma
+  fica no histórico (`banco/migrations/20261224_prontuario.sql`). Os Termos mandam a clínica "manter uma
   cópia" (`app/termos/page.tsx:30`) sem que exista exportação completa (6.6).
 - **Mudar:** parâmetro de retenção por clínica; "último registro" por
   paciente; bloqueio ou aviso na exclusão; relatório de prontuários vencidos;
@@ -568,15 +565,15 @@ no 16.1.
   das telas, 6.3):
   - **Apaga em cascata:** `paciente_tratamentos`, `paciente_anamneses`,
     `paciente_documentos`, `paciente_evolucoes`
-    (`supabase/migrations/20260730_ficha_relacional.sql:10`, `26`, `40`,
+    (`banco/migrations/20260730_ficha_relacional.sql:10`, `26`, `40`,
     `52`), `paciente_debitos` e `anamnese_links`
-    (`supabase/migrations/20260804_alteracoes_03_08.sql:10`, `26`).
+    (`banco/migrations/20260804_alteracoes_03_08.sql:10`, `26`).
   - **Fica, só sem o vínculo:** `whatsapp_agendadas` e `whatsapp_envios`
     continuam com nome, telefone e texto
-    (`supabase/migrations/20261031_whatsapp.sql:17-20`, `48-51`); `tarefas`
+    (`banco/migrations/20261031_whatsapp.sql:17-20`, `48-51`); `tarefas`
     e `comissoes_lancamentos` ficam com a descrição
-    (`supabase/migrations/20260601_tarefas.sql:15`;
-    `supabase/migrations/20260601_comissoes.sql:29`); `kanban_cartoes`
+    (`banco/migrations/20260601_tarefas.sql:15`;
+    `banco/migrations/20260601_comissoes.sql:29`); `kanban_cartoes`
     guarda cópia do nome.
   - **Não tem ligação nenhuma:** `whatsapp_mensagens` (conversa por
     telefone), `audit_log` (id do paciente), `sync_exclusoes`.
@@ -604,7 +601,7 @@ no 16.1.
   prazo nem exclusão por clínica. A cobrança em construção vai no sentido
   contrário: os modelos de e-mail de fatura atrasada e de acesso bloqueado
   avisam que nada é apagado quando o acesso é bloqueado
-  (`lib/emailModelos.ts`, `emailFaturaAtrasada` e `emailAcessoBloqueado`).
+  (`api/src/email/modelos.ts`, `emailFaturaAtrasada` e `emailAcessoBloqueado`).
   Bloquear o acesso sem deixar exportar impede a clínica de cumprir os
   deveres dela com o paciente.
 - **Mudar:** decidir a regra (quem guarda o prontuário depois do contrato) e
@@ -616,9 +613,9 @@ no 16.1.
 - **Lei:** guardar pelo tempo necessário à finalidade (art. 6º, III;
   art. 15).
 - **Hoje:** com prazo — `armazenamento_envios`, 40 dias
-  (`supabase/migrations/20261031_seguranca_geral.sql:429`);
+  (`banco/migrations/20261031_seguranca_geral.sql:429`);
   `falhas_servidor`, 30 dias, e `rotinas_execucoes`, 90 dias (limpeza do
-  vigia, `lib/vigia.ts`); log do
+  vigia, `api/src/saude/vigia.service.ts`); log do
   desktop, 2 MB mais um arquivo anterior (`desktop/lib/log.cjs:10-15`). Sem
   prazo — `audit_log`, `notificacoes` (somem da tela ao expirar, mas não são
   apagadas: `hooks/useInboxCounts.ts:28`), `anamnese_links` usados ou
@@ -678,11 +675,11 @@ no 16.1.
 - **Lei:** art. 37.
 - **Hoje:** o gatilho `auditar_saas` grava antes e depois de toda mudança em
   `redes`, `faturas` e `convites_equipe`
-  (`supabase/migrations/20261114_saas_auditoria.sql:15-71`). Desde
+  (`banco/migrations/20261114_saas_auditoria.sql:15-71`). Desde
   `20261223_acesso`, o banco registra também vínculo com a clínica, permissão
   de módulo, nível de acesso, conta desligada e troca de unidade do paciente;
   autor e hora são do banco. Fazer, baixar, devolver e excluir cópia de
-  segurança ficam na trilha (`app/api/backup/route.ts`), e criar ou apagar
+  segurança ficam na trilha (`api/src/backup`), e criar ou apagar
   clínica pelo painel também, com o nome de quem fez.
 - **Mudar:** incluir as mudanças de cadastro em `clinicas` (nome, CNPJ,
   contato).
@@ -692,8 +689,8 @@ no 16.1.
 - **Lei:** art. 37.
 - **Hoje:** `sync_exclusoes` guarda tabela, id, clínica, usuário e data de
   cada exclusão nas tabelas sincronizadas
-  (`supabase/migrations/20261118_sync_multimaquina.sql:32-39`, `61-92`;
-  `supabase/migrations/20261119_offline_completo.sql:63-110`). Foi feito para
+  (`banco/migrations/20261118_sync_multimaquina.sql:32-39`, `61-92`;
+  `banco/migrations/20261119_offline_completo.sql:63-110`). Foi feito para
   sincronizar, mas serve de prova de quem apagou o quê. Não tem tela nem
   prazo.
 - **Mudar:** aproveitar como parte da trilha (9.1) e dar prazo (7.4).
@@ -729,7 +726,7 @@ no 16.1.
   `app/termos/page.tsx:39`). Não há roteiro, responsáveis, critério de
   gravidade, modelo de aviso nem lista de contatos de emergência das clínicas
   (existe `redes.contato_email`,
-  `supabase/migrations/20261114_saas_painel.sql:24-26`). Dois casos em que
+  `banco/migrations/20261114_saas_painel.sql:24-26`). Dois casos em que
   quem tem de agir é a clínica, e hoje ela não seria orientada: computador
   roubado (13.1) e WhatsApp da clínica tomado por terceiro (13.6).
 - **Mudar:** plano escrito (quem decide, em quanto tempo, o que comunicar a
@@ -742,10 +739,10 @@ no 16.1.
 - **Hoje**, em construção no dia da leitura: registro de falhas do servidor
   sem dado pessoal (`lib/registro.ts`), tabelas `falhas_servidor`,
   `rotinas_execucoes` e `alertas_operacao`
-  (`supabase/migrations/20261122_operacao.sql`) e batimento das rotinas
+  (`banco/migrations/20261122_operacao.sql`) e batimento das rotinas
   (`lib/rotinas.ts`); a rota `/api/saude` e o vigia existem
   (`docs/OPERACAO.md`). Isso cuida de o sistema estar no ar. A
-  retenção dos logs do Supabase e da hospedagem depende do plano.
+  retenção do journal do servidor depende da configuração dele.
 - **Falta:** alertas de segurança em cima da trilha (9.1): entrada fora do comum,
   exportação em massa, acesso do suporte, cópia baixada, novo dono da plataforma.
   Guardar logs de autenticação por prazo definido; rever de tempos em tempos quem
@@ -765,26 +762,23 @@ no 16.1.
 
 | Serviço | Que dado vai | Onde processa | No código | Contrato ou cláusula |
 |---|---|---|---|---|
-| Supabase (Auth, Postgres, Storage) | tudo: prontuário, contas (e-mail, hash de senha), arquivos antigos e, sem o R2, as cópias de segurança | **conferir**: os docs do repositório mostram pooler `aws-1-sa-east-1`, São Paulo (`supabase/README.md:8`); a Política diz EUA (`app/privacidade/page.tsx:57`) | `lib/supabase.ts`, `lib/supabaseAdmin.ts`, `desktop/lib/sync.cjs` | nenhum no repositório; a Política diz que existe |
-| Cloudflare R2 | fotos de perfil e de HOF, documentos de paciente, logos e a **cópia de segurança do banco inteiro** (pasta `backups/` do bucket privado, comprimida e sem as senhas) | o endereço usado não fixa jurisdição (`lib/r2.ts:36-37`); o local depende de como o bucket foi criado — conferir no painel | `lib/r2.ts`, `lib/armazenamentoServidor.ts`, `lib/backupServidor.ts` | citado; contrato não verificável |
-| Vercel (hoje) | o que passa pelas rotas `/api/*` (arquivo privado em trânsito, anamnese pública, lembretes), endereço das requisições (18.4), IP | `vercel.json` não fixa região; o padrão costuma ser EUA — conferir | `vercel.json` | citado; contrato não verificável |
-| Máquina virtual (Oracle Cloud, depois) | o mesmo, mais o serviço de WhatsApp em nuvem | a região não aparece no repositório — conferir | em construção: "VM" em comentário (`lib/registro.ts:13`) e a pasta `deploy/oracle/`, que surgiu durante a leitura | escolher região no Brasil e contrato |
-| Resend (e-mail) | e-mail do destinatário; no lembrete, primeiro nome, data, hora e nome da clínica; em convites e avisos de conta, nome e clínica | empresa dos EUA — conferir | `lib/email.ts:89`; `lib/lembretesServidor.ts`; `app/api/convites/notificar/route.ts`; `app/api/admin/criar-usuario/route.ts` | citado; contrato não verificável |
-| Twilio (SMS, opcional) | telefone do paciente e texto do lembrete | empresa dos EUA — conferir | `lib/sms.ts` | citado; contrato não verificável |
+| Oracle Cloud (máquina virtual: site, API, Postgres e, sem o R2, arquivos e cópias) | tudo: prontuário, contas (e-mail, resumo da senha), arquivos, IP de quem acessa e, quando ligado, o serviço de WhatsApp | Brasil, região de São Paulo | `deploy/`, `api/` | contrato da conta na Oracle: **conferir** o anexo de tratamento de dados |
+| Cloudflare R2 | fotos de perfil e de HOF, documentos de paciente, logos e a **cópia de segurança do banco inteiro** (pasta `backups/` do bucket privado, comprimida e sem as senhas) | o endereço usado não fixa jurisdição; o local depende de como o bucket foi criado — conferir no painel | `api/src/arquivos`, `api/src/backup` | citado; contrato não verificável |
+| Resend (e-mail) | e-mail do destinatário; no lembrete, primeiro nome, data, hora e nome da clínica; em convites e avisos de conta, nome e clínica | empresa dos EUA — conferir | `api/src/email`; `api/src/lembretes`; `api/src/equipe` | citado; contrato não verificável |
+| Twilio (SMS, opcional) | telefone do paciente e texto do lembrete | empresa dos EUA — conferir | `api/src/lembretes/sms.ts` | citado; contrato não verificável |
 | WhatsApp / Meta | número e nome dos contatos, todo o conteúdo das conversas, mídias | Meta, fora do Brasil | `services/whatsapp/server.mjs`, com `whatsapp-web.js` (automação do WhatsApp Web, não é a API oficial); links `wa.me` (`lib/comunicacao.ts:165`; `app/dashboard/page.tsx:203`) | a conta é da clínica; o Ortus não tem contrato com a Meta — avaliar com advogado |
-| Mercado Pago (pagamento da assinatura) | nome e e-mail de quem paga, valor e referência da compra ou da fatura; o cartão é digitado na página dele | conferir | `lib/pagamentos/mercadopago.ts` | citado; conferir o contrato de adesão |
-| E-mails de conta do Supabase Auth | e-mail do usuário, links de confirmação e de senha | conforme o servidor de e-mail configurado no painel | configuração de painel | conferir |
-| Google Agenda (opcional, por profissional) | por consulta do profissional que ligou a própria agenda: primeiro nome do paciente, tipo da consulta, data, hora e duração. Do Google vêm só início e fim dos compromissos dele | Google, fora do Brasil | `lib/googleAgenda.ts` (`montarEvento`); `components/google/SecaoGoogleAgenda.tsx` | a conta Google é do profissional, que autoriza no consentimento; citar na Política e na lista de suboperadores |
+| Mercado Pago (pagamento da assinatura) | nome e e-mail de quem paga, valor e referência da compra ou da fatura; o cartão é digitado na página dele | conferir | `api/src/assinaturas` | citado; conferir o contrato de adesão |
+| Google Agenda (opcional, por profissional) | por consulta do profissional que ligou a própria agenda: primeiro nome do paciente, tipo da consulta, data, hora e duração. Do Google vêm só início e fim dos compromissos dele | Google, fora do Brasil | `api/src/google`; `components/google/SecaoGoogleAgenda.tsx` | a conta Google é do profissional, que autoriza no consentimento; citar na Política e na lista de suboperadores |
 | Google Fonts | IP e navegador de quem **imprime** um documento | Google | fontes do sistema: **servidas pelo próprio site** — `next/font/google` baixa na compilação (`app/layout.tsx:3`; os arquivos aparecem em `.next/dev/static/media/*.woff2`). Impressão: `@import` direto do Google (`lib/printDocument.ts:18`) | — |
 | YouTube (domínio "nocookie") | IP e navegador do profissional que abre um tutorial | Google | `app/ajuda/tutoriais/page.tsx:80` | — |
 | ViaCEP | CEP digitado (de paciente ou de clínica) e IP de quem digita | Brasil | `app/pacientes/[id]/page.tsx:2702`; `components/PatientActionModal.tsx:347`; `app/configuracoes/page.tsx:552`; `components/saas/ModalClinica.tsx:97`; `components/saas/ModalNovoCliente.tsx:148` | — |
-| GitHub Actions | nenhum dado pessoal (só a chave anônima, que é pública) | — | `.github/workflows/desktop-windows.yml` | — |
+| GitHub Actions | nenhum dado pessoal | — | `.github/workflows/desktop-windows.yml` | — |
 
 ### 11.1 Lista de fornecedores e contratos — **parcial** · esforço médio
 
 - **Lei:** o titular tem direito de saber com quem o dado é compartilhado
   (art. 9º; art. 18), e o operador responde pelos suboperadores que escolhe.
-- **Hoje:** Política e Termos citam Supabase, Vercel, Cloudflare R2, Resend,
+- **Hoje:** Política e Termos citam Oracle Cloud, Cloudflare R2, Resend,
   Mercado Pago, Twilio, WhatsApp e Google Agenda (`app/privacidade/page.tsx`,
   item 11; `app/termos/page.tsx`, cláusula 12), cada um com o que recebe. O
   texto novo espera a aprovação do dono. Nenhum contrato está no repositório.
@@ -800,9 +794,8 @@ no 16.1.
 - **Hoje:** a Política invoca três fundamentos de uma vez
   (`app/privacidade/page.tsx:58-62`). Nenhum contrato, aditivo ou avaliação
   está no repositório.
-- **Mudar:** decidir por fornecedor — manter no Brasil (Supabase em
-  `sa-east-1`, máquina virtual no Brasil, R2 com jurisdição, se houver) ou
-  documentar a hipótese; informar na Política e ao controlador.
+- **Mudar:** o banco e o sistema já estão no Brasil. Decidir para os outros
+  fornecedores: R2 com jurisdição, se houver, ou documentar a hipótese; informar na Política e ao controlador.
 
 ### 11.3 Chamadas do navegador a terceiros — **parcial** · esforço pequeno
 
@@ -824,7 +817,7 @@ no 16.1.
 |---|---|---|---|---|
 | cookie | `ortus_auth` | `1` (marca de "logado") | 7 dias | sim |
 | cookie | `ortus_modules` | módulos liberados, ou `*` | 7 dias | sim |
-| `localStorage` | `sb-<projeto>-auth-token` | sessão do Supabase: token de acesso, token de renovação, id e e-mail | até sair ou a renovação vencer | sim |
+| `localStorage` | `ortus_sessao` | o login: passe de uma hora, chave de renovação, id e e-mail | até sair, ou 60 dias sem uso | sim |
 | `localStorage` | `ortus_clinica_id`, `ortus_clinics_cache` | clínica ativa; lista de clínicas (id, nome, endereço, rede) | até sair | sim |
 | `localStorage` e `sessionStorage` | `ortus:profile:v1` | nome, cargo, nível, foto, se é super-admin | até sair | sim |
 | `localStorage` | `ortus_login_email` | e-mail digitado no login (opção marcada por padrão) | sem prazo | **não** |
@@ -835,7 +828,7 @@ no 16.1.
 | `sessionStorage` | `ortus:dashboard` | a agenda do dia, com nome e telefone dos pacientes | até fechar a aba | sim |
 | `sessionStorage` | `ortus:tarefas:v1`, `ortus:equipe:v1`, `ortus:equipe:convites:v1`, `ortus:equipe:comissoes:v2`, `ortus:relatorios:v2`, `ortus:tratamentos:v2`, `ortus:proteses-board` | tarefas (com nome e telefone de paciente), equipe, convites, comissões, relatórios, catálogo, cartões de prótese | até fechar a aba | sim |
 
-Evidência: `lib/authCookies.ts`, `lib/supabase.ts`, `lib/sessao.ts`,
+Evidência: `lib/authCookies.ts`, `lib/login.ts`, `lib/sessao.ts`,
 `lib/profileSession.ts`, `lib/listaPacientes.ts`, `lib/routeListCache.ts`,
 `lib/anamnese.ts` e `components/CookieBanner.tsx`.
 
@@ -857,7 +850,7 @@ Evidência: `lib/authCookies.ts`, `lib/supabase.ts`, `lib/sessao.ts`,
 ### 12.2 O que some no logout — **existe** · esforço pequeno (ajuste)
 
 - **Lei:** art. 46.
-- **Hoje:** sair derruba a sessão do Supabase e apaga cookies, perfil, clínica,
+- **Hoje:** sair encerra a sessão no servidor e apaga cookies, perfil, clínica,
   modelos de anamnese e todo o `sessionStorage` (`lib/sessao.ts`). Ficam o e-mail
   lembrado, a escolha do banner e preferências de tela. No desktop, ver 13.4.
 - **Mudar:** decidir se o e-mail lembrado também sai (18.1).
@@ -874,9 +867,9 @@ Evidência: `lib/authCookies.ts`, `lib/supabase.ts`, `lib/sessao.ts`,
 
 - **Lei:** art. 46.
 - **Hoje:** `ortus_auth` e `ortus_modules` são conveniência de tela: servem para
-  mostrar o menu certo sem esperar o banco. Quem protege o dado é o login do
-  Supabase com as regras do banco, que conferem a clínica e o módulo em cada
-  leitura e gravação (2.1).
+  mostrar o menu certo sem esperar o banco. Quem protege o dado é o login, com
+  as regras do banco, que conferem a clínica e o módulo em cada leitura e
+  gravação (2.1).
 - **Mudar:** marcar os dois como `Secure`.
 
 ---
@@ -1022,8 +1015,8 @@ Evidência: `lib/authCookies.ts`, `lib/supabase.ts`, `lib/sessao.ts`,
 
 - **Lei:** proteger contra perda e destruição (art. 46) sem guardar além do
   necessário (art. 6º, III).
-- **Hoje** (`lib/backupServidor.ts`;
-  `supabase/migrations/20261227_backup.sql`; passo a passo em
+- **Hoje** (`api/src/backup/backup.service.ts`;
+  `banco/migrations/20261227_backup.sql`; passo a passo em
   `docs/OPERACAO.md`, 6.1):
   - uma por dia, feita pelo agendador, com **todas as tabelas de todas as
     clínicas** no mesmo instante, mais as contas de acesso sem a senha. Não
@@ -1067,15 +1060,13 @@ Evidência: `lib/authCookies.ts`, `lib/supabase.ts`, `lib/sessao.ts`,
   devolução para não oferecer esses pacientes; regra escrita para o arquivo
   baixado.
 
-### 15.4 Backup do fornecedor (Supabase) e dos arquivos — **não verificável pelo código**
+### 15.4 Cópia do banco inteiro e dos arquivos — **parcial** · esforço pequeno
 
 - **Lei:** art. 46.
-- **Hoje:** não aparece no código. Backup diário e recuperação a um ponto no
-  tempo dependem do plano contratado e da configuração do projeto; os
-  arquivos no R2 não têm versão nem cópia configurada pelo código.
-- **Conferir no painel:** plano, retenção em dias, recuperação a um ponto no
-  tempo ligada ou não, onde ficam as cópias; no R2, versão e replicação.
-  Esses prazos entram na conta do 15.3.
+- **Hoje:** uma cópia por dia do banco inteiro, em arquivo, no próprio servidor, por até 30 dias
+  (`deploy/copiar-banco.sh`). Os arquivos no R2 não têm versão nem cópia configurada pelo código; sem o R2, moram no disco do
+  servidor.
+- **Falta:** levar cópias, cifradas, para fora da máquina, de forma automática; ensaiar a volta de tempos em tempos.
 
 ---
 
@@ -1096,11 +1087,11 @@ Evidência: `lib/authCookies.ts`, `lib/supabase.ts`, `lib/sessao.ts`,
 
 - **Lei:** art. 46.
 - **Hoje:** buckets privados
-  (`supabase/migrations/20261114_seguranca_total.sql:608-610`); as rotas
+  (`banco/migrations/20261114_seguranca_total.sql:608-610`); as rotas
   `/api/*` validam o token no servidor e reconferem o vínculo
-  (`lib/chamadorApi.ts:14-28`; `lib/armazenamentoServidor.ts:28-42`); envio
+  (`api/src/login/login.guard.ts`; `api/src/chamador`); envio
   de arquivo com link de 60 segundos, tipo, tamanho, conteúdo e cota
-  (`lib/r2.ts:61-75`; `lib/assinaturaArquivo.ts`); cabeçalhos `nosniff`,
+  (`api/src/arquivos`; `lib/assinaturaArquivo.ts`); cabeçalhos `nosniff`,
   `SAMEORIGIN`, `Referrer-Policy`, HSTS e `Permissions-Policy`
   (`next.config.ts:8-15`); rotina de lembretes fechada por segredo
   (`lib/rotinas.ts:20-29`); chave de serviço fora do desktop.
@@ -1111,8 +1102,8 @@ Evidência: `lib/authCookies.ts`, `lib/supabase.ts`, `lib/sessao.ts`,
 - **Lei:** art. 46 — medida esperada para dado de saúde.
 - **Hoje:** a entrada é por e-mail e senha, e os Termos falam em "multi-fator quando
   disponível" (5.4).
-- **Falta:** segundo fator do Supabase Auth, obrigatório para o dono da plataforma e
-  para administrador de clínica.
+- **Falta:** segundo fator, obrigatório para o dono da plataforma e para
+  administrador de clínica.
 
 ### 16.4 Senha e recuperação — **parcial** · esforço pequeno
 
@@ -1222,7 +1213,7 @@ Evidência: `lib/authCookies.ts`, `lib/supabase.ts`, `lib/sessao.ts`,
 - **Lei:** necessidade (art. 6º, III); e-mail, SMS e WhatsApp saem do
   controle da clínica.
 - **Hoje:** os modelos padrão levam primeiro nome, data, hora e nome da
-  clínica (`lib/configDefaults.ts:41-115`; `lib/lembretesServidor.ts:193-199`)
+  clínica (`lib/configDefaults.ts:41-115`; `api/src/lembretes/lembretes.service.ts:193-199`)
   — um mínimo razoável. Mas a variável `procedimento` está disponível nas
   automações de WhatsApp (`lib/whatsappAutomacoes.ts:51`;
   `services/whatsapp/server.mjs:1092`) e os modelos são livres, sem aviso
@@ -1236,7 +1227,7 @@ Evidência: `lib/authCookies.ts`, `lib/supabase.ts`, `lib/sessao.ts`,
 
 - **Lei:** finalidade, necessidade e transparência (art. 6º; art. 9º).
 - **Hoje:** no desktop, as mensagens do WhatsApp conectado ficam em
-  `whatsapp_mensagens`, com texto, nome e telefone, e sobem para o Supabase como cópia
+  `whatsapp_mensagens`, com texto, nome e telefone, e sobem para o servidor como cópia
   de segurança. Lê quem tem Agenda ou Ficha do paciente naquela clínica. Na versão em
   nuvem as mensagens ficam só em memória.
 - **Mudar:** decidir se o histórico precisa ir para a nuvem; guardar só conversa de
@@ -1281,17 +1272,12 @@ Evidência: `lib/authCookies.ts`, `lib/supabase.ts`, `lib/sessao.ts`,
   se `pacientes.rg` existe (o CSV de pacientes pede essa coluna); o que há de
   fato nas colunas de CPF e endereço de `profissionais`; quantas linhas têm
   as tabelas legadas; os gatilhos de notificação criados fora das migrations.
-- **Supabase:** região do projeto, plano, backup diário e recuperação a um
-  ponto no tempo (e por quantos dias), criptografia em repouso, retenção de
-  logs, configuração do Auth (tamanho mínimo de senha, senha vazada, segundo
-  fator, duração de sessão, confirmação de e-mail, servidor de e-mail).
 - **Cloudflare R2:** onde os buckets estão, se o público tem domínio aberto
   (`R2_PUBLIC_URL`), versão e logs.
-- **Hospedagem:** região das funções na Vercel, retenção de logs, quem tem
-  acesso ao projeto; a máquina virtual futura (região, disco cifrado, quem
-  acessa); onde roda o serviço de WhatsApp em nuvem.
-- **Contratos e documentos:** contrato de tratamento de dados com Supabase,
-  Cloudflare, Vercel, Resend, Twilio e o provedor de pagamento;
+- **Hospedagem:** retenção do journal, quem tem acesso à máquina virtual e à
+  conta da Oracle, e se as cópias do banco são levadas para fora dela.
+- **Contratos e documentos:** contrato de tratamento de dados com Oracle,
+  Cloudflare, Resend, Twilio e o provedor de pagamento;
   cláusulas-padrão; o relatório de impacto citado na Política; quem é o
   encarregado; CNPJ e endereço da Recode Systems; se as caixas
   `privacidade@` e `suporte@` existem e são lidas.
@@ -1499,3 +1485,14 @@ corrigir o que já não era verdade.
 
 **Dado novo no mapa (1.1):** `lembretes_agenda.lote`, o resumo do lote de e-mails em
 que o lembrete saiu. É um código, sem nome nem endereço, e só o servidor lê.
+
+---
+
+## Atualização de 27/12/2026 — o sistema saiu do Supabase e da Vercel
+
+- **Onde o dado mora.** Banco, login, site e API passaram para uma máquina virtual da Oracle Cloud em São Paulo. O item 5.4
+  perdeu a afirmação dos servidores nos Estados Unidos: a Política (cláusula 6) e os Termos (cláusula 12) já dizem Brasil.
+- **Login próprio** (`docs/SEGURANCA.md`, 2.3): senha em bcrypt, sessão por aparelho em `auth.sessoes`, encerrada ao sair, ao trocar
+  a senha e depois de 60 dias sem uso. O segundo fator (16.3) continua faltando.
+- **Cópias.** Deixou de existir a cópia do fornecedor. Há a do Ortus (15.1) e a do banco inteiro (15.4), as duas por até 30 dias.
+- **Fornecedores.** Saem Supabase e Vercel da lista de suboperadores (11); entra a Oracle, que já constava como futura.

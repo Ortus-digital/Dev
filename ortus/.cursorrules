@@ -7,10 +7,11 @@ O sistema é Multi-Tenant (múltiplas clínicas no mesmo banco de dados) e possu
 - Biblioteca UI: React
 - Linguagem: TypeScript (Tipagem Estrita obrigatória)
 - Estilização: Tailwind CSS
-- Banco de Dados / Auth: Supabase (PostgreSQL)
+- API: NestJS, em `api/`, com SQL escrito à mão pela biblioteca `pg` (sem ORM)
+- Banco de Dados: PostgreSQL, com RLS. Login próprio (`lib/login.ts` nas telas, `api/src/login` na API)
 
 # Arquitetura e Regras de Negócio (Multi-Tenant)
-- TODO dado inserido ou lido do Supabase DEVE estar vinculado ao `clinica_id` atual, exceto em operações globais do Super Admin.
+- TODO dado inserido ou lido do banco DEVE estar vinculado ao `clinica_id` atual, exceto em operações globais do Super Admin.
 - Utilize o `ClinicaContext` (ou o hook apropriado) para recuperar o ID da clínica ativa no frontend.
 - Todas as rotas de páginas protegidas devem estar configuradas no `components/AuthGuard.tsx` respeitando o nível de permissão do usuário.
 
@@ -20,8 +21,9 @@ O sistema é Multi-Tenant (múltiplas clínicas no mesmo banco de dados) e possu
 - Mantenha o código limpo, modular e DRY. Reutilize componentes da pasta `components/ui/` (ex: `CustomAlert.tsx`, `CustomSelect.tsx`, `Tabs.tsx`).
 - Em formulários, extraia blocos complexos para a pasta `components/forms/`.
 
-# Banco de Dados e Integração (Supabase)
-- OBRIGATÓRIO: Envolva todas as chamadas assíncronas do Supabase em blocos `try/catch`.
+# API e Banco de Dados
+- O projeto não usa Supabase. Como escrever rota, SQL e migration: `.cursor/rules/api-e-banco.mdc`.
+- OBRIGATÓRIO: Confira o `error` de toda chamada. `api.get`, `api.post` e `dados.from(...)` devolvem `{ data, error }` e não lançam; a frase para a pessoa vem de `lib/fraseDeErro.ts`.
 - OBRIGATÓRIO: Gerencie estados de carregamento (`isLoading: boolean`). Desabilite botões de envio (`disabled={isLoading}`) e mostre spinners durante requisições para evitar cliques duplos.
 - Exiba feedback de Sucesso/Erro ao usuário utilizando o componente `useCustomAlert` ou a biblioteca de Toast padrão do projeto.
 

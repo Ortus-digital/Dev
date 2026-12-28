@@ -10,16 +10,15 @@ processo cai e o que este recurso não garante.
 O WhatsApp do Ortus é o **WhatsApp Web automatizado**: a biblioteca
 `whatsapp-web.js` abre um navegador sem tela (Chromium), entra no WhatsApp Web
 com o QR que a clínica escaneia e fica com esse navegador aberto. Isso exige
-**um processo que fica ligado** e uma **pasta em disco** para a sessão. Função
-serverless (Vercel) não serve: ela nasce e morre a cada pedido.
+**um processo que fica ligado** e uma **pasta em disco** para a sessão.
 
 O processo se chama **serviço do WhatsApp** (no código, "gateway"):
-`services/whatsapp/server.mjs`. O site nunca fala com o WhatsApp direto; a rota
+`services/whatsapp/server.mjs`. A API nunca fala com o WhatsApp direto; a rota
 `/api/whatsapp` confere o login, a clínica e a permissão de quem pede (seção 5)
 e repassa o pedido ao serviço.
 
 ```
-navegador ──► /api/whatsapp (site, confere login, clínica e permissão)
+navegador ──► /api/whatsapp (a API confere login, clínica e permissão)
                    │  HTTP em 127.0.0.1 + cabeçalho com o segredo
                    ▼
               serviço do WhatsApp (server.mjs)
@@ -32,19 +31,18 @@ navegador ──► /api/whatsapp (site, confere login, clínica e permissão)
 
 | Modo | Quem sobe o serviço | O que configurar | A aba aparece? |
 |---|---|---|---|
-| **A. Aplicativo de computador** | o próprio Ortus instalado na clínica (Electron) | nada: o aplicativo escolhe a porta, gera o segredo e entrega os dois ao site local | sim |
-| **B. Servidor sempre ligado** | o sistema da máquina (systemd numa VM) | `WHATSAPP_GATEWAY_URL` e `WHATSAPP_GATEWAY_SECRET` no ambiente do site, `NEXT_PUBLIC_WHATSAPP_ATIVO=1` | sim |
+| **A. Aplicativo de computador** | o próprio Ortus instalado na clínica (Electron) | nada: o aplicativo escolhe a porta, gera o segredo e entrega os dois ao servidor local | sim |
+| **B. Servidor sempre ligado** | o sistema da máquina (systemd numa VM) | `WHATSAPP_GATEWAY_URL` e `WHATSAPP_GATEWAY_SECRET` no ambiente da API, `NEXT_PUBLIC_WHATSAPP_ATIVO=1` no do site | sim |
 | **C. Nenhum dos dois** | ninguém | `NEXT_PUBLIC_WHATSAPP_ATIVO=0` | não |
 
-O passo a passo do modo B numa VM (navegador, dependências, unidade do
-systemd) está em `docs/ORACLE.md`, seção 11.
+O passo a passo do modo B está na seção 13.
 
 O código segue essa tabela (`lib/whatsappGateway.ts`):
 
-- **Em produção o site não sobe o serviço.** Quem sobe é o systemd da VM ou o
-  Electron. A única exceção é `WHATSAPP_GATEWAY_AUTOSTART=1`, que autoriza o
-  site a abrir o serviço como processo filho (só com endereço local e nunca na
-  Vercel). Em desenvolvimento (`npm run dev`) o site continua subindo sozinho.
+- **Em produção a API não sobe o serviço.** Quem sobe é o systemd da VM ou o
+  Electron. A única exceção é `WHATSAPP_GATEWAY_AUTOSTART=1`, que autoriza a API
+  a abrir o serviço como processo filho (só com endereço local). Em
+  desenvolvimento ela sobe sozinha.
 - **Sem serviço configurado**, a rota responde
   `{ "configurado": false, "modo": "indisponivel" }` e a tela explica que o
   WhatsApp funciona no aplicativo de computador ou num servidor sempre ligado,
@@ -58,32 +56,18 @@ O código segue essa tabela (`lib/whatsappGateway.ts`):
   abre a conversa no WhatsApp do próprio aparelho (`wa.me`), com a mensagem
   pronta.
 
-### Atenção ao atualizar um servidor que já usava o WhatsApp
-
-Até esta versão o site subia o serviço sozinho também em produção. Depois de
-atualizar, escolha uma das duas:
-
-1. (recomendado) instalar a unidade `deploy/oracle/ortus-whatsapp.service` e
-   manter `WHATSAPP_GATEWAY_URL` e `WHATSAPP_GATEWAY_SECRET` no arquivo de
-   ambiente;
-2. definir `WHATSAPP_GATEWAY_AUTOSTART=1` no ambiente do site, para manter o
-   comportamento antigo.
-
-Sem uma das duas, a tela passa a mostrar "O serviço do WhatsApp parou" ou
-"O WhatsApp não funciona por este acesso".
-
 ## 3. Variáveis
 
-### No site (Next)
+### Na API e no site
 
 | Variável | Para quê |
 |---|---|
-| `NEXT_PUBLIC_WHATSAPP_ATIVO` | `0` esconde a aba e troca os atalhos por `wa.me`. Qualquer outro valor mostra. É lida no build: mudou, rode o build de novo. |
+| `NEXT_PUBLIC_WHATSAPP_ATIVO` (site) | `0` esconde a aba e troca os atalhos por `wa.me`. Qualquer outro valor mostra. É lida no build: mudou, publique de novo. |
 | `WHATSAPP_GATEWAY_URL` | endereço do serviço, por exemplo `http://127.0.0.1:3920`. Em produção é obrigatória (modo B). |
 | `WHATSAPP_GATEWAY_SECRET` | segredo compartilhado com o serviço. Gere com `openssl rand -hex 32`. Em produção é obrigatória (modo B). |
-| `WHATSAPP_GATEWAY_AUTOSTART` | `1` autoriza o site a subir o serviço como processo filho em produção. Padrão: não sobe. |
+| `WHATSAPP_GATEWAY_AUTOSTART` | `1` autoriza a API a subir o serviço como processo filho em produção. Padrão: não sobe. |
 
-Em desenvolvimento não precisa de nenhuma: o site gera o segredo em
+Em desenvolvimento não precisa de nenhuma: a API gera o segredo em
 `services/whatsapp/.gateway-secret` (fora do git) e sobe o serviço na primeira
 vez que a tela do WhatsApp abre. Fora do desenvolvimento e do autostart, esse
 arquivo é ignorado: o segredo vale só se vier do ambiente.
@@ -100,7 +84,7 @@ arquivo é ignorado: o segredo vale só se vier do ambiente.
 | `WHATSAPP_DATA_DIR` | pasta das sessões (veja a seção 6). |
 | `WHATSAPP_MAX_SESSOES` | teto de sessões abertas no processo, cada uma com um navegador. Padrão `20` (seção 5). |
 | `PUPPETEER_EXECUTABLE_PATH` | caminho do Chromium ou Chrome. Se o arquivo não existir, é ignorado e a conexão falha depois. |
-| `NEXT_PUBLIC_SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` | banco usado pelas mensagens automáticas e agendadas no modo B. Sem as duas, as conversas funcionam e o agendador fica desligado (a tela avisa). |
+| `DATABASE_URL` | o banco das mensagens automáticas e agendadas no modo B, com o login da API. Sem ela, as conversas funcionam e o agendador fica desligado (a tela avisa). |
 | `ORTUS_LOCAL_DB`, `ORTUS_DB_URL`, `ORTUS_DB_SEGREDO` | banco local do aplicativo (modo A). Quem define é o Electron. |
 
 O serviço também lê o `.env.local` da raiz do projeto, se existir, para as
@@ -136,11 +120,9 @@ e a permissão para a ação. A recusa vem com HTTP 403 e uma frase fixa.
 | Ler conversas, mensagens e mídia, abrir conversa por telefone e enviar | quem tem o módulo Ficha do Paciente (`ficha_paciente`) nesta clínica; administrador tem todos | "Você não tem acesso às conversas do WhatsApp desta clínica." |
 
 - **Administrador** segue a regra do banco (`user_is_clinic_admin`) e de
-  `ehAdminDaClinica` (`lib/chamadorApi.ts`): perfil `admin` com vínculo que não
+  `ehAdmin` (`api/src/chamador`): perfil `admin` com vínculo que não
   veio de convite. Quem entrou por convite de outra rede é membro comum nesta
-  clínica, mesmo sendo administrador na de origem. A regra lê a coluna
-  `convidado` (migration `20261121_seguranca_reforco`); num banco sem ela
-  ninguém é tratado como administrador, e só lê as conversas quem tem o módulo.
+  clínica, mesmo sendo administrador na de origem.
 - **O módulo** vem de `permissoes_modulos` e é o mesmo que abre a tela
   `/whatsapp` (`ROUTE_MODULE_MAP`, em `lib/permissionPresets.ts`).
 - **Por que o QR é só de quem conecta:** quem escaneia o código pareia o
@@ -193,7 +175,7 @@ QR**, numa pasta `session-<id da clínica>`:
 |---|---|
 | Aplicativo de computador (Windows) | `%APPDATA%\Ortus\wwebjs\` |
 | Aplicativo de computador (macOS) | `~/Library/Application Support/Ortus/wwebjs/` |
-| VM com `deploy/oracle/ortus-whatsapp.service` | `/var/lib/ortus/whatsapp/sessao/` |
+| VM com `ortus-whatsapp.service` | `/var/lib/ortus/whatsapp/sessao/` |
 | Contêiner | `/data/sessao/` (monte um volume em `/data`) |
 | Padrão, sem `WHATSAPP_DATA_DIR` | `services/whatsapp/.wwebjs_auth/`, dentro da pasta do código |
 
@@ -366,7 +348,7 @@ As regras estão em `services/whatsapp/lib/agendador.mjs` e `regras.mjs`, sem
 navegador nem banco: dá para testar tudo com `npm run test:regras`.
 
 1. **Lista.** A cada minuto o serviço lê todas as consultas que se encaixam na
-   regra, em páginas. Tira as que já têm envio e só então limita a 10 por tipo
+   regra. Tira as que já têm envio e só então limita a 10 por tipo
    de mensagem em cada rodada: quem está no fim da lista também chega a vez.
    Débito lançado à mão não é consulta e não recebe nada.
 2. **Reserva.** Antes de mandar, grava a mensagem na nuvem com uma chave que o
@@ -464,15 +446,53 @@ computador (`desktop/lib/reservaWhatsapp.cjs`). Por isso:
 | `services/whatsapp/server.mjs` | o serviço: sessões, conversas, envio, rotas HTTP |
 | `services/whatsapp/lib/agendador.mjs`, `regras.mjs` | o que mandar, para quem, quando e quantas vezes |
 | `services/whatsapp/lib/religacao.mjs` | quem caiu e quando tentar de novo |
-| `services/whatsapp/lib/repositorio*.mjs`, `dbLocal.mjs` | acesso ao banco (Supabase no servidor, SQLite pelo aplicativo), com o mesmo contrato |
+| `services/whatsapp/lib/repositorio*.mjs`, `dbLocal.mjs` | acesso ao banco (Postgres no servidor, SQLite pelo aplicativo), com o mesmo contrato |
 | `desktop/lib/reservaWhatsapp.cjs` | a reserva na nuvem, no aplicativo |
 | `services/whatsapp/Dockerfile` | imagem do serviço para contêiner |
-| `lib/whatsappGateway.ts` | modos, partida em desenvolvimento, chamada ao serviço, frases fixas |
-| `app/api/whatsapp/route.ts` | rota do site: login, clínica, permissão por ação, limpeza das respostas |
+| `lib/whatsappGateway.ts` | modos, chamada ao serviço, frases fixas |
+| `lib/whatsappRota.ts` | o que a rota faz, igual no site e no aplicativo: permissão por ação, limpeza das respostas, conversa com o nome da ficha |
+| `api/src/whatsapp/` | a rota do site: login, clínica e permissão; `processo.ts` sobe o serviço em desenvolvimento |
+| `app/api/whatsapp/route.ts` | a mesma rota no aplicativo de computador |
 | `lib/whatsappCliente.ts` | `WHATSAPP_ATIVO`, `situacaoWhatsapp()` (configurado, modo, estado, permissões) e `whatsappConectado()` para as outras telas |
 | `lib/whatsappEnvios.ts`, `lib/whatsappTelefone.ts` | situação de um envio e telefone, do lado da tela |
 | `app/whatsapp/` | a tela (Conversas, Automáticas, Agendadas, Histórico) |
 | `desktop/lib/whatsapp.cjs` | partida do serviço dentro do aplicativo |
 | `testes/whatsapp.test.mjs` | regras, dois computadores, reserva, religação e o serviço inteiro sobre peças de mentira |
-| `deploy/oracle/ortus-whatsapp.service` | unidade do systemd para a VM |
-| `docs/ORACLE.md`, seção 11 | passo a passo de instalação do serviço na VM (navegador, dependências, unidade) |
+| `deploy/modelos/whatsapp.service` | unidade do systemd para a VM |
+
+## 13. Ligar no servidor (modo B)
+
+Só se alguma clínica for usar o WhatsApp pelo site; quem usa o aplicativo já tem. Cada clínica conectada mantém um navegador
+aberto: meça a memória antes de conectar várias.
+
+**1. Navegador.** No Ubuntu, `apt install chromium-browser` instala um snap, que não grava a pasta da sessão nem sobe com as
+travas da unidade. Use o Google Chrome oficial (há pacote para AMD64 e ARM64) ou o `chromium` do PPA `xtradeb/apps`:
+
+```bash
+curl -fsSLo /tmp/google-chrome.deb "https://dl.google.com/linux/direct/google-chrome-stable_current_$(dpkg --print-architecture).deb"
+sudo apt-get install -y /tmp/google-chrome.deb && google-chrome-stable --version
+```
+
+**2. Dependências**, só dentro de `services/whatsapp`. `PUPPETEER_SKIP_DOWNLOAD` evita baixar o navegador do Puppeteer. A cada
+publicação a pasta é nova: repita este passo.
+
+```bash
+sudo env PUPPETEER_SKIP_DOWNLOAD=true npm --prefix /opt/ortus/atual/ortus/services/whatsapp ci --omit=dev
+```
+
+**3. Variáveis.** Em `/etc/ortus/api.env`, `WHATSAPP_GATEWAY_SECRET` (gere com `openssl rand -hex 32`) e
+`WHATSAPP_GATEWAY_URL=http://127.0.0.1:3920`. Em `/etc/ortus/site.env`, `NEXT_PUBLIC_WHATSAPP_ATIVO=1`. Publique de novo.
+
+**4. Serviço.**
+
+```bash
+sudo install -m 0644 /opt/ortus/atual/ortus/deploy/modelos/whatsapp.service /etc/systemd/system/ortus-whatsapp.service
+sudo systemctl daemon-reload && sudo systemctl enable --now ortus-whatsapp
+curl -sS http://127.0.0.1:3920/saude      # {"ok":true}
+```
+
+**5. Conectar.** Quem administra a clínica abre a aba WhatsApp, clica em **Conectar** e lê o QR com o celular (WhatsApp →
+Aparelhos conectados).
+
+A sessão fica em `/var/lib/ortus/whatsapp/sessao/session-<clínica>/`, fora da pasta do código. Quem copia essa pasta consegue agir
+como o WhatsApp da clínica: trate a cópia dela como segredo. A porta 3920 nunca é aberta para a internet.

@@ -4,6 +4,9 @@ Trabalho feito a partir do clone de `JulianoFVS/Dev` em 18/11/2026. Para cada
 bloco: o que mudou, como foi provado e o que depende de conta ou segredo que
 só os donos podem criar.
 
+> **Registro da época.** Em 27/12/2026 o sistema deixou o Supabase e a Vercel: hoje é uma API própria com Postgres no
+> servidor do Ortus. O que vale agora está no [`README.md`](../README.md) e em [`deploy/README.md`](../deploy/README.md).
+
 **Como ler a coluna "prova":**
 
 - **banco local** = Postgres de teste montado nesta máquina com as 43

@@ -1,4 +1,6 @@
 # Ortus — Guia das Mudanças
+
+> **Registro da época.** Hoje o sistema não usa mais Supabase nem Vercel: veja o [`README.md`](../README.md).
 **Data:** 28 de julho de 2026  
 **Commits:** `de5fc7a` (Grandes mudanças) · `3b51f79` (Reorganiza Supabase)  
 **Repositório:** github.com/JulianoFVS/Dev
@@ -15,7 +17,7 @@ Hoje o Ortus recebeu duas grandes entregas:
 | **Lembretes automáticos** | Cron diário envia lembretes de consulta |
 | **Supabase Fase 1** | Lembretes, horários de profissionais e taxas de recebimento em tabelas SQL |
 | **Supabase Fase 2** | Prontuário relacional (tratamentos, anamneses, documentos, evoluções) |
-| **Ferramentas** | Scripts de migration, audit e documentação em `supabase/README.md` |
+| **Ferramentas** | Scripts de migration, audit e documentação em `banco/README.md` |
 
 ---
 
@@ -52,8 +54,8 @@ Hoje o Ortus recebeu duas grandes entregas:
 
 | Item | Caminho |
 |------|---------|
-| Documentação | `supabase/README.md` |
-| Migrations | `supabase/migrations/` |
+| Documentação | `banco/README.md` |
+| Migrations | `banco/migrations/` |
 | Chaves de config tipadas | `lib/configKeys.ts` |
 | Client admin (server) | `lib/supabaseAdmin.ts` |
 | Prontuário — repositórios | `lib/db/` |
@@ -313,8 +315,8 @@ Isso garante que clínicas com dados antigos continuem funcionando até a migrat
 
 | Documento | Local |
 |-----------|-------|
-| README Supabase | `supabase/README.md` |
-| Migrations SQL | `supabase/migrations/` |
+| README Supabase | `banco/README.md` |
+| Migrations SQL | `banco/migrations/` |
 | Variáveis de ambiente | `.env.example` |
 | Chaves de config | `lib/configKeys.ts` |
 
