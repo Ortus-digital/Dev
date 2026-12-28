@@ -2,7 +2,6 @@
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { supabase } from '@/lib/supabase';
 import { dados as tabelas, usuarioDaSessao } from '@/lib/local/consulta';
 import { gravarVerificadorSenha } from '@/lib/local/cliente';
 import {
@@ -43,17 +42,16 @@ import {
   type MeuConvite,
 } from '@/lib/convites';
 import { avisarConvitesMudaram, useConvitesRecebidos } from '@/lib/useConvitesRecebidos';
+import { login, type ErroDeLogin } from '@/lib/login';
 
 const cardShell = 'rounded-xl border border-neutral-200 bg-white';
 const sectionPad = 'p-4 sm:p-5 md:p-6';
 const rotulo = 'mb-1.5 block text-xs font-medium text-neutral-500';
 const rotuloComIcone = 'mb-1.5 flex items-center gap-1 text-xs font-medium text-neutral-500';
 
-/** Recusa da troca de senha em frase da tela: o Supabase Auth responde em inglês. */
-function fraseErroSenha(error: { message?: string; code?: string }): string {
-  const texto = `${error.code ?? ''} ${error.message ?? ''}`;
-  if (/same_password|different from the old/i.test(texto)) return 'A nova senha precisa ser diferente da atual.';
-  if (/weak_password|at least|characters|too short|weak/i.test(texto)) return 'A nova senha é curta ou fraca demais. Use uma senha mais longa, com letras e números.';
+function fraseErroSenha(error: ErroDeLogin): string {
+  if (error.code === 'same_password') return 'A nova senha precisa ser diferente da atual.';
+  if (error.code === 'weak_password') return 'A nova senha é curta ou fraca demais. Use uma senha mais longa, com letras e números.';
   return fraseDeErro(error, 'Tente de novo em instantes.');
 }
 
@@ -219,7 +217,7 @@ export default function Perfil() {
 
       let senhaRecusada = false;
       if (form.novaSenha) {
-        const { error } = await supabase.auth.updateUser({ password: form.novaSenha });
+        const error = await login.trocarSenha(form.novaSenha).then(() => null, (err: ErroDeLogin) => err);
         if (error) {
           senhaRecusada = true;
           showAlert('O perfil foi salvo, mas a senha não mudou. ' + fraseErroSenha(error), { type: 'error' });

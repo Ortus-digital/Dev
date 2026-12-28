@@ -4,7 +4,7 @@ import { Suspense, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { AlertTriangle, Check, Loader2 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { confirmarConvitePorEmail, mensagemErroConvite } from '@/lib/convites';
 
 /**
  * Chegada do link do e-mail de convite.
@@ -15,18 +15,12 @@ import { supabase } from '@/lib/supabase';
  * para cá com o link inteiro.
  */
 
-/**
- * Frase do erro para a tela. As do banco (equipe_confirmar_email) são escritas
- * para pessoas e passam; falha de rede e erro técnico viram frase fixa.
- */
-function mensagemDoErro(error: { code?: string; message?: string } | null | undefined): string {
-  const texto = (error?.message || '').trim();
-  if (/failed to fetch|load failed|networkerror|network error|fetch failed/i.test(texto)) {
-    return 'Sem conexão com a internet. Confira a rede e abra o link do convite de novo.';
-  }
-  if (/jwt|token/i.test(texto)) return 'Sua sessão expirou. Entre de novo na sua conta e abra o link do convite.';
-  if ((error?.code === '22023' || error?.code === '42501') && texto && !/permission denied/i.test(texto)) return texto;
-  return 'Não foi possível confirmar o convite agora. Abra o link do e-mail de novo em alguns minutos.';
+/** A frase do banco é escrita para pessoas e passa. As outras lembram que quem confirma é o link do e-mail. */
+function mensagemDoErro(falha: unknown): string {
+  const codigo = (falha as { code?: string } | null)?.code;
+  if (codigo === 'rede') return 'Sem conexão com a internet. Confira a rede e abra o link do convite de novo.';
+  if (codigo === 'sem_login') return 'Sua sessão expirou. Entre de novo na sua conta e abra o link do convite.';
+  return mensagemErroConvite(falha, 'Não foi possível confirmar o convite agora. Abra o link do e-mail de novo em alguns minutos.');
 }
 
 function Convite() {
@@ -45,25 +39,17 @@ function Convite() {
       setMensagem('O link do convite está incompleto. Abra de novo o botão do e-mail.');
       return;
     }
-    supabase
-      .rpc('equipe_confirmar_email', { p_convite: id, p_chave: chave })
-      .then(
-        ({ error }) => {
-          if (error) {
-            setEstado('erro');
-            setMensagem(mensagemDoErro(error));
-            return;
-          }
-          setEstado('ok');
-          // Tira a chave da barra de endereço: ela já cumpriu o papel.
-          window.history.replaceState(null, '', '/convite');
-        },
-        // Falha antes de haver resposta: a tela não fica em "Confirmando…" para sempre.
-        (falha: unknown) => {
-          setEstado('erro');
-          setMensagem(mensagemDoErro(falha instanceof Error ? { message: falha.message } : null));
-        },
-      );
+    confirmarConvitePorEmail(id, chave).then(
+      () => {
+        setEstado('ok');
+        // Tira a chave da barra de endereço: ela já cumpriu o papel.
+        window.history.replaceState(null, '', '/convite');
+      },
+      (falha: unknown) => {
+        setEstado('erro');
+        setMensagem(mensagemDoErro(falha));
+      },
+    );
   }, [id, chave]);
 
   return (

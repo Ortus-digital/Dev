@@ -1,3 +1,4 @@
+import { ficouSemResposta } from '@/lib/fraseDeErro';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { aoSairDaConta } from '@/lib/rascunhos';
 
@@ -12,7 +13,7 @@ const sabidas = new Set<string>();
 const esquecer = () => { semResposta.clear(); tentadas.clear(); sabidas.clear(); };
 
 /**
- * Inclui um registro no banco da nuvem. Quando a internet cai no meio, ninguém sabe se ele entrou, e a pessoa toca de
+ * Inclui um registro no banco do site. Quando a internet cai no meio, ninguém sabe se ele entrou, e a pessoa toca de
  * novo: o mesmo conteúdo vai com o mesmo id, e a segunda tentativa acha a primeira em vez de gravar em dobro.
  * `conteudo` = o que identifica a tentativa, quando a linha leva algo que muda a cada toque (a hora da emissão).
  */
@@ -32,8 +33,7 @@ export async function incluir(tabela: string, linha: Linha, conteudo: unknown = 
       return achada.data as Linha;
     }
   }
-  // Erro com código é o banco respondendo que não gravou. Sem código, a resposta é que não chegou.
-  if (!error || error.code) semResposta.delete(chave);
+  if (!error || !ficouSemResposta(error)) semResposta.delete(chave);
   if (error) throw error;
   return data as Linha;
 }
@@ -74,7 +74,7 @@ export async function incluirSemDobrar(tabela: string, linha: Linha, iguais: str
   const chave = conteudoDe(tabela, linha);
   if (!tentadas.has(chave)) tentadas.set(chave, Date.now());
   const { data, error } = await tabelas.from(tabela).insert(linha).select('*').single();
-  if (error?.code) tentadas.delete(chave);
+  if (error && !ficouSemResposta(error)) tentadas.delete(chave);
   if (error) throw error;
   return gravou(tabela, linha, data as Linha);
 }

@@ -6,8 +6,8 @@
  * que a pessoa não entra e duas gravações ao mesmo tempo. No aplicativo não há gatilho, então esta
  * conferência é a única até a consulta subir.
  */
-import { supabase } from '@/lib/supabase';
 import { dados as tabelas } from '@/lib/local/consulta';
+import { bloqueiosNoPeriodo } from '@/lib/googleBloqueios';
 import { carregarHorarioProfissional } from '@/lib/horarioProfissional';
 import {
   DURACAO_MAXIMA,
@@ -72,22 +72,15 @@ async function consultasPerto(p: PedidoHorario, inicio: Date, fim: Date): Promis
     });
 }
 
-/** Compromissos do Google, lidos da nuvem. Sem internet (ou sem a integração neste banco) não impedem de marcar. */
+/** Compromissos do Google. Sem internet, ou se a leitura falhar, não impedem de marcar. */
 async function compromissosDoGoogle(profissionalId: string | number, inicio: Date, fim: Date): Promise<Periodo[]> {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return [];
-  const { data, error } = await supabase.from('google_bloqueios')
-    .select('inicio, fim')
-    .eq('profissional_id', Number(profissionalId))
-    .lt('inicio', fim.toISOString())
-    .gt('fim', inicio.toISOString())
-    .order('inicio')
-    .limit(5);
-  if (error) {
-    console.error('[agenda] compromissos do Google não lidos:', error.message);
+  try {
+    return (await bloqueiosNoPeriodo([Number(profissionalId)], inicio, fim))
+      .map((b) => ({ inicio: new Date(b.inicio).getTime(), fim: new Date(b.fim).getTime() }));
+  } catch (erro) {
+    console.error('[agenda] compromissos do Google não lidos:', (erro as Error).message);
     return [];
   }
-  return ((data || []) as { inicio: string; fim: string }[])
-    .map((b) => ({ inicio: new Date(b.inicio).getTime(), fim: new Date(b.fim).getTime() }));
 }
 
 /** null = pode marcar. Lança quando a agenda não pôde ser lida: sem conferir, a tela não grava. */

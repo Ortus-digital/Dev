@@ -31,7 +31,7 @@ export function caminhoSeguro(caminho: string) {
 
 /**
  * Só foto de perfil do profissional e logo da clínica abrem sem login.
- * Foto de paciente, documento e foto de HOF ficam no bucket privado e passam pela rota autenticada.
+ * Foto de paciente, documento e foto de HOF são privados e passam pela rota autenticada.
  */
 export function ehCaminhoPublico(caminho: string) {
   if (!caminhoSeguro(caminho)) return false;
@@ -68,7 +68,7 @@ export function tipoSeguroParaServir(caminho: string, tipo: string) {
   return DOCUMENTOS.has(limpo) ? limpo : 'application/octet-stream';
 }
 
-/** Tira o caminho interno de uma URL antiga do Supabase, do proxy ou do R2. */
+/** Tira o caminho interno de uma URL guardada no banco: das antigas (com o nome do bucket), do proxy ou do R2. */
 export function extrairCaminhoArquivo(url?: string | null, storagePath?: string | null): string | null {
   if (storagePath && !storagePath.startsWith('http') && !storagePath.startsWith('blob:') && !storagePath.startsWith('/api/')) {
     return storagePath.split('?')[0];

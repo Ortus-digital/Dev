@@ -17,8 +17,8 @@ export const FRASE_BANCO_DESATUALIZADO =
 
 const FRASE_SEM_PERMISSAO = 'Você não tem permissão para fazer isso nesta clínica.';
 
-/** Texto que o Postgres e o PostgREST escrevem sozinhos: não é para a pessoa. */
-const TECNICO = /row-level security|permission denied|must be owner|violates|constraint|syntax|null value|duplicate key|schema cache|[{}]/i;
+/** Texto que o Postgres escreve sozinho: não é para a pessoa. */
+const TECNICO = /row-level security|permission denied|must be owner|violates|constraint|syntax|null value|duplicate key|invalid input|does not exist|[{}]/i;
 
 function partes(erro: unknown): { mensagem: string; codigo: string } {
   if (typeof erro === 'string') return { mensagem: erro.trim(), codigo: '' };
@@ -37,19 +37,27 @@ export function ehModoConsulta(erro: unknown): boolean {
   return codigo === 'PT402' || /^Assinatura suspensa/i.test(mensagem);
 }
 
-/** Função, tabela ou coluna que o banco ainda não tem (migration não aplicada). */
+/** Função, tabela, coluna ou ligação que o banco ainda não tem (migration não aplicada). */
 export function bancoDesatualizado(erro: unknown): boolean {
-  return ['PGRST202', 'PGRST204', 'PGRST205', '42883', '42703', '42P01'].includes(partes(erro).codigo);
+  return ['42883', '42703', '42P01', 'sem_ligacao'].includes(partes(erro).codigo);
+}
+
+/**
+ * O pedido saiu e a resposta não chegou (internet caiu, servidor reiniciou): pode ter gravado ou não, e tocar de novo
+ * não pode gravar em dobro. Com qualquer outro código, alguém respondeu que não gravou.
+ */
+export function ficouSemResposta(erro: unknown): boolean {
+  return ['', 'rede', 'sem_resposta'].includes(partes(erro).codigo);
 }
 
 export function fraseDeErro(erro: unknown, padrao: string): string {
   const { mensagem, codigo } = partes(erro);
   if (ehModoConsulta(erro)) return mensagem || FRASE_MODO_CONSULTA;
   if (bancoDesatualizado(erro)) return FRASE_BANCO_DESATUALIZADO;
-  if (/failed to fetch|networkerror|network error|load failed|fetch failed/i.test(mensagem)) {
+  if (codigo === 'rede' || /failed to fetch|networkerror|network error|load failed|fetch failed/i.test(mensagem)) {
     return 'Sem conexão com o servidor. Confira a internet e tente de novo.';
   }
-  if (/jwt expired|invalid jwt|token.*expired/i.test(mensagem)) return 'Sua sessão expirou. Entre de novo para continuar.';
+  if (codigo === 'sem_login') return 'Sua sessão expirou. Entre de novo para continuar.';
   // Regra do próprio Ortus, escrita para pessoas nos gatilhos e funções do banco.
   if (['P0001', '22023', '42501'].includes(codigo) && mensagem && !TECNICO.test(mensagem)) return mensagem;
   if (codigo === '42501' || /row-level security|permission denied/i.test(mensagem)) return FRASE_SEM_PERMISSAO;

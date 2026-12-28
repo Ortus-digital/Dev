@@ -1,8 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { supabase } from '@/lib/supabase';
 import { dados as tabelas } from '@/lib/local/consulta';
+import { login } from '@/lib/login';
 
 export function useInboxCounts() {
   const [mensagensCount, setMensagensCount] = useState(0);
@@ -12,9 +12,7 @@ export function useInboxCounts() {
     let cancelado = false;
 
     async function carregar() {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
+      const { sessao: session } = await login.sessao();
       if (!session || cancelado) return;
 
       const agoraIso = new Date().toISOString();

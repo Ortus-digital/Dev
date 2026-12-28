@@ -2,8 +2,7 @@
 
 import { useState } from 'react';
 import { Loader2, RotateCcw } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
-import { chamarApi } from '@/lib/apiAutenticada';
+import { api } from '@/lib/api';
 import { mensagemDeErro } from '@/lib/saas';
 
 type Envio = { enviados: number; falhos: number; dispensados: number; pendentes: number; sem_destino: number };
@@ -37,13 +36,13 @@ export default function TentarAviso({ avisoId, redeId, onFeito, className }: Pro
   async function tentar() {
     if (tentando) return;
     setTentando(true);
-    const { error } = await supabase.rpc('saas_aviso_tentar', { p_aviso: avisoId });
+    const { error } = await api.post(`/painel/avisos/${avisoId}/tentar`);
     // Saiu ou foi dispensado nesse meio-tempo: a lista relida já não mostra.
     if (error && (error.code === 'P0002' || error.hint === 'aviso_fechado')) await onFeito('Este e-mail já tinha saído da lista.', true);
     else if (error) await onFeito(mensagemDeErro(error, 'Não foi possível tentar de novo.'), false);
     else {
-      const r = await chamarApi<Envio>('/api/super-admin/assinaturas', { metodo: 'POST', corpo: { acao: 'mandar_avisos', rede: redeId } });
-      await onFeito(...(r.ok ? fraseDoEnvio(r.dados) : [NA_FILA, true] as [string, boolean]));
+      const { data } = await api.post<Envio>('/super-admin/assinaturas', { acao: 'mandar_avisos', rede: redeId });
+      await onFeito(...(data ? fraseDoEnvio(data) : [NA_FILA, true] as [string, boolean]));
     }
     setTentando(false);
   }

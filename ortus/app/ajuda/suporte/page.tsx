@@ -91,7 +91,7 @@ export default function SuportePage() {
             onAnteriores={anteriores}
             onEnviar={(texto) => enviar(
               { conversa_id: '', lado: 'clinica', autor_nome: null, autor_user_id: eu, texto },
-              async () => enviarMensagemSuporte(await idDaConversa(), texto, true),
+              async () => enviarMensagemSuporte(await idDaConversa(), texto),
             )}
           />
         </div>

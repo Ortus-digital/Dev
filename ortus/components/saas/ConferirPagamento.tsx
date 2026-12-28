@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { Loader2 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { api } from '@/lib/api';
 import { mensagemDeErro } from '@/lib/saas';
 import { ErroInline } from './Feedback';
 
@@ -32,7 +32,7 @@ export default function ConferirPagamento({ eventoId, motivo, faturaId, onConfer
     }
     setGravando(true);
     setErro(null);
-    const { error } = await supabase.rpc('saas_pagamento_resolver', { p_evento: eventoId, p_resolucao: nota.trim() });
+    const { error } = await api.post(`/painel/pagamentos/${eventoId}/conferido`, { resolucao: nota.trim() });
     if (error) setErro(mensagemDeErro(error, 'Não foi possível dar por conferido.'));
     // P0002: outra pessoa já conferiu este pagamento. A lista relida mostra como ficou.
     if (!error || error.code === 'P0002') {

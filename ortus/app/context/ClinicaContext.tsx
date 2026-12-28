@@ -1,9 +1,9 @@
 'use client';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react';
-import { supabase } from '@/lib/supabase';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { modoDados } from '@/lib/local/cliente';
 import { prepararSessaoLocal } from '@/lib/local/sessaoNavegador';
+import { login } from '@/lib/login';
 
 export type ClinicRecord = {
   id: string;
@@ -174,7 +174,7 @@ export function ClinicaProvider({ children }: { children: ReactNode }) {
       // No aplicativo o login fica no computador: sem repor antes de ler, a primeira abertura dizia "sem login".
       const local = (await modoDados()) === 'local';
       if (local) await prepararSessaoLocal();
-      const { data: { session }, error: erroDaSessao } = await supabase.auth.getSession();
+      const { sessao: session, erro: erroDaSessao } = await login.sessao();
       if (!atual()) return;
       // Token vencido com a internet fora: não é "saiu", é leitura que falhou.
       if (!session && erroDaSessao) throw erroDaSessao;
@@ -247,8 +247,8 @@ export function ClinicaProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     recarregarRef.current = loadClinics;
     void loadClinics();
-    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_OUT') {
+    const parar = login.aoMudar((evento, session) => {
+      if (evento === 'saiu') {
         if (typeof window !== 'undefined') {
           localStorage.removeItem(STORAGE_KEY);
           localStorage.removeItem(CLINICS_CACHE_KEY);
@@ -258,15 +258,14 @@ export function ClinicaProvider({ children }: { children: ReactNode }) {
         setActiveId(null);
         void loadClinics();
       }
-      if (event === 'SIGNED_IN') {
-        // O Supabase também avisa SIGNED_IN a cada volta para a aba e ao abrir a página. Leitura em curso, ou a
-        // mesma pessoa com a lista recente: nada a fazer.
+      if (evento === 'entrou' || evento === 'voltou') {
+        // Voltar para a aba também avisa. Leitura em curso, ou a mesma pessoa com a lista recente: nada a fazer.
         const lida = ultima.current;
         if (emCurso.current === true || (emCurso.current && emCurso.current === session?.user.id)) return;
         if (!lida || lida.userId !== session?.user.id) void loadClinics();
         else if (Date.now() - lida.em > VALIDADE_MS) void loadClinics({ silent: true });
       }
-      if (event === 'TOKEN_REFRESHED') {
+      if (evento === 'renovou') {
         void loadClinics({ silent: true });
       }
     });
@@ -274,7 +273,7 @@ export function ClinicaProvider({ children }: { children: ReactNode }) {
     window.addEventListener('online', aoVoltarInternet);
     const espera = tentativaRef.current;
     return () => {
-      sub.subscription.unsubscribe();
+      parar();
       window.removeEventListener('online', aoVoltarInternet);
       if (espera.timer !== null) window.clearTimeout(espera.timer);
     };

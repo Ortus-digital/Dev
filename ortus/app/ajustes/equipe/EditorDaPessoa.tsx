@@ -6,13 +6,13 @@ import CampoHora from '@/components/ui/CampoHora';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
 import CustomSelect from '@/components/ui/CustomSelect';
 import Switch from '@/components/ui/Switch';
+import { api } from '@/lib/api';
 import { fraseDeErro } from '@/lib/fraseDeErro';
 import { carregarHorarioProfissional, salvarHorarioProfissional, type HorarioAtendimento, type HorarioDia } from '@/lib/horarioProfissional';
 import { modoDados, sincronizarAgoraUI } from '@/lib/local/cliente';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { MODULES } from '@/lib/modules';
 import { PERMISSION_PRESETS, buildPresetAccessMap, presetIdFromCargo, type PermissionPresetId } from '@/lib/permissionPresets';
-import { supabase } from '@/lib/supabase';
 import type { ComissaoRegra, ModuleName } from '@/lib/types/permissions';
 import { useModulos } from '@/lib/useModulos';
 import RemoverAcesso from './RemoverAcesso';
@@ -90,17 +90,13 @@ type AcessoLido = {
  * mostra a cópia dele, só para consulta.
  */
 async function lerAcesso(profissionalId: number | string, clinicas: number[]): Promise<AcessoLido> {
-    const [permissoes, ficha] = await Promise.all([
-        supabase.from('permissoes_modulos').select('clinica_id, modulo, pode_acessar').eq('profissional_id', profissionalId).in('clinica_id', clinicas),
-        supabase.from('profissionais').select('nivel_acesso, cargo, ativo').eq('id', profissionalId).maybeSingle(),
-    ]);
-    const erro = permissoes.error || ficha.error;
-    if (!erro) return { linhas: permissoes.data || [], ficha: ficha.data, soLeitura: false };
+    const { data, error } = await api.get<{ ficha: AcessoLido['ficha']; modulos: AcessoLido['linhas'] }>(`/equipe/pessoas/${profissionalId}/acesso`);
+    if (!error) return { linhas: data.modulos, ficha: data.ficha, soLeitura: false };
     if ((await modoDados()) === 'local') {
         const local = await tabelas.from('permissoes_modulos').select('clinica_id, modulo, pode_acessar').eq('profissional_id', profissionalId).in('clinica_id', clinicas);
         if (!local.error) return { linhas: local.data || [], ficha: null, soLeitura: true };
     }
-    throw erro;
+    throw error;
 }
 
 function Falha({ texto, onTentar }: { texto: string; onTentar: () => void }) {
@@ -230,75 +226,48 @@ export default function EditorDaPessoa({
         }
         gravando.current = true;
         setSalvandoAcesso(true);
-        let modulosSalvos = false;
-        let perfilSalvo = false;
-        try {
-            // Direto na nuvem, também no aplicativo: acesso vale na hora, e a recusa do banco aparece aqui.
-            // Os módulos vão antes do nível e do cargo: se o segundo passo falhar, ninguém fica trancado para fora.
-            if (linhasParaGravar.length) {
-                const { data, error } = await supabase.from('permissoes_modulos')
-                    .upsert(linhasParaGravar, { onConflict: 'profissional_id,clinica_id,modulo' })
-                    .select('modulo');
-                if (error) throw error;
-                if ((data?.length ?? 0) !== linhasParaGravar.length) {
-                    throw new Recusa('Nem todos os módulos foram salvos. Confira se você administra a unidade e tente de novo.');
-                }
-                modulosSalvos = true;
-                setLidos((antes) => {
-                    const depois = { ...antes };
-                    for (const linha of linhasParaGravar) {
-                        const id = String(linha.clinica_id);
-                        depois[id] = { ...depois[id], [linha.modulo]: linha.pode_acessar };
-                    }
-                    return depois;
-                });
-            }
-            if (nivelMudou || cargoMudou) {
-                const mudanca = { ...(nivelMudou ? { nivel_acesso: nivel } : {}), ...(cargoMudou ? { cargo } : {}) };
-                const { data, error } = await supabase.from('profissionais').update(mudanca).eq('id', pessoa.id).select('id');
-                if (error) throw error;
-                // Zero linhas é a recusa do banco, que não vem como erro: há unidade da pessoa que quem está aqui não administra.
-                if (!data?.length) {
-                    throw new Recusa('Esta pessoa também trabalha em uma unidade que você não administra, então o nível e o cargo dela não mudam por aqui. Peça a quem administra a clínica principal.');
-                }
-                perfilSalvo = true;
-                onMudou(mudanca);
-            }
-            setSugeridas([]);
-            onAviso('Alterações salvas.');
-        } catch (erro) {
-            console.error('[Equipe] acesso não salvo:', erro);
-            const frase = fraseDeErro(erro, 'Não foi possível salvar. Confira a internet e tente de novo.');
-            // O botão volta a mostrar o nível que está valendo. O cargo escolhido fica: dá para salvar só ele em seguida.
+        // Direto na nuvem, também no aplicativo: acesso vale na hora, e a recusa do banco aparece aqui. Grava tudo ou nada.
+        const mudanca = { ...(nivelMudou ? { nivel_acesso: nivel } : {}), ...(cargoMudou ? { cargo } : {}) };
+        const { error } = await api.patch(`/equipe/pessoas/${pessoa.id}/acesso`, { modulos: linhasParaGravar, ...mudanca });
+        if (error) {
+            console.error('[Equipe] acesso não salvo:', error);
+            // O botão volta a mostrar o nível que está valendo. O resto que foi escolhido fica: dá para salvar sem o nível em seguida.
             if (nivelMudou) setNivel(nivelAtual);
-            if (modulosSalvos) setSugeridas([]);
-            const oQue = nivelMudou && cargoMudou ? 'o nível e o cargo continuam os mesmos' : nivelMudou ? 'o nível continua o mesmo' : 'o cargo continua o mesmo';
-            if (modulosSalvos) void showAlert(`Os módulos foram salvos, mas ${oQue}. ${frase}`, { title: 'Nem tudo foi salvo', type: 'warning' });
-            else void showAlert(frase, { title: 'Não foi salvo', type: 'error' });
-        } finally {
-            gravando.current = false;
-            setSalvandoAcesso(false);
-            if (modulosSalvos || perfilSalvo) avisarAcessoMudou();
+            // A pessoa é de casa em outro lugar: o cargo também não muda por aqui, e só os módulos ficam para salvar.
+            if (error.hint === 'outra_casa') setCargo(cargoAtual);
+            void showAlert(fraseDeErro(error, 'Não foi possível salvar. Confira a internet e tente de novo.'), { title: 'Não foi salvo', type: 'error' });
+        } else {
+            setLidos((antes) => {
+                const depois = { ...antes };
+                for (const linha of linhasParaGravar) {
+                    const id = String(linha.clinica_id);
+                    depois[id] = { ...depois[id], [linha.modulo]: linha.pode_acessar };
+                }
+                return depois;
+            });
+            setSugeridas([]);
+            if (nivelMudou || cargoMudou) onMudou(mudanca);
+            onAviso('Alterações salvas.');
+            avisarAcessoMudou();
         }
+        gravando.current = false;
+        setSalvandoAcesso(false);
     }
 
     async function reativar() {
         if (gravando.current) return;
         gravando.current = true;
         setSalvandoAcesso(true);
-        try {
-            const { data, error } = await supabase.from('profissionais').update({ ativo: true }).eq('id', pessoa.id).select('id');
-            if (error) throw error;
-            if (!data?.length) throw new Recusa('Só quem administra todas as unidades desta pessoa pode reativar o acesso dela.');
+        const { error } = await api.post(`/equipe/pessoas/${pessoa.id}/reativar`);
+        if (error) {
+            void showAlert(fraseDeErro(error, 'Não foi possível reativar o acesso. Confira a internet e tente de novo.'), { title: 'Não foi reativado', type: 'error' });
+        } else {
             onMudou({ ativo: true });
             onAviso('Acesso reativado.');
             avisarAcessoMudou();
-        } catch (erro) {
-            void showAlert(fraseDeErro(erro, 'Não foi possível reativar o acesso. Confira a internet e tente de novo.'), { title: 'Não foi reativado', type: 'error' });
-        } finally {
-            gravando.current = false;
-            setSalvandoAcesso(false);
         }
+        gravando.current = false;
+        setSalvandoAcesso(false);
     }
 
     // ---------------------------------------------------------------- horários

@@ -1,5 +1,5 @@
-import { supabase } from '@/lib/supabase';
 import { avisarMudancaNaAssinatura } from '@/lib/assinaturaCliente';
+import { login } from '@/lib/login';
 
 export type StatusSessao = 'desconectado' | 'iniciando' | 'qr' | 'conectado' | 'falha' | 'offline';
 
@@ -66,7 +66,7 @@ export function urlWhatsapp(clinicaId: string, params: Record<string, string> = 
 export class ErroWhatsapp extends Error {}
 
 export async function chamarWhatsapp<T = unknown>(caminho: string, corpo?: Record<string, unknown>): Promise<T> {
-  const { data: { session } } = await supabase.auth.getSession();
+  const { sessao: session } = await login.sessao();
   let resposta: Response;
   try {
     resposta = await fetch(caminho, {

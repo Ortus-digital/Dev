@@ -1,39 +1,73 @@
-// Os comandos que mexem no banco: que projeto eles dizem que vão mudar, e a recusa quando banco e arquivos não são do mesmo. Sem banco e sem rede.
+// Os comandos que mexem no banco: em qual eles dizem que vão mexer, e o que nunca passa por banco de teste. Sem banco e sem rede.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { projectRef } from '../scripts/_env.mjs';
+import { ehBancoDeTeste, nomeDoBanco, ondeMexe } from '../scripts/_env.mjs';
+import { rodar, temRegistro } from '../scripts/_migrations.mjs';
+import { enderecoLocal } from '../../_ambiente-teste/montar-postgres.mjs';
+import { leitores } from '@/api/src/banco/tipos';
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SITE = 'https://projetodosite.supabase.co';
+const TESTE = 'postgresql://postgres:x@127.0.0.1:54322/ortus';
+const PRODUCAO = 'postgresql://ortus_dono:x@127.0.0.1:5432/ortus';
 
-/** Vazio aqui vale mais que o .env.local de quem roda o teste. */
-const ambiente = (extra) => ({ DATABASE_URL: '', NEXT_PUBLIC_SUPABASE_URL: '', SUPABASE_PROJECT_REF: '', ...extra });
-const nome = (extra) => { Object.assign(process.env, ambiente(extra)); return projectRef(); };
-
-test('o nome do projeto é o do banco que vai mudar, e não o do endereço do site', () => {
-  assert.equal(nome({ DATABASE_URL: 'postgresql://postgres.projetodobanco:x@pooler.invalid:6543/postgres', NEXT_PUBLIC_SUPABASE_URL: SITE, SUPABASE_PROJECT_REF: 'projetodosite' }), 'projetodobanco');
-  assert.equal(nome({ DATABASE_URL: 'postgresql://postgres:x@db.projetodobanco.supabase.co:5432/postgres', NEXT_PUBLIC_SUPABASE_URL: SITE }), 'projetodobanco');
-  assert.equal(nome({ DATABASE_URL: 'postgresql://postgres.projetodobanco:x@pooler.invalid:6543/postgres', NEXT_PUBLIC_SUPABASE_URL: 'http://127.0.0.1:54321' }), 'projetodobanco', 'site de teste e banco de verdade');
-  assert.equal(nome({ DATABASE_URL: 'postgresql://postgres:postgres@127.0.0.1:54322/postgres', NEXT_PUBLIC_SUPABASE_URL: SITE }), 'local (ambiente de teste)', 'site de verdade e banco de teste');
+test('o banco de verdade também está nesta máquina, e não se confunde com o de teste', () => {
+  assert.equal(ehBancoDeTeste(TESTE), true);
+  assert.equal(ehBancoDeTeste(PRODUCAO), false);
+  assert.equal(ehBancoDeTeste('postgresql://ortus_api:x@localhost:5432/ortus'), false);
+  assert.equal(ehBancoDeTeste('postgresql://postgres:x@banco.invalid:5432/ortus'), false);
+  assert.equal(ehBancoDeTeste('postgresql:///ortus?host=/var/run/postgresql'), false);
+  assert.equal(ehBancoDeTeste('isto não é um endereço'), false);
 });
 
-test('quando o endereço do banco não diz o projeto, vale o que foi configurado', () => {
-  const banco = 'postgresql://postgres:x@banco.invalid:5432/postgres';
-  assert.equal(nome({ DATABASE_URL: banco, SUPABASE_PROJECT_REF: 'configurado', NEXT_PUBLIC_SUPABASE_URL: SITE }), 'configurado');
-  assert.equal(nome({ DATABASE_URL: banco, NEXT_PUBLIC_SUPABASE_URL: SITE }), 'projetodosite');
-  assert.equal(nome({ DATABASE_URL: 'isto não é um endereço' }), '(desconhecido)');
+test('o comando diz em que banco mexe, sem mostrar a senha', () => {
+  assert.equal(ondeMexe(PRODUCAO), 'ortus em 127.0.0.1');
+  assert.equal(ondeMexe(TESTE), 'ortus em 127.0.0.1 (teste)');
+  assert.equal(nomeDoBanco(PRODUCAO), 'ortus');
+  assert.equal(ondeMexe('isto não é um endereço'), '(desconhecido)');
 });
 
-test('os comandos que apagam recusam banco de um projeto com arquivos de outro', () => {
-  for (const [comando, ...opcoes] of [['limpar-orfaos.mjs'], ['limpar-orfaos.mjs', '--apagar', '--projeto=projetodobanco'], ['clean-db.mjs', '--apagar', '--projeto=projetodobanco', '--manter=dono@exemplo.invalid']]) {
-    const r = spawnSync(process.execPath, [path.join('scripts', comando), ...opcoes], {
-      cwd: APP, encoding: 'utf8',
-      env: { ...process.env, ...ambiente({ DATABASE_URL: 'postgresql://postgres.projetodobanco:x@pooler.invalid:6543/postgres', NEXT_PUBLIC_SUPABASE_URL: SITE }), SUPABASE_SERVICE_ROLE_KEY: 'x', R2_ACCOUNT_ID: '' },
+test('sem teclado e sem o nome do banco, nada muda no banco de verdade', () => {
+  for (const comando of [['conta.mjs', 'link', '--email=a@b.test'], ['conta.mjs', 'link', '--email=a@b.test', '--banco=outro']]) {
+    const [script, ...opcoes] = comando;
+    const r = spawnSync(process.execPath, [path.join('scripts', script), ...opcoes], {
+      cwd: APP, encoding: 'utf8', input: '', env: { ...process.env, DATABASE_URL: PRODUCAO, NEXT_PUBLIC_APP_URL: 'https://ortus.test' },
     });
-    assert.equal(r.status, 2, `${comando}: ${r.stdout}${r.stderr}`);
-    assert.match(r.stderr, /projetodobanco.*projetodosite.*Nada foi feito/s);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /Nada foi mudado/);
+    assert.ok(!r.stdout.includes('acesso?token'));
   }
+});
+
+test('os testes que apagam o banco só aceitam o superusuário do servidor de teste', () => {
+  assert.equal(enderecoLocal(TESTE).database, 'ortus');
+  assert.throws(() => enderecoLocal(PRODUCAO), /servidor de teste/);
+  assert.throws(() => enderecoLocal('postgresql://postgres:x@banco.invalid:5432/ortus'), /127\.0\.0\.1/);
+});
+
+test('migration nova que esqueceu de se anotar não é pulada, e a ferramenta anota por ela', async () => {
+  // Pulada, o código novo iria ao ar num banco sem a mudança, e nada avisaria.
+  assert.ok(temRegistro('20991231_qualquer.sql'));
+  assert.ok(temRegistro('20260729_lembretes_horarios_recebimento.sql'));
+  assert.ok(!temRegistro('20261002_paciente_foto.sql'));
+  const pedidos = [];
+  await rodar({ query: async (sql, valores) => { pedidos.push([sql, valores]); } }, '20261227_backup.sql');
+  assert.equal(pedidos.length, 2);
+  assert.match(pedidos[1][0], /INSERT INTO public\.ortus_schema_migrations/);
+  assert.deepEqual(pedidos[1][1], ['20261227_backup']);
+});
+
+test('o que o Postgres devolve chega como apareceria em JSON, sozinho ou em lista', () => {
+  const ler = (tipo, escrito) => leitores.getTypeParser(tipo)(escrito);
+  assert.equal(ler(20, '9007199254740'), 9007199254740); // bigint
+  assert.equal(ler(1700, '12.50'), 12.5); // numeric
+  assert.equal(ler(1082, '2026-12-27'), '2026-12-27'); // date
+  assert.equal(ler(1184, '2026-12-27 20:04:50.34+00'), '2026-12-27T20:04:50.34+00:00'); // timestamptz
+  assert.deepEqual(ler(1016, '{1,2,NULL}'), [1, 2, null]);
+  assert.deepEqual(ler(1016, '{}'), []);
+  assert.deepEqual(ler(1231, '{10.00,0.5}'), [10, 0.5]);
+  assert.deepEqual(ler(1182, '{2026-12-27}'), ['2026-12-27']);
+  assert.deepEqual(ler(1185, '{"2026-12-27 20:04:50+00",NULL}'), ['2026-12-27T20:04:50+00:00', null]);
 });

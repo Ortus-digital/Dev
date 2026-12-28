@@ -1,26 +1,7 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import type { StatusFaturaSaaS, StatusFinanceiroSaaS } from '@/lib/saas';
-import { STATUS_FATURA_META, STATUS_FINANCEIRO_META } from '@/lib/saas';
-
-export function ChipStatusFinanceiro({
-  status,
-  className = '',
-}: {
-  status: StatusFinanceiroSaaS;
-  className?: string;
-}) {
-  const meta = STATUS_FINANCEIRO_META[status] ?? STATUS_FINANCEIRO_META.sem_fatura;
-  return (
-    <span
-      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${meta.chip} ${className}`}
-    >
-      <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${meta.ponto}`} />
-      {meta.label}
-    </span>
-  );
-}
+import { STATUS_FATURA_META, type StatusFaturaSaaS } from '@/lib/saas';
 
 export function ChipStatusFatura({
   status,

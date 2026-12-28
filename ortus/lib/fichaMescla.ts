@@ -28,6 +28,8 @@ export type AlteracaoFicha = {
   retirar?: string[];
 };
 export type ConflitoFicha = { caminho: PassoDaFicha[]; atual: unknown };
+/** A ficha depois de gravar, com o carimbo da versão. */
+export type FichaGravada = { ficha: FichaJson; updated_at: string | null; conflitos: ConflitoFicha[] };
 /** Condições e medicamentos lidos do formato antigo do JSON (marcadores soltos, texto único). */
 export type ListasAntigas = { condicoes?: string[]; medicamentos?: string[] };
 

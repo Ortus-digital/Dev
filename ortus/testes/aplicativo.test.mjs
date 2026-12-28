@@ -1,8 +1,8 @@
-// Aplicativo de Windows: mescla de edições, login de um renovador só, repasse ao site, aviso de versão,
-// processos que sobram, porta, gravação em disco, consulta local e os textos da tela de Sincronização.
+// Aplicativo de Windows: mescla de edições, conversa com a nuvem, login de um renovador só, repasse ao site, aviso de
+// versão, processos que sobram, porta, gravação em disco, consulta local e os textos da tela de Sincronização.
 // Nada aqui abre o SQLite (o banco e a sincronização estão em scripts/desktop-*-teste.mjs): roda sem
 // módulo nativo e sem internet.
-import test, { after, beforeEach, describe } from 'node:test';
+import test, { after, before, beforeEach, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -10,20 +10,20 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://nuvem.local';
-process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'publica';
 process.env.NEXT_PUBLIC_ORTUS_APLICATIVO = '1';
 process.env.ORTUS_SITE_URL = 'https://site.local/';
 
 const require = createRequire(import.meta.url);
-const { createClient } = require('@supabase/supabase-js');
 const { desfazer, desfazerSoIsto, diferenca, dividir, igual, juntar, ler, mesclar, mudancasDe, refazer, soOQueContinua } = require('../desktop/lib/mescla.cjs');
 const { def } = require('../desktop/lib/esquema.cjs');
+const { criarNuvem } = require('../desktop/lib/nuvem.cjs');
 const { criarLogin } = require('../desktop/lib/login.cjs');
 const { comparar, criarAvisoDeVersao, lerAviso } = require('../desktop/lib/versao.cjs');
 const { criarRegistroDeFilhos } = require('../desktop/lib/filhos.cjs');
 const { portaDaJanela } = require('../desktop/lib/porta.cjs');
 const { gravarInteiro } = require('../desktop/lib/gravarInteiro.cjs');
+const { api } = await import('@/lib/api');
+const { entrarNoDesktop } = await import('@/lib/local/sessaoNavegador');
 const { enderecoDoSite, repassarAoSite, soNoSite } = await import('@/lib/local/site');
 const { dados: tabelas } = await import('@/lib/local/consulta');
 const { atualizar, listarArquivosUI, listarConflitosUI, modoDados, modoDadosSincrono } = await import('@/lib/local/cliente');
@@ -419,75 +419,244 @@ describe('mescla de edições feitas em lugares diferentes', () => {
   }
 });
 
+// ------------------------------------------------------------------- nuvem
+/** O que a nuvem usa do banco deste computador: onde guarda a diferença do relógio. */
+const semBanco = () => ({ obterMeta: () => null, definirMeta: () => {} });
+
+describe('a conversa com a nuvem', () => {
+  const ANA = { access_token: 'passe-1', user: { id: 'ana' } };
+  let vistos;
+  let respostas;
+  /** `respostas`: uma por pedido, na ordem; a última se repete. */
+  const ligar = (sessaoAtual = async () => ({ situacao: 'valida', sessao: ANA }), banco = semBanco()) => criarNuvem({
+    banco, site: 'https://site.local', sessaoAtual,
+    buscar: async (url, opcoes) => {
+      vistos.push({ url, ...opcoes, corpo: opcoes.body && JSON.parse(opcoes.body) });
+      const resposta = respostas.length > 1 ? respostas.shift() : respostas[0];
+      return resposta();
+    },
+  });
+  const json = (status, corpo, headers) => () => Response.json(corpo, { status, headers });
+  const pagina = (status) => () => new Response('<html>Acesso bloqueado</html>', { status, headers: { 'content-type': 'text/html' } });
+  const erroDe = (promessa) => promessa.then(() => assert.fail('devia recusar'), ({ status, codigo, dica, chave, frase }) => ({ status, codigo, dica, chave, frase }));
+  beforeEach(() => { vistos = []; });
+
+  test('ler e gravar vão pela porta de dados, com o login da pessoa e mais nada', async () => {
+    respostas = [json(200, { dados: [{ id: 1 }] })];
+    const nuvem = ligar();
+    const filtros = [{ col: 'id', op: 'eq', valor: 1 }];
+    assert.deepEqual(await nuvem.ler(ANA, 'pacientes', { campos: 'id', filtros, limite: 5 }), [{ id: 1 }]);
+    await nuvem.incluir(ANA, 'pacientes', { dados: { id: 1 } });
+    await nuvem.incluir(ANA, 'whatsapp_envios', { dados: { id: 1 }, chaves: ['clinica_id', 'chave'] });
+    await nuvem.mudar(ANA, 'pacientes', { filtros, dados: { nome: 'x' }, campos: 'id, nome' });
+    await nuvem.excluir(ANA, 'pacientes', { filtros, campos: 'id' });
+    assert.deepEqual(vistos.map((v) => v.corpo), [
+      { tabela: 'pacientes', op: 'select', campos: 'id', filtros, limite: 5 },
+      { tabela: 'pacientes', op: 'insert', volta: true, dados: { id: 1 } },
+      { tabela: 'whatsapp_envios', op: 'upsert', volta: true, ignorarRepetidos: true, dados: { id: 1 }, chaves: ['clinica_id', 'chave'] },
+      { tabela: 'pacientes', op: 'update', volta: true, filtros, dados: { nome: 'x' }, campos: 'id, nome' },
+      { tabela: 'pacientes', op: 'delete', volta: true, filtros, campos: 'id' },
+    ]);
+    for (const v of vistos) {
+      assert.deepEqual([v.url, v.method, v.redirect], ['https://site.local/api/dados', 'POST', 'manual']);
+      assert.deepEqual(v.headers, { 'Content-Type': 'application/json', Authorization: 'Bearer passe-1' });
+    }
+  });
+
+  test('quais tabelas têm novidade: uma pergunta só, e resposta que não bate com ela não serve', async () => {
+    const nuvem = ligar();
+    const pedidos = [{ tabela: 'pacientes', filtros: [] }, { tabela: 'tarefas', filtros: [] }];
+    respostas = [json(200, { tem: [true, false] })];
+    assert.deepEqual(await nuvem.novidades(ANA, pedidos), [true, false]);
+    assert.deepEqual([vistos[0].url, vistos[0].corpo], ['https://site.local/api/dados/novidades', { pedidos }]);
+    for (const estranha of [{}, { tem: [true] }, { tem: null }]) {
+      respostas = [json(200, estranha)];
+      assert.equal((await erroDe(nuvem.novidades(ANA, pedidos))).status, 502, JSON.stringify(estranha));
+    }
+  });
+
+  test('contar, gravar sem ler de volta e chamar rota', async () => {
+    const nuvem = ligar();
+    respostas = [json(200, { dados: null, total: 41 }), json(200, { dados: null }), json(200, { ativo: true }), json(200, { ok: true })];
+    assert.equal(await nuvem.contar(ANA, 'pacientes'), 41);
+    assert.deepEqual(await nuvem.incluir(ANA, 'audit_log', { dados: { acao: 'x' }, volta: false }), []);
+    assert.deepEqual(await nuvem.chamar(ANA, '/aplicativo/acesso'), { ativo: true });
+    assert.deepEqual(await nuvem.chamar(ANA, '/armazenamento', { acao: 'apagar' }), { ok: true });
+    assert.deepEqual(vistos.slice(2).map((v) => [v.method, v.url, v.corpo]), [['GET', 'https://site.local/api/aplicativo/acesso', undefined], ['POST', 'https://site.local/api/armazenamento', { acao: 'apagar' }]]);
+  });
+
+  test('recusa do banco chega com o código, a dica e a chave que se repetiu; frase, só a que é para a pessoa', async () => {
+    const nuvem = ligar();
+    const recusar = (status, corpo) => { respostas = [json(status, corpo)]; return erroDe(nuvem.mudar(ANA, 'agendamentos', { filtros: [], dados: {} })); };
+    assert.deepEqual(await recusar(400, { code: 'P0001', message: 'Este horário já está ocupado.', hint: 'horario_ocupado' }), { status: 400, codigo: 'P0001', dica: 'horario_ocupado', chave: '', frase: 'Este horário já está ocupado.' });
+    assert.deepEqual(await recusar(409, { code: '23505', message: 'duplicate key value violates unique constraint "agendamentos_pkey"', hint: null }), { status: 409, codigo: '23505', dica: '', chave: 'agendamentos_pkey', frase: null });
+    assert.equal((await recusar(403, { code: '42501', message: 'new row violates row-level security policy for table "agendamentos"' })).frase, null);
+    assert.equal((await recusar(403, { code: '42501', message: 'Seu acesso não permite mudar a ficha do paciente.' })).frase, 'Seu acesso não permite mudar a ficha do paciente.');
+    assert.equal((await recusar(413, { erro: 'O armazenamento da clínica está cheio.' })).frase, 'O armazenamento da clínica está cheio.');
+  });
+
+  test('página da rede no caminho nunca é recusa, com o número que for', async () => {
+    const nuvem = ligar();
+    for (const status of [200, 302, 400, 401, 403, 404, 500, 503]) {
+      respostas = [pagina(status)];
+      const erro = await erroDe(nuvem.ler(ANA, 'pacientes'));
+      assert.deepEqual([erro.status, erro.codigo, erro.frase], [502, '', null], String(status));
+    }
+    // Estes dois quem responde é o Nginx do próprio site, sem a API saber.
+    for (const status of [413, 429]) {
+      respostas = [pagina(status)];
+      assert.equal((await erroDe(nuvem.ler(ANA, 'pacientes'))).status, status);
+    }
+    for (const estranha of [{}, [], { dados: null }, { linhas: [] }]) {
+      respostas = [json(200, estranha)];
+      assert.equal((await erroDe(nuvem.ler(ANA, 'pacientes'))).status, 502, JSON.stringify(estranha));
+    }
+  });
+
+  test('passe recusado antes da hora: renova uma vez e repete; recusado de novo, desiste', async () => {
+    const pedidos = [];
+    const semLogin = json(401, { code: 'sem_login', message: 'Sua sessão expirou. Entre de novo.' });
+    const nuvem = ligar(async ({ forcar = false } = {}) => {
+      pedidos.push(forcar);
+      return { situacao: 'valida', sessao: { ...ANA, access_token: pedidos.includes(true) ? 'passe-2' : 'passe-1' } };
+    });
+    respostas = [semLogin, json(200, { dados: [] })];
+    assert.deepEqual(await nuvem.ler(ANA, 'pacientes'), []);
+    assert.deepEqual([pedidos, vistos.map((v) => v.headers.Authorization)], [[false, true], ['Bearer passe-1', 'Bearer passe-2']]);
+    // Quem começou com o passe velho segue com o novo, sem outra recusa.
+    vistos = [];
+    await nuvem.ler(ANA, 'pacientes');
+    assert.deepEqual(vistos.map((v) => v.headers.Authorization), ['Bearer passe-2']);
+
+    respostas = [semLogin];
+    vistos = [];
+    assert.equal((await erroDe(ligar().ler(ANA, 'pacientes'))).status, 401);
+    assert.equal(vistos.length, 1, 'o login não mudou: não há por que repetir');
+  });
+
+  test('outra pessoa entrou no meio: o pedido continua sendo de quem o começou', async () => {
+    respostas = [json(200, { dados: [] })];
+    await ligar(async () => ({ situacao: 'valida', sessao: { access_token: 'da-bia', user: { id: 'bia' } } })).ler(ANA, 'pacientes');
+    assert.equal(vistos[0].headers.Authorization, 'Bearer passe-1');
+  });
+
+  test('a diferença do relógio é medida nas respostas da API, e guardada', async () => {
+    const guardado = [];
+    const banco = { obterMeta: () => '5000', definirMeta: (chave, valor) => guardado.push([chave, valor]) };
+    const nuvem = ligar(undefined, banco);
+    assert.deepEqual([nuvem.desvio(), nuvem.hora()], [5000, null], 'antes da primeira resposta vale a da última vez');
+    const daqui = Date.now() + 2 * 3_600_000;
+    respostas = [json(200, { dados: [] }, { date: new Date(daqui).toUTCString() })];
+    await nuvem.ler(ANA, 'pacientes');
+    assert.ok(Math.abs(nuvem.desvio() - 2 * 3_600_000) < 1_500, String(nuvem.desvio()));
+    assert.deepEqual([nuvem.hora(), guardado], [Math.floor(daqui / 1000) * 1000, [['desvio_ms', nuvem.desvio()]]]);
+    // A hora de quem bloqueia a rede não é a da nuvem.
+    respostas = [() => new Response('<html>', { status: 403, headers: { date: new Date(0).toUTCString() } })];
+    await erroDe(nuvem.ler(ANA, 'pacientes'));
+    assert.ok(nuvem.desvio() > 3_600_000);
+  });
+});
+
 // ------------------------------------------------------------------- login
 const USUARIO = '00000000-0000-4000-8000-0000000000aa';
 const EMAIL = 'ana@x.test';
 const MINUTO = 60_000;
+const DIA = 24 * 60 * MINUTO;
 
-/** A nuvem de login: cada renovação gasta o token anterior, e usar um gasto depois de 10 s encerra a conta. */
+/** O login da API (api/src/login/login.service.ts): cada chave vale uma vez, com um minuto de folga, e 60 dias sem uso encerram. */
 function nuvemDeLogin() {
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  const tokens = new Map();
+  const chaves = new Map();
   let seq = 0;
   let ativa = true;
+  let usadaEm = 0;
   const segundos = () => Math.floor(Date.now() / 1000);
   const nuvem = {
     fora: false,
     renovacoes: 0,
     encerrar: () => { ativa = false; },
-    sessao(pai = null) {
-      const refresh = `R${(seq += 1)}`;
-      tokens.set(refresh, { pai, gasto: 0 });
+    sessao(mae = null) {
+      const chave = `R${(seq += 1)}`;
+      chaves.set(chave, { mae, trocada: 0 });
+      usadaEm = Date.now();
       return {
         access_token: `${b64({ alg: 'HS256' })}.${b64({ sub: USUARIO, exp: segundos() + 3600, n: (seq += 1) })}.ass`,
-        refresh_token: refresh, token_type: 'bearer', expires_in: 3600, expires_at: segundos() + 3600,
-        user: { id: USUARIO, email: EMAIL, aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {}, created_at: '' },
+        refresh_token: chave, token_type: 'bearer', expires_in: 3600, expires_at: segundos() + 3600, user: { id: USUARIO, email: EMAIL },
       };
     },
-    renovar(refresh) {
+    renovar(chave) {
       nuvem.renovacoes += 1;
-      const token = tokens.get(refresh);
-      if (!token || !ativa) return [400, { code: 400, error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' }];
-      if (token.gasto) {
-        const filho = [...tokens].find(([, outro]) => outro.pai === refresh && !outro.gasto);
-        if (filho) return [200, { ...nuvem.sessao(), refresh_token: filho[0] }];
-        if (Date.now() - token.gasto > 10_000) {
-          ativa = false;
-          return [400, { code: 400, error_code: 'refresh_token_already_used', msg: 'Already Used' }];
-        }
-      }
-      token.gasto = Date.now();
-      return [200, nuvem.sessao(refresh)];
+      const atual = chaves.get(chave);
+      // Já trocada: vale por um minuto, ou se a que a substituiu nunca foi usada (a resposta se perdeu).
+      const copiada = Boolean(atual?.trocada) && Date.now() - atual.trocada > MINUTO && [...chaves.values()].some((outra) => outra.mae === chave && outra.trocada);
+      if (copiada || Date.now() - usadaEm > 60 * DIA) ativa = false;
+      if (!atual || !ativa) return [400, { code: 'refresh_token_not_found', message: 'Seu acesso terminou. Entre de novo.' }];
+      atual.trocada ||= Date.now();
+      return [200, nuvem.sessao(chave)];
     },
     async atender(url, opcoes = {}) {
       if (nuvem.fora) throw new TypeError('fetch failed');
       const json = (status, dados) => Response.json(dados, { status });
+      const corpo = () => JSON.parse(Buffer.from(opcoes.body));
       const { pathname } = new URL(url);
-      if (pathname === '/auth/v1/token') return json(...nuvem.renovar(JSON.parse(opcoes.body).refresh_token));
-      if (pathname.startsWith('/auth/')) return json(200, {});
-      const token = new Headers(opcoes.headers).get('authorization')?.slice(7) || '';
-      const { exp = 0 } = JSON.parse(Buffer.from(token.split('.')[1] || 'e30', 'base64url'));
-      return exp > segundos() ? json(200, []) : json(401, { code: 'PGRST303', message: 'JWT expired' });
+      if (pathname === '/api/login/renovar') return json(...nuvem.renovar(corpo().refresh_token));
+      if (pathname === '/api/login/entrar') {
+        return corpo().senha === 'certa' ? json(200, nuvem.sessao()) : json(400, { code: 'invalid_credentials', message: 'E-mail ou senha incorretos.' });
+      }
+      assert.equal(pathname, '/api/dados');
+      const passe = new Headers(opcoes.headers).get('authorization')?.slice(7) || '';
+      const { exp = 0 } = JSON.parse(Buffer.from(passe.split('.')[1] || 'e30', 'base64url'));
+      return ativa && exp > segundos() ? json(200, { dados: [] }) : json(401, { code: 'sem_login', message: 'Sua sessão expirou. Entre de novo.' });
     },
   };
   return nuvem;
 }
 
+/** O login de verdade da janela (lib/login.ts), com o navegador de mentira de que ele precisa em volta. */
+async function abrirNavegador() {
+  const guardado = new Map();
+  const avisos = new Map();
+  const addEventListener = (nome, fn) => avisos.set(nome, fn);
+  const globais = {
+    window: { addEventListener },
+    document: { addEventListener, visibilityState: 'visible' },
+    localStorage: { getItem: (k) => guardado.get(k) ?? null, setItem: (k, v) => guardado.set(k, v), removeItem: (k) => guardado.delete(k) },
+  };
+  for (const [nome, value] of Object.entries(globais)) Object.defineProperty(globalThis, nome, { value, configurable: true });
+  // O temporizador dela não entra no teste: quem pede a renovação é cada caso.
+  const { setInterval: deVerdade } = globalThis;
+  globalThis.setInterval = () => 0;
+  const { login } = await import('../lib/login.ts?janela');
+  globalThis.setInterval = deVerdade;
+  return {
+    login,
+    esquecer: () => guardado.clear(),
+    avisar: (nome) => avisos.get(nome)(),
+    fechar: () => { for (const nome of Object.keys(globais)) delete globalThis[nome]; },
+  };
+}
+
 describe('login: só o programa renova, a janela pergunta a ele', () => {
   const agoraDeVerdade = Date.now;
   let adiantado = 0;
+  let navegador;
+  let parar = () => {};
   Date.now = () => agoraDeVerdade() + adiantado;
-  after(() => { Date.now = agoraDeVerdade; });
+  before(async () => { navegador = await abrirNavegador(); });
+  after(() => {
+    parar();
+    navegador.fechar();
+    Date.now = agoraDeVerdade;
+  });
   beforeEach(() => { adiantado = 0; });
 
-  /** Um computador: o login do programa e a janela com o cliente do Supabase de verdade. */
-  async function computador({ desvioMs = () => 0 } = {}) {
+  /** Um computador: o login do programa, a nuvem vista por ele e a janela com o login de verdade das telas. */
+  async function computador({ desvioMs = () => 0, inicial } = {}) {
     const nuvem = nuvemDeLogin();
-    const inicial = nuvem.sessao();
+    const { access_token, refresh_token, expires_at, user } = inicial ?? nuvem.sessao();
     const arquivo = path.join(fs.mkdtempSync(path.join(pasta, 'login-')), 'sessao.json');
-    fs.writeFileSync(arquivo, JSON.stringify({ access_token: inicial.access_token, refresh_token: inicial.refresh_token, expires_at: inicial.expires_at, user: { id: USUARIO, email: EMAIL } }));
-    const c = { nuvem, inicial, arquivo, eventos: [], perderResposta: false, recusas: 0 };
-    let janela = null;
+    fs.writeFileSync(arquivo, JSON.stringify({ access_token, refresh_token, expires_at, user }));
+    const c = { nuvem, arquivo, eventos: [], conferidasAqui: [], perderResposta: false, recusas: 0 };
     const buscar = async (url, opcoes) => {
       const resposta = await nuvem.atender(url, opcoes);
       if (c.perderResposta) {
@@ -496,26 +665,35 @@ describe('login: só o programa renova, a janela pergunta a ele', () => {
       }
       return resposta;
     };
-    c.abrir = () => criarLogin({ arquivo, desvioMs, obterConfig: () => ({ url: 'https://nuvem.local', anonKey: 'publica' }), buscar, aoRenovar: () => void janela?.auth.refreshSession(), aoRecusar: () => { c.recusas += 1; } });
+    c.programa = criarNuvem({ banco: semBanco(), site: 'https://site.local', sessaoAtual: (opcoes) => c.login.sessaoAtual(opcoes), buscar });
+    c.abrir = () => criarLogin({ arquivo, desvioMs, renovar: c.programa.renovar, aoRenovar: () => navegador.avisar('ortus:login-renovado'), aoRecusar: () => { c.recusas += 1; } });
     c.login = c.abrir();
-    const guardado = new Map([['sb-nuvem-auth-token', JSON.stringify(inicial)]]);
-    janela = createClient('https://nuvem.local', 'publica', {
-      auth: { persistSession: true, autoRefreshToken: true, storage: { getItem: (k) => guardado.get(k) ?? null, setItem: (k, v) => guardado.set(k, v), removeItem: (k) => guardado.delete(k) } },
-      global: {
-        fetch: async (entrada, opcoes) => {
-          const url = String(entrada?.url || entrada);
-          if (!/grant_type=refresh_token/.test(url)) return nuvem.atender(url, opcoes);
-          const { status, corpo } = await c.login.renovarParaJanela();
-          return Response.json(corpo, { status });
-        },
+
+    // A janela fala com o Next do computador: o login guardado é com o programa, e o resto ele repassa ao site.
+    const doPrograma = {
+      '/api/local/sessao/renovar': async () => c.login.renovarParaJanela(),
+      '/api/local/sessao': async ({ dados }) => ({ corpo: c.login.guardar(dados) }),
+      '/api/local/entrar': async ({ senha }) => {
+        c.conferidasAqui.push(senha);
+        return { corpo: c.login.ler() };
       },
-    });
-    // O relógio dela não entra no teste: quem pede a renovação é cada caso.
-    await janela.auth.stopAutoRefresh();
-    janela.auth.onAuthStateChange((evento) => { c.eventos.push(evento); });
-    c.sessaoDaJanela = async () => (await janela.auth.getSession()).data.session;
-    c.lerNaNuvem = async () => (await janela.from('x').select('*')).error?.code ?? 'ok';
-    c.janelaVolta = () => janela.auth._recoverAndRefresh();
+    };
+    globalThis.fetch = async (endereco, opcoes = {}) => {
+      if (endereco instanceof URL) return nuvem.atender(endereco, opcoes);
+      if (!doPrograma[endereco]) return repassarAoSite(new Request(`http://127.0.0.1:3000${endereco}`, opcoes));
+      const { status = 200, corpo } = await doPrograma[endereco](JSON.parse(opcoes.body ?? 'null'));
+      return Response.json(corpo, { status });
+    };
+    parar();
+    navegador.esquecer();
+    navegador.login.usar({ access_token, refresh_token, expires_at, user });
+    parar = navegador.login.aoMudar((evento) => { c.eventos.push(evento); });
+    c.sessaoDaJanela = async () => (await navegador.login.sessao()).sessao;
+    c.lerNaNuvem = async () => (await api.dados({ tabela: 'x', op: 'select' })).error?.code ?? 'ok';
+    c.janelaVolta = () => {
+      navegador.avisar('visibilitychange');
+      return c.sessaoDaJanela();
+    };
     await c.sessaoDaJanela();
     return c;
   }
@@ -530,7 +708,7 @@ describe('login: só o programa renova, a janela pergunta a ele', () => {
     await c.janelaVolta();
     assert.ok(await c.sessaoDaJanela());
     assert.equal(await c.lerNaNuvem(), 'ok');
-    assert.ok(!c.eventos.includes('SIGNED_OUT'));
+    assert.ok(!c.eventos.includes('saiu'));
   });
 
   test('três pedidos juntos gastam um token só', async () => {
@@ -588,7 +766,7 @@ describe('login: só o programa renova, a janela pergunta a ele', () => {
     assert.equal((await c.login.sessaoAtual()).situacao, 'recusada');
     assert.equal(c.recusas, 1);
     await c.janelaVolta();
-    assert.ok(c.eventos.includes('SIGNED_OUT'));
+    assert.ok(c.eventos.includes('saiu'));
     assert.equal(c.abrir().ler().precisa_entrar, true, 'fechar e abrir o programa não esquece a recusa');
     c.login.guardar({ ...c.login.ler(), access_token: 'x', expires_at: c.login.ler().expires_at });
     assert.equal((await c.login.sessaoAtual()).situacao, 'recusada', 'a tela com o token antigo não reabre a conta');
@@ -613,7 +791,7 @@ describe('login: só o programa renova, a janela pergunta a ele', () => {
     const c = await computador();
     adiantado = 61 * MINUTO;
     for (const status of [500, 503, 429]) {
-      c.nuvem.renovar = () => [status, { msg: 'x' }];
+      c.nuvem.renovar = () => [status, { message: 'x' }];
       assert.equal((await c.login.sessaoAtual()).situacao, 'sem_rede', String(status));
     }
     assert.ok(!c.login.ler().precisa_entrar);
@@ -635,7 +813,7 @@ describe('login: só o programa renova, a janela pergunta a ele', () => {
     adiantado = 61 * MINUTO;
     const atender = c.nuvem.atender;
     let soltar;
-    c.nuvem.atender = (url, opcoes) => (/grant_type=refresh/.test(url) ? new Promise((resolve) => { soltar = () => resolve(atender(url, opcoes)); }) : atender(url, opcoes));
+    c.nuvem.atender = (url, opcoes) => (url.endsWith('/login/renovar') ? new Promise((resolve) => { soltar = () => resolve(atender(url, opcoes)); }) : atender(url, opcoes));
     const inicio = agoraDeVerdade();
     const r = await c.login.renovarParaJanela();
     assert.ok(r.status === 200 && r.corpo.expires_in === 600 && agoraDeVerdade() - inicio < 4_000);
@@ -652,6 +830,41 @@ describe('login: só o programa renova, a janela pergunta a ele', () => {
     c.login.gravar(null);
     assert.deepEqual(await renovando, { situacao: 'sem_sessao', sessao: null });
     assert.equal(c.login.ler(), null);
+    assert.equal((await c.login.renovarParaJanela()).status, 400);
+  });
+
+  test('entrar com a senha: quem confere é o site, e sem internet, este computador', async () => {
+    const c = await computador();
+    const comInternet = await entrarNoDesktop(EMAIL, 'certa');
+    assert.deepEqual([comInternet.online, c.login.ler().refresh_token], [true, comInternet.session.refresh_token], 'o programa fica com o login novo');
+    await assert.rejects(entrarNoDesktop(EMAIL, 'errada'), /senha incorretos/);
+    assert.deepEqual(c.conferidasAqui, [], 'senha errada não é falta de internet');
+    c.nuvem.fora = true;
+    const { online, user } = await entrarNoDesktop(EMAIL, 'certa');
+    assert.deepEqual([online, user.id, c.conferidasAqui], [false, USUARIO, ['certa']]);
+  });
+
+  test('computador parado por mais de 60 dias: pede para entrar de novo, e o que ele guarda continua', async () => {
+    const c = await computador();
+    c.login.gravar({ ...c.login.ler(), verificador: { hash: 'h' } });
+    adiantado = 61 * DIA;
+    c.nuvem.fora = true;
+    assert.equal((await c.login.renovarParaJanela()).status, 200, 'sem internet, abre e trabalha');
+    c.nuvem.fora = false;
+    assert.equal((await c.login.sessaoAtual()).situacao, 'recusada');
+    assert.deepEqual([c.recusas, c.login.ler().user.id, c.login.ler().verificador], [1, USUARIO, { hash: 'h' }]);
+  });
+
+  test('login que a API não conhece, guardado por uma versão anterior do programa: o primeiro pedido descobre', async () => {
+    const antigo = { access_token: 'de-outro-servidor', refresh_token: 'antigo', expires_at: Math.floor(Date.now() / 1000) + 3000, user: { id: USUARIO, email: EMAIL } };
+    const c = await computador({ inicial: antigo });
+    c.nuvem.fora = true;
+    await assert.rejects(c.programa.ler(antigo, 'pacientes'), /fetch failed/);
+    assert.ok(!c.login.ler().precisa_entrar, 'sem internet não se sabe: continua trabalhando');
+    c.nuvem.fora = false;
+    await assert.rejects(c.programa.ler(antigo, 'pacientes'), { status: 401 });
+    assert.deepEqual([c.recusas, c.login.ler().precisa_entrar], [1, true]);
+    await c.janelaVolta();
     assert.equal((await c.login.renovarParaJanela()).status, 400);
   });
 
@@ -694,16 +907,21 @@ describe('o que só o site faz', () => {
   }));
   beforeEach(() => { process.env.ORTUS_SITE_URL = 'https://site.local/'; });
 
-  test('quais rotas vão ao site', () => {
-    for (const rota of ['/api/anamnese/gerar-link', '/api/relatos', '/api/super-admin/rede', '/api/public/recuperar-senha', '/api/admin/criar-usuario']) assert.ok(soNoSite(rota), rota);
-    for (const rota of ['/api/local/db', '/api/whatsapp', '/api/relatosx', '/api/armazenamento', '/api/google/status', '/api/public/midia/a', '/dashboard']) assert.ok(!soNoSite(rota), rota);
+  test('quais rotas vão ao site: todas, menos as do que mora no computador', () => {
+    for (const rota of [
+      '/api/anamnese/gerar-link', '/api/relatos', '/api/painel/redes/12', '/api/public/recuperar-senha', '/api/public/tv/abc', '/api/equipe', '/api/google/status',
+      '/api/login/entrar', '/api/dados', '/api/whatsappx', '/api/armazenamentos', '/api/publico/midia',
+    ]) assert.ok(soNoSite(rota), rota);
+    for (const rota of [
+      '/api/local/db', '/api/local/sessao/renovar', '/api/whatsapp', '/api/musica/spotify/iniciar', '/api/armazenamento', '/api/armazenamento/arquivo',
+      '/api/public/midia/clinicas/1/logo.png', '/dashboard', '/apito', '/',
+    ]) assert.ok(!soNoSite(rota), rota);
   });
 
   test('leva o login e o corpo; não leva o segredo da janela, os cookies nem a origem', async () => {
     responder(() => Response.json({ url: 'x' }, { headers: { 'set-cookie': 'a=1' } }));
     const r = await pedir('/api/anamnese/gerar-link?x=1');
-    assert.deepEqual([r.status, visto.url, visto.corpo, visto.cabecalhos.authorization, visto.cabecalhos.cookie], [200, 'https://site.local/api/anamnese/gerar-link?x=1', '{"a":1}', 'Bearer tk', 'ortus_auth=1']);
-    assert.ok(!('x-ortus-janela' in visto.cabecalhos) && !('origin' in visto.cabecalhos));
+    assert.deepEqual([r.status, visto.url, visto.corpo, visto.cabecalhos], [200, 'https://site.local/api/anamnese/gerar-link?x=1', '{"a":1}', { accept: 'application/json', authorization: 'Bearer tk', 'content-type': 'application/json' }]);
     assert.equal(r.headers.get('set-cookie'), null);
   });
 
@@ -717,18 +935,48 @@ describe('o que só o site faz', () => {
     globalThis.fetch = async () => { throw new TypeError('fetch failed'); };
     const semRede = await pedir('/api/relatos');
     const dados = await semRede.json();
-    assert.equal(semRede.status, 503);
-    assert.equal(dados.erro, dados.error);
+    assert.deepEqual([semRede.status, dados.code, dados.erro, dados.message], [503, 'rede', dados.error, dados.error]);
     assert.match(dados.erro, /internet/);
-    responder(() => new Response('<html>', { status: 500, headers: { 'content-type': 'text/html' } }));
-    assert.equal((await pedir('/api/relatos')).status, 502);
+    for (const resposta of [new Response('<html>', { status: 500, headers: { 'content-type': 'text/html' } }), new Response(null, { status: 302, headers: { location: '/login', 'content-length': '0' } })]) {
+      responder(() => resposta);
+      assert.equal((await pedir('/api/relatos')).status, 502);
+    }
+  });
+
+  test('a recusa da API passa como veio, e a resposta vazia também', async () => {
+    responder(() => Response.json({ code: 'P0001', message: 'Convite vencido.' }, { status: 409 }));
+    const recusa = await pedir('/api/equipe/convites');
+    assert.deepEqual([recusa.status, await recusa.json()], [409, { code: 'P0001', message: 'Convite vencido.' }]);
+    responder(() => new Response(null, { status: 204 }));
+    assert.deepEqual([(await pedir('/api/login/sair')).status, (await pedir('/api/login/sair')).body], [204, null]);
+    responder(() => new Response('', { status: 200, headers: { 'content-length': '0' } }));
+    const vazia = await pedir('/api/conversas/canais/1/lido');
+    assert.deepEqual([vazia.status, await vazia.text()], [200, '']);
+  });
+
+  test('internet travada: depois de uma espera longa, os próximos não esperam de novo por um tempo', async (t) => {
+    // No passado, para a pausa não alcançar os outros testes.
+    let agora = Date.now() - DIA;
+    t.mock.method(Date, 'now', () => agora);
+    let tentativas = 0;
+    const falhar = (demora) => { globalThis.fetch = async () => { tentativas += 1; agora += demora; throw new TypeError('fetch failed'); }; };
+    falhar(10);
+    for (let i = 0; i < 3; i += 1) assert.equal((await pedir('/api/conversas/canais')).status, 503);
+    assert.equal(tentativas, 3, 'falha na hora não segura ninguém: cada um tenta');
+    falhar(10_000);
+    for (let i = 0; i < 3; i += 1) assert.equal((await pedir('/api/conversas/canais')).status, 503);
+    assert.equal(tentativas, 4);
+    agora += 30_000;
+    responder(() => Response.json({ ok: true }));
+    assert.equal((await pedir('/api/conversas/canais')).status, 200);
   });
 
   test('pedido grande demais nem sai do computador', async () => {
     visto = null;
     responder(() => Response.json({}));
-    assert.equal((await pedir('/api/relatos', 'x'.repeat(2 * 1024 * 1024 + 1))).status, 413);
+    assert.equal((await pedir('/api/relatos', 'x'.repeat(6 * 1024 * 1024 + 1))).status, 413);
     assert.equal(visto, null);
+    assert.equal((await pedir('/api/relatos', 'x'.repeat(6 * 1024 * 1024))).status, 200, 'até o teto da API, passa');
   });
 
   test('instalador sem o endereço, ou com endereço sem https, diz o que fazer', async () => {
@@ -766,7 +1014,7 @@ describe('aviso de versão nova', () => {
 
   test('sem internet fica com o último aviso', async () => {
     let fora = false;
-    const aviso = criarAvisoDeVersao({ obterConfig: () => ({ site: 'https://site.local' }), versao: '0.1.0', buscar: async () => { if (fora) throw new TypeError('fetch failed'); return Response.json(nova); } });
+    const aviso = criarAvisoDeVersao({ site: 'https://site.local', versao: '0.1.0', buscar: async () => { if (fora) throw new TypeError('fetch failed'); return Response.json(nova); } });
     assert.equal((await aviso.conferir()).versao, '0.10.0');
     fora = true;
     assert.equal((await aviso.conferir()).versao, '0.10.0');
@@ -918,14 +1166,14 @@ describe('consulta das telas no banco do computador', () => {
 
   test('filtro que o banco do computador não conhece é erro, não é pulado', async () => {
     responder = () => ({ dados: [{ id: 1 }] });
-    assert.match((await tabelas.from('pacientes').select('id').or('nome.fts.ana,id.eq.1')).error.message, /não conhece/);
-    assert.match((await tabelas.from('pacientes').select('id').not('nome', 'like', 'a%')).error.message, /não conhece/);
+    assert.match((await tabelas.from('pacientes').select('id').or('nome.fts.ana,id.eq.1')).error.message, /não conheço: nome\.fts\.ana/);
+    assert.match((await tabelas.from('pacientes').select('id').not('nome', 'like', 'a%')).error.message, /não conheço: not\.like/);
     assert.deepEqual(pedidos, []);
   });
 
-  test('uma linha: nenhuma é PGRST116 em single e nulo em maybeSingle', async () => {
+  test('uma linha: nenhuma é erro em single e nulo em maybeSingle', async () => {
     responder = () => ({ dados: [] });
-    assert.equal((await tabelas.from('pacientes').select('id').single()).error.code, 'PGRST116');
+    assert.equal((await tabelas.from('pacientes').select('id').single()).error.code, 'sem_linha_unica');
     assert.deepEqual(await tabelas.from('pacientes').select('id').maybeSingle(), { data: null, error: null });
   });
 

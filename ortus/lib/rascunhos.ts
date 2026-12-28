@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { supabase } from '@/lib/supabase';
+import { login } from '@/lib/login';
 
 /**
  * Texto digitado e ainda não gravado. Fica só na memória desta aba do navegador: sobrevive à
@@ -18,8 +18,8 @@ export function aoSairDaConta(limpar: () => void) {
   limpezas.add(limpar);
   if (ouvindoSaida) return;
   ouvindoSaida = true;
-  supabase.auth.onAuthStateChange((evento) => {
-    if (evento === 'SIGNED_OUT') limpezas.forEach((f) => f());
+  login.aoMudar((evento) => {
+    if (evento === 'saiu') limpezas.forEach((f) => f());
   });
 }
 

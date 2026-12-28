@@ -6,16 +6,18 @@
  *    (evento ortus:agenda-changed), manda já o que está na fila;
  *  - com a Agenda aberta, relê de tempos em tempos os horários ocupados no
  *    Google (o servidor pergunta no máximo a cada 5 minutos por agenda).
- * Sem efeito visível: se falhar, a rotina do servidor faz depois.
+ * Sem efeito visível: se falhar, a rotina do servidor faz depois. No aplicativo
+ * de computador é sempre ela, depois que a consulta sincroniza.
  */
 import { useEffect } from 'react';
 import { usePathname } from 'next/navigation';
-import { chamarApi } from '@/lib/apiAutenticada';
+import { api } from '@/lib/api';
+import { modoDados } from '@/lib/local/cliente';
 
 type Resposta = { processados?: number; bloqueios?: number; ignorado?: string };
 
 const A_CADA_MS = 5 * 60_000;
-/** Sem a integração ligada não há o que perguntar: para até a página ser recarregada. */
+/** No aplicativo, ou sem a integração ligada, não há o que pedir: para até a página ser recarregada. */
 let desligado = false;
 
 export default function EmpurraoGoogle() {
@@ -26,15 +28,14 @@ export default function EmpurraoGoogle() {
     const empurrar = (espera: number) => {
       if (desligado) return;
       if (timer) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
+      timer = window.setTimeout(async () => {
         timer = null;
         if (navigator.onLine === false || document.visibilityState !== 'visible') return;
-        void chamarApi<Resposta>('/api/google/empurrar', { metodo: 'POST', corpo: {} }).then((r) => {
-          if (!r.ok) return;
-          if (r.dados.ignorado) { desligado = true; return; }
-          // Enviou, falhou ou mudou um horário ocupado: o aviso e a grade da agenda releem na hora.
-          if (r.dados.processados || r.dados.bloqueios) window.dispatchEvent(new CustomEvent('ortus:google-atualizado'));
-        });
+        if ((await modoDados()) === 'local') { desligado = true; return; }
+        const { data } = await api.post<Resposta>('/google/empurrar');
+        if (data?.ignorado) desligado = true;
+        // Enviou, falhou ou mudou um horário ocupado: o aviso e a grade da agenda releem na hora.
+        else if (data?.processados || data?.bloqueios) window.dispatchEvent(new CustomEvent('ortus:google-atualizado'));
       }, espera);
     };
     const depoisDeSalvar = () => empurrar(1500);

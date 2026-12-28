@@ -1,4 +1,3 @@
-import 'server-only';
 import { createHash, randomBytes } from 'node:crypto';
 
 /**
@@ -7,11 +6,22 @@ import { createHash, randomBytes } from 'node:crypto';
  * O refresh token fica num cookie httpOnly deste navegador (é o PC ligado
  * no som). O Spotify usa o Web Playback SDK; o YouTube Music usa as
  * playlists da conta Google e o player embutido.
+ *
+ * Quem usa: a API do site (api/src/musica) e o servidor do aplicativo de
+ * computador (app/api/musica).
  */
 
 export type ProvedorMusica = 'spotify' | 'youtube';
 
+export function provedorDe(valor: string): ProvedorMusica | null {
+  return valor === 'spotify' || valor === 'youtube' ? valor : null;
+}
+
+/** `maxAge` em segundos; zero apaga. */
 export type Biscoito = { nome: string; valor: string; maxAge: number };
+/** Lê um cookie do pedido. */
+export type LerBiscoito = (nome: string) => string | undefined;
+export type RespostaMusica = { status: number; corpo: unknown; biscoitos?: Biscoito[] };
 
 const ESCOPO_SPOTIFY = [
   'streaming',
@@ -24,9 +34,10 @@ const ESCOPO_SPOTIFY = [
 ].join(' ');
 
 const ESCOPO_YOUTUBE = 'https://www.googleapis.com/auth/youtube.readonly';
-const DIA = 60 * 60 * 24;
+const DEZ_MINUTOS = 10 * 60;
+const TRINTA_DIAS = 30 * 24 * 60 * 60;
 
-export function nomeRefresh(provedor: ProvedorMusica) {
+function nomeRefresh(provedor: ProvedorMusica) {
   return `ortus_musica_${provedor}`;
 }
 
@@ -38,9 +49,21 @@ function nomeEstado(provedor: ProvedorMusica) {
   return `ortus_musica_${provedor}_state`;
 }
 
-export const COOKIE_ATIVA = 'ortus_musica_ativa';
+const COOKIE_ATIVA = 'ortus_musica_ativa';
 
-export function musicaConfigurada(provedor: ProvedorMusica) {
+/** Os cookies de uma conta que acabou de entrar. */
+export const biscoitosDaConta = (provedor: ProvedorMusica, refresh: string): Biscoito[] => [
+  { nome: nomeRefresh(provedor), valor: refresh, maxAge: TRINTA_DIAS },
+  { nome: COOKIE_ATIVA, valor: provedor, maxAge: TRINTA_DIAS },
+];
+
+/** Os cookies como vão ficar depois desta resposta. */
+const comEstes = (ler: LerBiscoito, novos: Biscoito[]): LerBiscoito => (nome) => {
+  const novo = novos.find((b) => b.nome === nome);
+  return novo ? novo.valor || undefined : ler(nome);
+};
+
+function musicaConfigurada(provedor: ProvedorMusica) {
   const { id, segredo } = credenciais(provedor);
   return Boolean(id && segredo);
 }
@@ -58,59 +81,8 @@ function credenciais(provedor: ProvedorMusica) {
   };
 }
 
-export function urlRetorno(origem: string, provedor: ProvedorMusica) {
+function urlRetorno(origem: string, provedor: ProvedorMusica) {
   return `${origem.replace(/\/$/, '')}/api/musica/${provedor}/retorno`;
-}
-
-type PendenciaMusica = {
-  provedor: ProvedorMusica;
-  verifier: string;
-  expira: number;
-  refresh?: string;
-};
-
-const pendencias = new Map<string, PendenciaMusica>();
-
-function chavePendencia(provedor: ProvedorMusica, estado: string) {
-  return `${provedor}:${estado}`;
-}
-
-function limparPendencias() {
-  const agora = Date.now();
-  for (const [chave, item] of pendencias) {
-    if (item.expira < agora) pendencias.delete(chave);
-  }
-}
-
-/** O navegador do sistema não leva o cookie do aplicativo. O state fica aqui até a volta. */
-export function guardarPendencia(provedor: ProvedorMusica, estado: string, verifier: string) {
-  limparPendencias();
-  pendencias.set(chavePendencia(provedor, estado), {
-    provedor,
-    verifier,
-    expira: Date.now() + 10 * 60 * 1000,
-  });
-}
-
-export function verifierDaPendencia(provedor: ProvedorMusica, estado: string) {
-  limparPendencias();
-  return pendencias.get(chavePendencia(provedor, estado))?.verifier;
-}
-
-export function guardarRefreshPendente(provedor: ProvedorMusica, estado: string, refresh: string) {
-  const item = pendencias.get(chavePendencia(provedor, estado));
-  if (item) item.refresh = refresh;
-}
-
-/** Entrega o refresh uma vez para a janela do aplicativo gravar o cookie dela. */
-export function recolherRefresh(provedor: ProvedorMusica) {
-  limparPendencias();
-  for (const [chave, item] of pendencias) {
-    if (item.provedor !== provedor || !item.refresh) continue;
-    pendencias.delete(chave);
-    return item.refresh;
-  }
-  return null;
 }
 
 export function comecarConexao(provedor: ProvedorMusica, origem: string) {
@@ -137,122 +109,115 @@ export function comecarConexao(provedor: ProvedorMusica, origem: string) {
     destino.searchParams.set('include_granted_scopes', 'true');
   }
   const biscoitos: Biscoito[] = [
-    { nome: nomePkce(provedor), valor: verifier, maxAge: 10 * 60 },
-    { nome: nomeEstado(provedor), valor: estado, maxAge: 10 * 60 },
+    { nome: nomePkce(provedor), valor: verifier, maxAge: DEZ_MINUTOS },
+    { nome: nomeEstado(provedor), valor: estado, maxAge: DEZ_MINUTOS },
   ];
   return { url: destino.toString(), biscoitos, estado, verifier };
 }
 
-async function trocarCodigo(provedor: ProvedorMusica, codigo: string, origem: string, verifier: string) {
+/** O state e o PKCE que ficaram neste navegador quando ele começou a conexão. */
+export const comecoGuardado = (provedor: ProvedorMusica, ler: LerBiscoito) => ({ estado: ler(nomeEstado(provedor)), verifier: ler(nomePkce(provedor)) });
+
+type RespostaDoProvedor = { access_token?: string; expires_in?: number; refresh_token?: string; error?: string };
+
+async function pedirToken(provedor: ProvedorMusica, campos: Record<string, string>): Promise<{ ok: boolean; status: number; dados: RespostaDoProvedor }> {
   const { id, segredo } = credenciais(provedor);
-  const corpo = new URLSearchParams({
-    grant_type: 'authorization_code',
-    code: codigo,
-    redirect_uri: urlRetorno(origem, provedor),
-    client_id: id,
-    code_verifier: verifier,
-  });
-  if (segredo) corpo.set('client_secret', segredo);
-  const url = provedor === 'spotify'
-    ? 'https://accounts.spotify.com/api/token'
-    : 'https://oauth2.googleapis.com/token';
-  const resposta = await fetch(url, {
+  const resposta = await fetch(provedor === 'spotify' ? 'https://accounts.spotify.com/api/token' : 'https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: corpo.toString(),
+    body: new URLSearchParams({ ...campos, client_id: id, client_secret: segredo }).toString(),
     signal: AbortSignal.timeout(15_000),
   });
-  const dados = await resposta.json().catch(() => ({})) as { refresh_token?: string; error?: string };
-  if (!resposta.ok) return { motivo: 'troca' as const, detalhe: dados.error || String(resposta.status) };
-  if (!dados.refresh_token) return { motivo: 'sem-refresh' as const, detalhe: 'sem-refresh' };
-  return { refresh: dados.refresh_token };
+  return { ok: resposta.ok, status: resposta.status, dados: (await resposta.json().catch(() => ({}))) as RespostaDoProvedor };
 }
 
+/** `motivo` é o código que a tela traduz (motivoDe, em PlayerClinica.tsx); `detalhe` é para o registro. */
 export async function concluirConexao(
   provedor: ProvedorMusica,
   origem: string,
   estado: string,
   codigo: string,
   guardado: { estado?: string; verifier?: string },
-) {
-  if (!guardado.estado || guardado.estado !== estado || !guardado.verifier || !codigo) {
-    return { motivo: 'sessao' as const, detalhe: guardado.estado ? 'estado' : 'cookie' };
+): Promise<{ refresh: string; biscoitos: Biscoito[] } | { motivo: 'sessao' | 'troca' | 'sem-refresh'; detalhe: string }> {
+  if (!guardado.estado || guardado.estado !== estado || !guardado.verifier) {
+    return { motivo: 'sessao', detalhe: guardado.estado ? 'estado' : 'cookie' };
   }
-  const troca = await trocarCodigo(provedor, codigo, origem, guardado.verifier);
-  if (!('refresh' in troca) || !troca.refresh) {
-    return 'refresh' in troca ? { motivo: 'sem-refresh' as const, detalhe: 'sem-refresh' } : troca;
-  }
-  const refresh = troca.refresh;
-  const biscoitos: Biscoito[] = [
-    { nome: nomeRefresh(provedor), valor: refresh, maxAge: 30 * DIA },
-    { nome: COOKIE_ATIVA, valor: provedor, maxAge: 30 * DIA },
-    { nome: nomePkce(provedor), valor: '', maxAge: 0 },
-    { nome: nomeEstado(provedor), valor: '', maxAge: 0 },
-  ];
-  return { biscoitos };
-}
-
-export function biscoitosSaida(provedor: ProvedorMusica, ativa: string | undefined): Biscoito[] {
-  const lista: Biscoito[] = [
-    { nome: nomeRefresh(provedor), valor: '', maxAge: 0 },
-    { nome: nomePkce(provedor), valor: '', maxAge: 0 },
-    { nome: nomeEstado(provedor), valor: '', maxAge: 0 },
-  ];
-  if (ativa === provedor) lista.push({ nome: COOKIE_ATIVA, valor: '', maxAge: 0 });
-  return lista;
-}
-
-export function lerEstado(cookies: { spotify: boolean; youtube: boolean; ativa?: string }) {
-  const provedor: ProvedorMusica | null = cookies.ativa === 'youtube' && cookies.youtube
-    ? 'youtube'
-    : cookies.ativa === 'spotify' && cookies.spotify
-      ? 'spotify'
-      : cookies.spotify
-        ? 'spotify'
-        : cookies.youtube
-          ? 'youtube'
-          : null;
+  const troca = await pedirToken(provedor, {
+    grant_type: 'authorization_code', code: codigo, redirect_uri: urlRetorno(origem, provedor), code_verifier: guardado.verifier,
+  }).catch(() => null);
+  if (!troca) return { motivo: 'troca', detalhe: 'sem resposta' };
+  if (!troca.ok) return { motivo: 'troca', detalhe: troca.dados.error || String(troca.status) };
+  const refresh = troca.dados.refresh_token;
+  if (!refresh) return { motivo: 'sem-refresh', detalhe: 'sem-refresh' };
   return {
-    spotify: { configurado: musicaConfigurada('spotify'), conectado: cookies.spotify },
-    youtube: { configurado: musicaConfigurada('youtube'), conectado: cookies.youtube },
+    refresh,
+    biscoitos: [
+      ...biscoitosDaConta(provedor, refresh),
+      { nome: nomePkce(provedor), valor: '', maxAge: 0 },
+      { nome: nomeEstado(provedor), valor: '', maxAge: 0 },
+    ],
+  };
+}
+
+/** Quem está ligado neste navegador. `novos`: os cookies que saem junto com a resposta. */
+export function lerEstado(ler: LerBiscoito, novos: Biscoito[] = []) {
+  const agora = comEstes(ler, novos);
+  const conectado = { spotify: Boolean(agora(nomeRefresh('spotify'))), youtube: Boolean(agora(nomeRefresh('youtube'))) };
+  const ativa = agora(COOKIE_ATIVA);
+  const provedor: ProvedorMusica | null = ativa === 'youtube' && conectado.youtube ? 'youtube' : conectado.spotify ? 'spotify' : conectado.youtube ? 'youtube' : null;
+  return {
+    spotify: { configurado: musicaConfigurada('spotify'), conectado: conectado.spotify },
+    youtube: { configurado: musicaConfigurada('youtube'), conectado: conectado.youtube },
     provedor,
   };
 }
 
-async function renovar(provedor: ProvedorMusica, refresh: string) {
-  const { id, segredo } = credenciais(provedor);
-  const corpo = new URLSearchParams({
-    grant_type: 'refresh_token',
-    refresh_token: refresh,
-    client_id: id,
-  });
-  if (segredo) corpo.set('client_secret', segredo);
-  const url = provedor === 'spotify'
-    ? 'https://accounts.spotify.com/api/token'
-    : 'https://oauth2.googleapis.com/token';
-  const resposta = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: corpo.toString(),
-    signal: AbortSignal.timeout(15_000),
-  });
-  const dados = await resposta.json().catch(() => ({})) as { access_token?: string; expires_in?: number; refresh_token?: string };
-  if (!resposta.ok || !dados.access_token) return null;
+const DESCONECTADA: RespostaMusica = { status: 401, corpo: { error: 'Conta desconectada.' } };
+
+/** Token de acesso para o player tocar. O provedor pode trocar o refresh nesta hora: o cookie acompanha. */
+async function acessoDaConta(provedor: ProvedorMusica, ler: LerBiscoito): Promise<{ token: string; expiraEm: number; biscoitos: Biscoito[] } | null> {
+  const refresh = ler(nomeRefresh(provedor));
+  if (!refresh || !musicaConfigurada(provedor)) return null;
+  const { ok, dados } = await pedirToken(provedor, { grant_type: 'refresh_token', refresh_token: refresh });
+  if (!ok || !dados.access_token) return null;
   return {
     token: dados.access_token,
     expiraEm: dados.expires_in || 3600,
-    refreshNovo: dados.refresh_token || null,
+    biscoitos: dados.refresh_token ? [{ nome: nomeRefresh(provedor), valor: dados.refresh_token, maxAge: TRINTA_DIAS }] : [],
   };
 }
 
-export async function tokenMusica(provedor: ProvedorMusica, refresh: string | undefined) {
-  if (!refresh || !musicaConfigurada(provedor)) return null;
-  return renovar(provedor, refresh);
+export async function darToken(provedor: ProvedorMusica, ler: LerBiscoito): Promise<RespostaMusica> {
+  const acesso = await acessoDaConta(provedor, ler);
+  if (!acesso) return DESCONECTADA;
+  return { status: 200, corpo: { token: acesso.token, expiraEm: acesso.expiraEm }, biscoitos: acesso.biscoitos };
 }
 
-export type FaixaPlaylist = { id: string; nome: string; detalhe: string | null };
+export async function darPlaylists(provedor: ProvedorMusica, ler: LerBiscoito): Promise<RespostaMusica> {
+  const acesso = await acessoDaConta(provedor, ler);
+  if (!acesso) return DESCONECTADA;
+  const playlists = await listarPlaylists(provedor, acesso.token);
+  return playlists
+    ? { status: 200, corpo: { playlists }, biscoitos: acesso.biscoitos }
+    : { status: 502, corpo: { error: 'Não foi possível ler as playlists.' }, biscoitos: acesso.biscoitos };
+}
 
-export async function listarPlaylists(provedor: ProvedorMusica, token: string): Promise<FaixaPlaylist[] | null> {
+/** Troca qual das duas contas toca. */
+export function usarConta(provedor: ProvedorMusica, ler: LerBiscoito): RespostaMusica {
+  if (!ler(nomeRefresh(provedor))) return DESCONECTADA;
+  return { status: 200, corpo: { ok: true }, biscoitos: [{ nome: COOKIE_ATIVA, valor: provedor, maxAge: TRINTA_DIAS }] };
+}
+
+/** Sai da conta neste navegador. */
+export function sairDaConta(provedor: ProvedorMusica, ler: LerBiscoito): RespostaMusica {
+  const saem = [nomeRefresh(provedor), nomePkce(provedor), nomeEstado(provedor), ...(ler(COOKIE_ATIVA) === provedor ? [COOKIE_ATIVA] : [])];
+  const biscoitos = saem.map((nome): Biscoito => ({ nome, valor: '', maxAge: 0 }));
+  return { status: 200, corpo: lerEstado(ler, biscoitos), biscoitos };
+}
+
+type FaixaPlaylist = { id: string; nome: string; detalhe: string | null };
+
+async function listarPlaylists(provedor: ProvedorMusica, token: string): Promise<FaixaPlaylist[] | null> {
   if (provedor === 'spotify') {
     const resposta = await fetch('https://api.spotify.com/v1/me/playlists?limit=30', {
       headers: { Authorization: `Bearer ${token}` },

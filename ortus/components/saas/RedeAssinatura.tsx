@@ -2,8 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { CalendarClock, Loader2, Mail, RefreshCw, RotateCcw, ShieldOff } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
-import { chamarApi } from '@/lib/apiAutenticada';
+import { api } from '@/lib/api';
 import Switch from '@/components/ui/Switch';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
 import {
@@ -33,8 +32,8 @@ import TentarAviso from './TentarAviso';
  * Mostra o estado calculado pelo banco, a próxima cobrança, os pagamentos que
  * o provedor informou e os avisos de cobrança; e faz as ações do dono:
  * cobrança automática, prazo extra, cancelar, reativar e dar um pagamento
- * por conferido. Cada ação passa pelas funções saas_* (exigem dono) e fica
- * em audit_log.
+ * por conferido. Cada ação passa pelas funções saas_* do banco (exigem dono)
+ * e fica em audit_log.
  */
 
 const ROTULO = 'mb-1.5 block text-xs font-medium text-neutral-500';
@@ -90,13 +89,13 @@ export default function RedeAssinatura({ redeId, onAtualizar, sinal, destinatari
 
   const carregar = useCallback(async () => {
     const meu = ++pedido.current;
-    const { data, error } = await supabase.rpc('saas_rede_assinatura', { p_rede: redeId });
+    const { data, error } = await api.get<AssinaturaRedeSaaS>(`/painel/assinaturas/${redeId}`);
     // Resposta atrasada de outra clínica (ou de antes de uma ação) não entra por cima da atual.
     if (meu !== pedido.current) return;
     if (error) setErro(mensagemDeErro(error, 'Não foi possível carregar a assinatura.'));
     else {
       setErro(null);
-      receber(data as AssinaturaRedeSaaS);
+      receber(data);
     }
     setCarregando(false);
   }, [redeId, receber]);
@@ -148,12 +147,11 @@ export default function RedeAssinatura({ redeId, onAtualizar, sinal, destinatari
    */
   async function oQueSeraCobrado(antesDe: 'ligar' | 'reativar'): Promise<string | null> {
     if (!dados) return null;
-    const { data, error } = await supabase.rpc('saas_rede_faturas', { p_rede: redeId });
+    const { data: faturas, error } = await api.get<FaturaSaaS[]>(`/painel/faturas?rede=${redeId}`);
     if (error) {
       setErro(mensagemDeErro(error, 'Não foi possível conferir as faturas desta clínica. Tente de novo.'));
       return null;
     }
-    const faturas = (data || []) as unknown as FaturaSaaS[];
     const primeira = primeiraFatura(faturas, dados.dia_vencimento, dados.hoje);
     const vencidas = faturas.filter(faturaVencida).length;
     return [
@@ -187,12 +185,12 @@ export default function RedeAssinatura({ redeId, onAtualizar, sinal, destinatari
       { title: ligar ? 'Ligar cobrança automática?' : 'Desligar cobrança automática?', confirmLabel: ligar ? 'Ligar' : 'Desligar', cancelLabel: 'Voltar', type: 'warning' },
     );
     if (!confirmado) return;
-    await executar('cobranca', async () => supabase.rpc('saas_assinatura_cobranca', { p_rede: redeId, p_automatica: ligar }),
+    await executar('cobranca', () => api.post(`/painel/assinaturas/${redeId}/cobranca`, { automatica: ligar }),
       ligar ? 'Cobrança automática ligada.' : 'Cobrança automática desligada.');
   }
 
   async function salvarPrazo(limpar = false) {
-    const deu = await executar('prazo', async () => supabase.rpc('saas_assinatura_prazo', { p_rede: redeId, p_ate: limpar ? null : prazo || null }),
+    const deu = await executar('prazo', () => api.post(`/painel/assinaturas/${redeId}/prazo`, { ate: limpar ? null : prazo || null }),
       limpar ? 'Prazo extra removido.' : 'Prazo extra salvo.');
     // Removido: o campo esvazia junto, senão "Dar prazo" reaplicaria a data que acabou de sair.
     if (deu && limpar) setPrazo('');
@@ -209,7 +207,7 @@ export default function RedeAssinatura({ redeId, onAtualizar, sinal, destinatari
       { title: 'Cancelar a assinatura?', confirmLabel: 'Cancelar assinatura', cancelLabel: 'Voltar', type: 'error' },
     );
     if (!confirmado) return;
-    const deu = await executar('cancelar', async () => supabase.rpc('saas_assinatura_cancelar', { p_rede: redeId, p_motivo: motivoCancelamento }),
+    const deu = await executar('cancelar', () => api.post(`/painel/assinaturas/${redeId}/cancelar`, { motivo: motivoCancelamento }),
       'Assinatura cancelada.', setErroCancelamento);
     if (!deu) return;
     setCancelando(false);
@@ -231,15 +229,15 @@ export default function RedeAssinatura({ redeId, onAtualizar, sinal, destinatari
       });
       if (!confirmado) return;
     }
-    await executar('reativar', async () => supabase.rpc('saas_assinatura_reativar', { p_rede: redeId }), 'Assinatura reativada.');
+    await executar('reativar', () => api.post(`/painel/assinaturas/${redeId}/reativar`), 'Assinatura reativada.');
   }
 
   async function doServidor(id: string, corpo: Record<string, unknown>, ok: string) {
     setOcupado(id);
     setErro(null);
     setSucesso(null);
-    const r = await chamarApi('/api/super-admin/assinaturas', { metodo: 'POST', corpo });
-    if (!r.ok) setErro(motivoLegivel(r.dados.error) || 'Não foi possível concluir.');
+    const { error } = await api.post('/super-admin/assinaturas', corpo);
+    if (error) setErro(motivoLegivel(mensagemDeErro(error, 'Não foi possível concluir.')));
     else {
       setSucesso(ok);
       await carregar();

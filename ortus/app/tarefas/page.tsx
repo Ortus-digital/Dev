@@ -335,7 +335,7 @@ export default function Tarefas() {
 
         if (gen !== fetchGen.current) return;
 
-        // Falha na confirmação (rede, 5xx, sessão): o postgrest devolve `error` em vez de lançar.
+        // Falha na confirmação (rede, 5xx, sessão): a leitura devolve `error` em vez de lançar.
         // Fica a lista que já está na tela e no cache; zerar dava a entender que não há tarefas.
         const falhouNaCarga = (erro: unknown) => {
             setNaoCarregou(!jaCarregou.current);

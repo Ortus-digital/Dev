@@ -34,9 +34,6 @@ yarn-error.log*
 .env*
 !.env.example
 
-# vercel
-.vercel
-
 # typescript
 *.tsbuildinfo
 next-env.d.ts
@@ -56,5 +53,8 @@ next-env.d.ts
 /services/whatsapp/node_modules/
 .next/standalone/
 
-# rascunho da ferramenta de linha de comando do Supabase
-/supabase/.temp/
+# API (NestJS)
+/api/node_modules
+/api/dist*
+/api/tsconfig-*.json
+/api/.env*

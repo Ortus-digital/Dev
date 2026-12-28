@@ -1,9 +1,9 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { supabase } from '@/lib/supabase';
 import { baixarArquivoClinica } from '@/lib/armazenamento';
 import { caminhoFotoPaciente } from '@/lib/caminhosArquivo';
+import { login } from '@/lib/login';
 
 /**
  * Foto de perfil do paciente, lida pela rota autenticada e mostrada como
@@ -32,8 +32,8 @@ let ouvindoSaida = false;
 function esquecerAoSair() {
   if (ouvindoSaida) return;
   ouvindoSaida = true;
-  supabase.auth.onAuthStateChange((evento) => {
-    if (evento !== 'SIGNED_OUT') return;
+  login.aoMudar((evento) => {
+    if (evento !== 'saiu') return;
     for (const url of prontas.values()) URL.revokeObjectURL(url);
     prontas.clear();
     falhas.clear();

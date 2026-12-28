@@ -1,3 +1,4 @@
+import { ROTINAS as DO_SERVIDOR, type NomeRotina } from '@/lib/rotinas';
 import { formatarDataHora, motivoLegivel } from '@/lib/saas';
 
 /**
@@ -9,16 +10,9 @@ import { formatarDataHora, motivoLegivel } from '@/lib/saas';
  * mexe no servidor.
  */
 
-export type Rotina = { id: string; rotulo: string; toleranciaHoras: number };
+export type Rotina = { id: NomeRotina; rotulo: string; toleranciaHoras: number };
 
-/** Os mesmos nomes de lib/rotinas.ts. A tolerância é a do agendador da Vercel, o mais folgado dos dois. */
-export const ROTINAS: Rotina[] = [
-  { id: 'lembretes', rotulo: 'Lembretes de consulta', toleranciaHoras: 20 },
-  { id: 'assinaturas', rotulo: 'Assinaturas e cobranças', toleranciaHoras: 20 },
-  { id: 'backup', rotulo: 'Cópia de segurança', toleranciaHoras: 26 },
-  { id: 'vigia', rotulo: 'Vigia da operação', toleranciaHoras: 16 },
-  { id: 'rapida', rotulo: 'Rotina rápida', toleranciaHoras: 14 },
-];
+export const ROTINAS: Rotina[] = (Object.keys(DO_SERVIDOR) as NomeRotina[]).map((id) => ({ id, ...DO_SERVIDOR[id] }));
 
 export type Execucao = { rotina: string; iniciou_em: string; terminou_em: string | null; ok: boolean | null };
 export type EstadoDaRotina = { texto: string; tom: 'bom' | 'espera' | 'ruim' };
@@ -53,23 +47,22 @@ export type AlertaLido = {
 
 type Explicacao = { titulo: string; texto: string; aba?: AlertaLido['aba'] };
 
-/** Chaves de lib/configServidor.ts. `config:` faz falta de verdade; `aviso:` é só o que falta completar. */
+/** Chaves de api/src/saude/configuracao.ts. `config:` faz falta de verdade; `aviso:` é só o que falta completar. */
 const CONFIGURACAO: Record<string, Explicacao> = {
-  'config:supabase': { titulo: 'Ligação com o banco', texto: 'O site não está ligado ao banco de dados. Nada funciona até isso ser definido no servidor.' },
+  'config:banco': { titulo: 'Ligação com o banco', texto: 'O servidor não está ligado ao banco de dados. Nada funciona até isso ser definido nele.' },
+  'config:login': { titulo: 'Entrada no sistema', texto: 'Falta no servidor o segredo que assina o login: ninguém consegue entrar.' },
   'config:agendador': { titulo: 'Rotinas agendadas', texto: 'Falta a senha das rotinas no servidor: lembretes, cobranças e cópia de segurança não rodam.' },
   'config:endereco': { titulo: 'Endereço do site', texto: 'O servidor não sabe o próprio endereço: os links de e-mail, de anamnese e de pagamento não têm para onde apontar.' },
-  'aviso:endereco': { titulo: 'Endereço do site', texto: 'Os links usam o endereço provisório da hospedagem. Defina o endereço próprio do Ortus no servidor e publique de novo.' },
   'config:email': { titulo: 'Envio de e-mail', texto: 'O envio de e-mail não está ligado: não saem lembretes, convites, cobranças, link de acesso nem estes alertas.' },
   'config:cifra': { titulo: 'Segredos guardados', texto: 'O servidor não abre mais as credenciais de Integrações nem as conexões do Google Agenda. Volte a chave antiga ou salve as credenciais de novo; cada profissional reconecta o Google.', aba: 'integracoes' },
   'aviso:cifra': { titulo: 'Segredos guardados', texto: 'Falta no servidor a chave que protege os segredos: não dá para guardar credenciais em Integrações nem ligar o Google Agenda.' },
   'config:pagamento': { titulo: 'Pagamento pela internet', texto: 'Há clínica em cobrança automática e o pagamento está fora: a fatura é criada, mas o e-mail dela só sai quando o Mercado Pago estiver pronto. Enquanto isso ninguém entra em modo de consulta por atraso.', aba: 'integracoes' },
   'aviso:pagamento': { titulo: 'Pagamento pela internet', texto: 'A venda pela página está fechada: o Mercado Pago ainda não está pronto.', aba: 'integracoes' },
-  'config:arquivos': { titulo: 'Arquivos', texto: 'O armazenamento de arquivos está configurado pela metade no servidor: enviar e abrir arquivos pode falhar.' },
-  'aviso:arquivos': { titulo: 'Arquivos', texto: 'O armazenamento próprio não está ligado: os arquivos ficam no do banco, e a cópia de segurança, só dentro dele.' },
+  'config:arquivos': { titulo: 'Arquivos', texto: 'O lugar das fotos e dos documentos não está pronto no servidor: enviar e abrir arquivos pode falhar.' },
+  'aviso:arquivos': { titulo: 'Arquivos', texto: 'Fotos e documentos ficam no disco do próprio servidor, junto com o banco e as cópias dele. Se o servidor se perder, vai tudo: guarde uma cópia em outro lugar.' },
   'aviso:google': { titulo: 'Google Agenda', texto: 'Está ligado, mas sem as credenciais inteiras: ninguém consegue conectar a agenda.', aba: 'integracoes' },
   'aviso:sms': { titulo: 'SMS', texto: 'O envio de SMS está configurado pela metade no servidor.' },
   'aviso:destinatarios': { titulo: 'Quem recebe os alertas', texto: 'Não há uma lista própria: os alertas vão para o e-mail de login dos donos. Se o banco cair, não há para quem mandar.' },
-  'aviso:suporte': { titulo: 'Contato do suporte', texto: 'O WhatsApp do suporte não está definido no servidor: as telas não mostram o número.' },
 };
 
 const DA_COBRANCA: Record<string, string> = {
@@ -83,6 +76,8 @@ const TITULOS: Record<string, string> = {
   falhas: 'Falhas do servidor',
   whatsapp: 'WhatsApp em servidor',
   banco: 'Banco de dados',
+  copia_banco: 'Cópia diária do banco',
+  disco: 'Disco do servidor',
 };
 
 /** O que o alerta diz, em palavras. O `detalhe` do vigia já é frase; daqui sai sem nome interno e sem repetir o título. */
@@ -97,7 +92,7 @@ export function lerAlerta(alerta: Pick<Alerta, 'chave' | 'detalhe'>): AlertaLido
     : DA_COBRANCA[tipo] ?? TITULOS[tipo] ?? (tipo === 'config' || tipo === 'aviso' ? 'Configuração do servidor' : 'Alerta do servidor');
   const detalhe = motivoLegivel(alerta.detalhe);
   const [antes, ...depois] = detalhe.split(': ');
-  const semTitulo = depois.length > 0 && antes.length < 60 && /^(Rotina|Lembretes|Assinaturas|Cópia|Falhas|Gateway)/.test(antes) ? depois.join(': ') : detalhe;
+  const semTitulo = depois.length > 0 && antes.length < 60 && /^(Rotina|Lembretes|Assinaturas|Cópia|Falhas|Gateway|Disco)/.test(antes) ? depois.join(': ') : detalhe;
   return {
     titulo,
     texto: semTitulo ? semTitulo.charAt(0).toUpperCase() + semTitulo.slice(1) : 'O vigia achou um problema aqui. Copie o detalhe e mande para quem cuida do servidor.',
@@ -111,7 +106,7 @@ export type Falha = { origem: string; criado_em: string; mensagem: string; codig
 const PARTES_DO_SERVIDOR: [RegExp, string][] = [
   [/lembretes/, 'Lembretes de consulta'],
   [/backup/, 'Cópia de segurança'],
-  [/^(rotina\/vigia|api\/saude|alertas)/, 'Vigia da operação'],
+  [/^rotina\/vigia|api\/saude|^alertas/, 'Vigia da operação'],
   [/^rotina\/rapida/, 'Rotina rápida'],
   [/assinatura|pagamento/, 'Assinaturas e cobranças'],
   [/google/, 'Google Agenda'],
@@ -119,13 +114,19 @@ const PARTES_DO_SERVIDOR: [RegExp, string][] = [
   [/suporte/, 'Conversa com o suporte'],
   [/relatos/, 'Relatos'],
   [/convites/, 'Convites de equipe'],
-  [/^api\/admin/, 'Cadastro de funcionário'],
-  [/^api\/super-admin/, 'Painel SaaS'],
+  [/api\/admin/, 'Cadastro de funcionário'],
+  [/api\/(super-admin|painel)/, 'Painel SaaS'],
   [/armazenamento|midia/, 'Arquivos'],
   [/anamnese/, 'Anamnese'],
   [/recuperar-senha/, 'Esqueci a senha'],
-  [/\/tv/, 'Chamada na TV'],
+  [/\/tv|chamadas/, 'Chamada na TV'],
   [/musica/, 'Música'],
+  [/login/, 'Entrada no sistema'],
+  [/api\/equipe/, 'Equipe'],
+  [/prontuario/, 'Prontuário'],
+  [/cobrancas/, 'Débitos e recebimentos'],
+  [/conversas/, 'Conversas'],
+  [/api\/dados/, 'Leitura e gravação das telas'],
 ];
 
 export function rotuloDaOrigem(origem: string): string {

@@ -1,27 +1,15 @@
-import { supabase } from '@/lib/supabase';
+import { api } from '@/lib/api';
 import type { TabelaDoProntuario } from '@/lib/db/cancelamento';
+import type { VersaoDoRegistro } from '@/lib/db/types';
 
-export type VersaoDoRegistro = {
-  id: string;
-  motivo: 'edicao' | 'cancelamento' | 'exclusao';
-  /** A linha como estava antes da mudança. */
-  versao: Record<string, unknown>;
-  /** Quem mudou (não quem escreveu a versão guardada). */
-  autor_nome: string | null;
-  criado_em: string;
-};
+export type { VersaoDoRegistro };
 
 /**
  * Versões anteriores de um registro, da mais nova para a mais antiga.
- * Ficam só na nuvem: no aplicativo a leitura também vai direto para lá e precisa de internet.
+ * Ficam só no servidor: no aplicativo esta leitura também precisa de internet.
  */
 export async function listarVersoes(tabela: TabelaDoProntuario, linhaId: string): Promise<VersaoDoRegistro[]> {
-  const { data, error } = await supabase.from('prontuario_versoes')
-    .select('id, motivo, versao, autor_nome, criado_em')
-    .eq('tabela', tabela)
-    .eq('linha_id', linhaId)
-    .order('criado_em', { ascending: false })
-    .limit(100);
+  const { data, error } = await api.get<VersaoDoRegistro[]>(`/prontuario/versoes/${tabela}/${linhaId}`);
   if (error) throw error;
-  return (data ?? []) as VersaoDoRegistro[];
+  return data;
 }

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AlertTriangle, Plus, RefreshCw, Search, X } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { api } from '@/lib/api';
 import { dados as tabelas } from '@/lib/local/consulta';
 import Modal from '@/components/ui/Modal';
 import SegmentedControl from '@/components/ui/SegmentedControl';
@@ -30,12 +30,12 @@ import {
   semCobrancaAutomatica,
   situacaoDaCobranca,
   type ClinicaSemRedeSaaS,
-  type FaturaSaaS,
   type RedeDetalheSaaS,
   type RedeSaaS,
   type ResumoAssinaturasSaaS,
   type VisaoGeralSaaS,
 } from '@/lib/saas';
+import { login } from '@/lib/login';
 
 type StatusAcesso = 'verificando' | 'autorizado' | 'negado' | 'erro';
 
@@ -146,20 +146,16 @@ export default function SuperAdminPage() {
     const geracao = ++requisicaoVisao.current;
     if (!opcoes?.silencioso) setCarregandoVisao(true);
     try {
-      const { data, error } = await supabase.rpc('saas_visao_geral');
+      const { data, error } = await api.get<VisaoGeralSaaS>('/painel/resumo');
       if (geracao !== requisicaoVisao.current) return;
       if (error) throw error;
-      const payload = data as unknown as VisaoGeralSaaS | null;
-      if (!payload || !Array.isArray(payload.redes) || !payload.totais) {
-        throw new Error('O servidor devolveu uma visão geral inesperada.');
-      }
-      setVisao(payload);
+      setVisao(data);
       setErroVisao(null);
-      const resumo = await supabase.rpc('saas_assinaturas_resumo');
+      const resumo = await api.get<ResumoAssinaturasSaaS>('/painel/assinaturas/resumo');
       if (geracao !== requisicaoVisao.current) return;
       // Sem o resumo a lista não sabe quem é cobrado: isso é dito, em vez de sumir com as etiquetas.
-      setErroResumo(Boolean(resumo.error) || !resumo.data);
-      if (!resumo.error && resumo.data) setAssinaturas(resumo.data as unknown as ResumoAssinaturasSaaS);
+      setErroResumo(!resumo.data);
+      if (resumo.data) setAssinaturas(resumo.data);
     } catch (falha) {
       if (geracao !== requisicaoVisao.current) return;
       if (tratarAcessoNegado(falha)) return;
@@ -173,17 +169,10 @@ export default function SuperAdminPage() {
     const geracao = ++requisicaoDetalhe.current;
     if (!opcoes?.silencioso) setCarregandoDetalhe(true);
     try {
-      const [{ data, error }, faturas] = await Promise.all([
-        supabase.rpc('saas_rede_detalhe', { p_rede: id }),
-        supabase.rpc('saas_rede_faturas', { p_rede: id }),
-      ]);
+      const { data, error } = await api.get<RedeDetalheSaaS>(`/painel/redes/${id}`);
       if (geracao !== requisicaoDetalhe.current) return;
       if (error) throw error;
-      const payload = data as unknown as RedeDetalheSaaS | null;
-      if (!payload?.rede) throw new Error('A clínica não foi encontrada.');
-      // Com a origem e a situação do pagamento. Se esta leitura falhar, ficam as faturas do próprio detalhe, sem isso.
-      if (!faturas.error && Array.isArray(faturas.data)) payload.faturas = faturas.data as unknown as FaturaSaaS[];
-      setDetalhe(payload);
+      setDetalhe(data);
       setErroDetalhe(null);
     } catch (falha) {
       if (geracao !== requisicaoDetalhe.current) return;
@@ -206,20 +195,19 @@ export default function SuperAdminPage() {
       setStatusAcesso('verificando');
       setErroAcesso(null);
       try {
-        const { data: { session }, error: erroSessao } = await supabase.auth.getSession();
+        const { sessao: session, erro: erroSessao } = await login.sessao();
         if (cancelado) return;
         if (erroSessao) throw erroSessao;
         if (!session) {
           router.replace('/login');
           return;
         }
-        const { data: perfilData, error: erroPerfil } = await tabelas.from('profissionais')
+        const { data: perfil, error: erroPerfil } = await tabelas.from('profissionais')
           .select('is_super_admin')
           .eq('user_id', session.user.id)
-          .single();
+          .maybeSingle();
         if (cancelado) return;
-        if (erroPerfil && erroPerfil.code !== 'PGRST116') throw erroPerfil;
-        const perfil = perfilData as { is_super_admin?: boolean } | null;
+        if (erroPerfil) throw erroPerfil;
         if (perfil?.is_super_admin !== true) {
           setStatusAcesso('negado');
           router.replace('/dashboard');
@@ -309,7 +297,7 @@ export default function SuperAdminPage() {
       title: 'Apagar clínica', confirmLabel: 'Apagar', cancelLabel: 'Cancelar', type: 'warning',
     });
     if (!confirmado) return;
-    const { data: { session } } = await supabase.auth.getSession();
+    const { sessao: session } = await login.sessao();
     if (!session?.access_token) throw new Error('Sua sessão expirou. Entre de novo para continuar.');
     const resposta = await fetch('/api/super-admin/rede', {
       method: 'DELETE',

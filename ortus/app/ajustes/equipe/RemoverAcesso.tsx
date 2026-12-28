@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { api } from '@/lib/api';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { fraseDeErro } from '@/lib/fraseDeErro';
 import Modal from '@/components/ui/Modal';
@@ -43,30 +43,16 @@ export default function RemoverAcesso({ pessoa, clinica, colegas, onFechar, onRe
                 .or('status.eq.agendado,status.is.null').gte('data_hora', new Date().toISOString()),
             tabelas.from('tarefas').select('id', { count: 'exact', head: true })
                 .eq('clinica_id', clinica.id).eq('responsavel_id', pessoa.id).neq('status', 'concluido'),
-            supabase.from('convites_equipe').select('id', { count: 'exact', head: true })
-                .eq('convidante_profissional_id', pessoa.id).eq('status', 'pendente')
-                .contains('clinica_ids', [clinica.id]).gt('expires_at', new Date().toISOString()),
+            api.get<{ total: number }>(`/equipe/pessoas/${pessoa.id}/convites?clinica=${clinica.id}`),
         ]).then(([c, t, v]) => {
             if (!vivo) return;
             setConsultas(c.error ? null : c.count ?? null);
             setTarefas(t.error ? null : t.count ?? null);
             // Sem conseguir contar, quem diz é o banco, depois de retirar.
-            setConvites(v.error ? 0 : v.count ?? 0);
+            setConvites(v.data?.total ?? 0);
         });
         return () => { vivo = false; };
     }, [clinica.id, pessoa.id]);
-
-    /** Devolve false se havia tarefa e ela não mudou de mãos. */
-    async function passarTarefas(): Promise<boolean> {
-        if (tarefas === 0) return true;
-        const { data, error } = await supabase.from('tarefas')
-            .update({ responsavel_id: destino ? Number(destino) : null })
-            .eq('clinica_id', clinica.id).eq('responsavel_id', pessoa.id).neq('status', 'concluido')
-            .select('id');
-        if (error) return false;
-        // Zero linhas com tarefa contada é a recusa do banco, que não vem como erro.
-        return !tarefas || (data?.length ?? 0) > 0;
-    }
 
     async function retirar() {
         if (emCurso.current) return;
@@ -74,24 +60,24 @@ export default function RemoverAcesso({ pessoa, clinica, colegas, onFechar, onRe
         setRetirando(true);
         setErro(null);
         // Direto na nuvem, também no aplicativo: tirar acesso vale na hora, não espera a fila.
-        const { data, error } = await supabase.rpc('equipe_remover_acesso', { p_profissional: Number(pessoa.id), p_clinica: clinica.id });
+        const { data: feito, error } = await api.post<{ clinicas_restantes: number; convites: number; tarefas_com_ela: number | null }>(
+            `/equipe/pessoas/${pessoa.id}/retirar`, { clinica: clinica.id, tarefas_para: destino ? Number(destino) : null },
+        );
         if (error) {
             setErro(fraseDeErro(error, 'Não foi possível retirar o acesso. Tente de novo.'));
             setRetirando(false);
             emCurso.current = false;
             return;
         }
-        const tarefasOk = await passarTarefas();
-        const feito = data as { clinicas_restantes?: number; convites?: number } | null;
-        const restantes = Number(feito?.clinicas_restantes ?? 0);
-        const cancelados = Number(feito?.convites ?? 0);
+        const { clinicas_restantes: restantes, convites: cancelados, tarefas_com_ela: tarefasComEla } = feito;
         onRetirado([
             `${pessoa.nome} não entra mais em ${clinica.nome}.`,
             restantes > 0 ? `Ainda entra em ${restantes} ${restantes === 1 ? 'unidade' : 'unidades'} da rede.` : null,
             cancelados > 0 ? (cancelados === 1
                 ? `Um convite que ${nome} tinha feito para esta unidade deixou de valer.`
                 : `${cancelados} convites que ${nome} tinha feito para esta unidade deixaram de valer.`) : null,
-            tarefasOk ? null : `As tarefas abertas continuam no nome de ${nome}: passe para outra pessoa em Tarefas.`,
+            // null = não deu para passar. Sem tarefa nenhuma contada na abertura, não há o que avisar.
+            tarefasComEla === 0 || (tarefasComEla === null && tarefas === 0) ? null : `As tarefas abertas continuam no nome de ${nome}: passe para outra pessoa em Tarefas.`,
         ].filter(Boolean).join(' '));
     }
 

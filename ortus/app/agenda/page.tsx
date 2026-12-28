@@ -91,7 +91,7 @@ const LETRAS_DIA = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'];
 const CONSULTA_CELULAR = 'not all and (min-width: 768px)';
 // Abaixo de lg a barra flutuante da casca (MobileAppChrome) cobre o fim da tela: 4.5rem, o mesmo desconto do MenuPontos.
 const BARRA_CELULAR = 72;
-// O PostgREST corta a resposta em 1000 linhas: a agenda é lida em blocos.
+// A API corta a resposta em 1000 linhas: a agenda é lida em blocos.
 const BLOCO_AGENDA = 1000;
 const MAX_BLOCOS_AGENDA = 20;
 // O SQLite do desktop recusa lista com mais de 900 itens no filtro "in".
@@ -526,7 +526,7 @@ export default function Agenda() {
 
   /**
    * Carrega só a janela do mês do cursor. Antes vinha a tabela inteira numa
-   * consulta só, e o PostgREST cortava em 1000 linhas sem avisar.
+   * consulta só, e a resposta vinha cortada em 1000 linhas, sem aviso.
    */
   async function carregarEventos({ silencioso = false }: { silencioso?: boolean } = {}) {
       if (!eu || !escopo) return;

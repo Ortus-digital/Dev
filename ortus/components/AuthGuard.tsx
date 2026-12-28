@@ -1,7 +1,5 @@
 ﻿'use client';
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { Session } from '@supabase/supabase-js';
-import { supabase } from '@/lib/supabase';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { lerSessaoCacheUI, modoDados, salvarSessaoCache, sincronizarAgoraUI } from '@/lib/local/cliente';
 import { falhaDeRede, prepararSessaoLocal } from '@/lib/local/sessaoNavegador';
@@ -41,6 +39,7 @@ import { ehPaginaPublica, ehTelaSemCasca } from '@/lib/rotasPublicas';
 import { limparRastrosDaSessao } from '@/lib/sessao';
 import { esquecerConvites } from '@/lib/useConvitesRecebidos';
 import { ContextoAcesso } from '@/lib/useModulos';
+import { login, type Sessao } from '@/lib/login';
 
 /** Quem administra pode mudar o acesso com a tela aberta: confere de novo a cada tanto e ao voltar para a aba. */
 const CONFERIR_ACESSO_MS = 5 * 60_000;
@@ -84,7 +83,7 @@ function Carregando() {
 }
 
 export default function AuthGuard({ children }: { children: React.ReactNode }) {
-  const [session, setSession] = useState<Session | null>(null);
+  const [session, setSession] = useState<Sessao | null>(null);
   const [perfil, setPerfil] = useState<Perfil | null>(null);
   const [loading, setLoading] = useState(true);
   /** O banco respondeu que esta conta não tem cadastro de profissional. */
@@ -108,7 +107,7 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
   const pathnameRef = useRef(pathname);
   const cargaRef = useRef(0);
   const lendoPerfil = useRef(false);
-  /** Dono do último login que o Supabase avisou nesta página. */
+  /** Dono do último login avisado nesta página. */
   const pessoaRef = useRef<string | null>(null);
   const listaPedidaPara = useRef<number | null>(null);
   const novaTentativa = useRef<number | null>(null);
@@ -117,7 +116,7 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
   /** Quando o nível e a situação da conta vieram do banco pela última vez. */
   const contaLidaEm = useRef(0);
 
-  // Os avisos do Supabase e as respostas do banco chegam fora do desenho da tela e precisam do valor de agora.
+  // Os avisos do login e as respostas do banco chegam fora do desenho da tela e precisam do valor de agora.
   useLayoutEffect(() => {
     perfilRef.current = perfil;
     pathnameRef.current = pathname;
@@ -305,7 +304,7 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
     const local = (await modoDados()) === 'local';
     if (local) await prepararSessaoLocal();
     if (!valendo()) return;
-    const { data: { session: sess }, error: erroDaSessao } = await supabase.auth.getSession();
+    const { sessao: sess, erro: erroDaSessao } = await login.sessao();
     if (!valendo()) return;
 
     if (!sess) {
@@ -425,12 +424,12 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
   }, [pathname, tentativa, carregarPerfil]);
 
   useEffect(() => {
-    const { data: sub } = supabase.auth.onAuthStateChange((event, sess) => {
+    const parar = login.aoMudar((evento, sess) => {
       const caminho = pathnameRef.current;
       // Leitura em curso já pega o login de agora: o aviso que chega no meio não pede outra.
       const carregarJa = () => { if (!lendoPerfil.current) setTimeout(() => { void carregarPerfil(); }, 0); };
 
-      if (sess?.access_token && (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION')) {
+      if (sess && evento !== 'saiu') {
         // Só o perfil de quem é o login: o de outra pessoa abriria o aplicativo sem internet com o acesso dela.
         const perfilAtual = perfilRef.current?.user_id === sess.user.id ? perfilRef.current : null;
         void (async () => {
@@ -440,7 +439,7 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
           await salvarSessaoCache({
             access_token: sess.access_token,
             refresh_token: sess.refresh_token,
-            expires_at: sess.expires_at ?? undefined,
+            expires_at: sess.expires_at,
             user: { id: sess.user.id, email: sess.user.email ?? null },
             perfil: perfilAtual ?? desta?.perfil ?? null,
             clinicas: desta?.clinicas ?? [],
@@ -448,7 +447,7 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
         })();
       }
 
-      if (event === 'SIGNED_OUT') {
+      if (evento === 'saiu') {
         limparRastrosDaSessao();
         esquecerConvites();
         pessoaRef.current = null;
@@ -459,13 +458,13 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
       }
       if (!sess) {
         // Sem login, ou login vencido que não deu para renovar. Quem distingue é a leitura.
-        if (event === 'INITIAL_SESSION') carregarJa();
+        if (evento === 'inicio') carregarJa();
         return;
       }
 
       const outraPessoa = pessoaRef.current !== null && pessoaRef.current !== sess.user.id;
       pessoaRef.current = sess.user.id;
-      if (event === 'SIGNED_IN' && outraPessoa) {
+      if ((evento === 'entrou' || evento === 'voltou') && outraPessoa) {
         if (!ehPaginaPublica(caminho)) {
           // Outra conta entrou por outra aba e o login agora é o dela: nada da anterior pode continuar aberto aqui.
           setAuthMarkerCookie();
@@ -481,14 +480,14 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
         esquecerPessoa();
         return;
       }
-      // O Supabase repete SIGNED_IN a cada volta para a aba. Mesma pessoa, já lida: nada a fazer.
+      // Voltar para a aba também avisa. Mesma pessoa, já lida: nada a fazer.
       const jaLida = sessaoPronta.current && perfilRef.current?.user_id === sess.user.id;
-      if (!jaLida && (event === 'SIGNED_IN' || event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED')) {
+      if (!jaLida) {
         sessaoPronta.current = false;
         carregarJa();
       }
     });
-    return () => sub.subscription.unsubscribe();
+    return parar;
   }, [carregarPerfil, esquecerPessoa, router]);
 
   useEffect(() => {

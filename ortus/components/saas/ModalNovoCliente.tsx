@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, Copy, Loader2, X } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { api } from '@/lib/api';
 import { chamarApi } from '@/lib/apiAutenticada';
 import { mesDaCompetencia } from '@/lib/assinaturas';
 import { mascaraTelefone } from '@/lib/mascaras';
@@ -80,10 +80,10 @@ export default function ModalNovoCliente({ open, onClose, onNascida, onCriado }:
     setCopiado(false);
 
     let vivo = true;
-    void supabase.from('planos_saas').select('codigo, nome, valor_centavos, limite_unidades').eq('ativo', true).order('ordem').then(({ data, error }) => {
+    void api.get<Plano[]>('/painel/redes/planos').then(({ data }) => {
       if (!vivo) return;
       // Sem a leitura do catálogo a janela continua servindo: só não sugere o preço.
-      setPlanos(!error && data?.length ? (data as Plano[]) : PLANOS_SAAS.map((p) => ({ codigo: p.value, nome: p.label, valor_centavos: 0, limite_unidades: null })));
+      setPlanos(data?.length ? data : PLANOS_SAAS.map((p) => ({ codigo: p.value, nome: p.label, valor_centavos: 0, limite_unidades: null })));
     });
     void pagamentoPronto().then((pronto) => { if (vivo) setSemPagamento(pronto === false); });
     return () => { vivo = false; };

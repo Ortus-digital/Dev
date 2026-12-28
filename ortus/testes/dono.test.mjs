@@ -2,14 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-process.env.NEXT_PUBLIC_SUPABASE_URL ||= 'http://127.0.0.1:1';
-process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||= 'chave-de-teste';
-
 const saas = await import('@/lib/saas');
 const { agruparFalhas, estadoDaRotina, lerAlerta, rotuloDaOrigem, ROTINAS } = await import('@/components/saas/operacao');
 const { juntarFormulario } = await import('@/components/saas/formulario');
-const { juntarMensagens, naoLidaPelaClinica, naoLidaPelaOrtus } = await import('@/lib/conversas');
-const { conferirConfiguracao } = await import('@/lib/configServidor');
+const { juntarMensagens, naoLidaPelaClinica, naoLidaPelaOrtus } = await import('@/lib/conversasRegras');
+const { conferirConfiguracao } = await import('@/api/src/saude/configuracao');
 const { FRASE_BANCO_DESATUALIZADO } = await import('@/lib/fraseDeErro');
 
 const NOME_INTERNO = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/;
@@ -190,11 +187,11 @@ test('a frase do banco e a das rotas passam; o texto técnico não', () => {
 });
 
 test('banco atrasado, sessão vencida e queda de rede têm frase própria', () => {
-  assert.equal(saas.mensagemDeErro({ code: 'PGRST202', message: 'Could not find the function' }, PADRAO), FRASE_BANCO_DESATUALIZADO);
+  assert.equal(saas.mensagemDeErro({ code: '42883', message: 'function saas_x() does not exist' }, PADRAO), FRASE_BANCO_DESATUALIZADO);
   assert.match(saas.mensagemDeErro(new TypeError('Failed to fetch'), PADRAO), /Sem conexão/);
   assert.match(saas.mensagemDeErro({ message: 'TypeError: Failed to fetch', code: '' }, PADRAO), /Sem conexão/);
-  assert.match(saas.mensagemDeErro({ code: 'PGRST301', message: 'JWT expired' }, PADRAO), /sessão expirou/);
-  assert.match(saas.mensagemDeErro(new Error('Auth session missing!'), PADRAO), /sessão expirou/);
+  assert.match(saas.mensagemDeErro({ code: 'rede', message: 'Failed to fetch' }, PADRAO), /Sem conexão/);
+  assert.match(saas.mensagemDeErro({ code: 'sem_login', message: 'Sua sessão expirou. Entre de novo.' }, PADRAO), /sessão expirou/);
   assert.match(saas.mensagemDeErro({ code: '23503', message: 'violates foreign key constraint' }, PADRAO), /registros ligados/);
 });
 
@@ -231,13 +228,16 @@ test('rotina: rodou, falhou, parou, não terminou e está rodando', () => {
 });
 
 test('as cinco rotinas, com a folga de cada uma', () => {
-  assert.deepEqual(ROTINAS.map((r) => [r.id, r.toleranciaHoras]), [['lembretes', 20], ['assinaturas', 20], ['backup', 26], ['vigia', 16], ['rapida', 14]]);
+  assert.deepEqual(ROTINAS.map((r) => [r.id, r.toleranciaHoras]), [['lembretes', 20], ['assinaturas', 20], ['backup', 26], ['vigia', 1], ['rapida', 1]]);
 });
 
 test('todo item de configuração do servidor tem explicação, sem nome interno', () => {
-  const nada = { env: {}, endereco: 'nenhum', segredos: 'ilegivel', pagamento: 'x', redesComCobranca: 2, planosAVenda: 3, googleIncompleto: true };
-  const meio = { ...nada, env: { R2_ACCOUNT_ID: 'x', TWILIO_FROM: 'x' }, endereco: 'vercel', segredos: 'nenhum', redesComCobranca: 0 };
-  const itens = [...conferirConfiguracao(nada), ...conferirConfiguracao(meio)];
+  const nada = { env: {}, endereco: 'nenhum', pastaAceitaArquivo: false, segredos: 'ilegivel', pagamento: 'x', redesComCobranca: 2, planosAVenda: 3, googleIncompleto: true };
+  const meio = { ...nada, env: { R2_ACCOUNT_ID: 'x', TWILIO_FROM: 'x' }, segredos: 'nenhum', redesComCobranca: 0 };
+  const noDisco = { ...nada, env: { ORTUS_ARQUIVOS_PASTA: '/var/lib/ortus/arquivos' }, pastaAceitaArquivo: true };
+  const itens = [nada, meio, noDisco].flatMap(conferirConfiguracao);
+  // As duas de cada item que tem as duas.
+  for (const duas of ['arquivos', 'cifra', 'pagamento']) assert.equal(new Set(itens.filter((i) => i.chave === duas).map((i) => i.nivel)).size, 2, duas);
   assert.ok(itens.length > 15);
   for (const item of itens) {
     const chave = `${item.nivel === 'aviso' ? 'aviso' : 'config'}:${item.chave}`;
@@ -265,12 +265,22 @@ test('alerta de rotina e de cobrança: título em palavras e onde resolver', () 
   assert.match(pagamento.texto, /nº 123/);
 });
 
+test('cópia diária do banco e disco cheio: título em palavras, e o texto sem repetir o título', () => {
+  const copia = lerAlerta({ chave: 'copia_banco', detalhe: 'Cópia diária do banco: a última é de 40 horas atrás. Veja o timer da cópia na VM.' });
+  assert.deepEqual([copia.titulo, copia.texto, copia.grupo], ['Cópia diária do banco', 'A última é de 40 horas atrás. Veja o timer da cópia na VM.', 'problema']);
+  const disco = lerAlerta({ chave: 'disco', detalhe: 'Disco do servidor: só 7% livre (3,1 GB). Cheio, o banco para de gravar.' });
+  assert.deepEqual([disco.titulo, disco.texto], ['Disco do servidor', 'Só 7% livre (3,1 GB). Cheio, o banco para de gravar.']);
+});
+
 test('falhas juntas por parte do servidor, com o detalhe só para copiar', () => {
   const f = (origem, mensagem) => ({ origem, criado_em: '2026-12-23T12:00:00Z', mensagem, codigo: '23505', onde: null });
   const grupos = agruparFalhas([f('api/relatos', 'a'), f('rotina/lembretes', 'b'), f('rotina/lembretes', 'c')]);
   assert.deepEqual(grupos.map((g) => [g.rotulo, g.total]), [['Lembretes de consulta', 2], ['Relatos', 1]]);
   assert.match(grupos[0].detalhe, /23505 \| b/);
   assert.equal(rotuloDaOrigem('algo/novo'), 'Outra parte do servidor');
+  // A falha que ninguém tratou chega com o método e o endereço da rota.
+  assert.deepEqual(['POST /api/armazenamento', 'GET /api/public/midia/*caminho', 'GET /api/saude/vigia', 'PATCH /api/painel/redes/:id', 'POST /api/login/entrar'].map(rotuloDaOrigem),
+    ['Arquivos', 'Arquivos', 'Vigia da operação', 'Painel SaaS', 'Entrada no sistema']);
   assert.deepEqual(agruparFalhas([]), []);
 });
 

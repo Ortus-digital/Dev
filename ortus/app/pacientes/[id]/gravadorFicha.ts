@@ -8,6 +8,7 @@
  * Sem React de propósito: a regra é testada em testes/ficha.test.mjs.
  */
 import { aplicarAlteracoes, diferencas, igual, juntarTextos, limparTextos, type AlteracaoFicha, type ConflitoFicha, type FichaJson, type ListasAntigas, type PassoDaFicha } from '@/lib/fichaMescla';
+import { ficouSemResposta } from '@/lib/fraseDeErro';
 
 export type SituacaoGravacao = 'salvo' | 'pendente' | 'salvando' | 'falhou';
 export type RespostaDaMescla = { ficha: FichaJson; updated_at?: string | null; conflitos?: ConflitoFicha[] };
@@ -193,8 +194,7 @@ export function criarGravador(opcoes: OpcoesDoGravador) {
       return true;
     } catch (erro) {
       ultimoErro = erro;
-      // Erro com código é o banco dizendo que não gravou. Sem código, a resposta é que não chegou.
-      if ((erro as { code?: unknown } | null)?.code) semResposta = jaMandado;
+      if (!ficouSemResposta(erro)) semResposta = jaMandado; // recusou: nada disto entrou no banco
       if (!sujo) sujoDesde = Date.now();
       sujo = true;
       opcoes.aoMudarSituacao('falhou', erro);

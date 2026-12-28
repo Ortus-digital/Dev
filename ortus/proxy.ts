@@ -7,9 +7,11 @@ import { recusarForaDaJanela } from '@/lib/local/janela';
 import { repassarAoSite, soNoSite } from '@/lib/local/site';
 import { hostLocalValido } from '@/desktop/lib/origemLocal.cjs';
 
+/** Onde a API escuta (pasta `api/`). Na VM o Nginx manda `/api/` direto para ela, sem passar por aqui. */
+const API = (process.env.ORTUS_API_URL || 'http://127.0.0.1:3510').replace(/\/$/, '');
+
 const PUBLIC_PREFIXES = [
   '/_next',
-  '/api/public',
   '/assets',
   // Espelho estático da landing (HTML, JS, fontes e vídeo). Sem isso o
   // guard manda o iframe para o login e as animações não carregam.
@@ -19,29 +21,6 @@ const PUBLIC_PREFIXES = [
   '/favicon',
   '/icon',
   '/apple-icon',
-  // Rotina do agendador (cron da Vercel ou timer da VM): não carrega cookie de
-  // sessão. A barreira real é a própria rota, que exige
-  // `Authorization: Bearer $CRON_SECRET` e falha fechada (401) sem a variável.
-  '/api/lembretes/processar',
-  '/api/assinaturas/processar',
-  '/api/rotinas/rapida',
-  '/api/backup/processar',
-  // Volta do consentimento do Google Agenda: quem vale é o "state" de uso
-  // único conferido na rota (no desktop o navegador do sistema não tem sessão).
-  '/api/google/retorno',
-  // Volta do Spotify e do YouTube Music. Quem vale é o state de uso único
-  // guardado no cookie ao começar a conexão.
-  '/api/musica/spotify/retorno',
-  '/api/musica/youtube/retorno',
-  // Saúde do servidor para o monitor externo. Não devolve dado de clínica.
-  '/api/saude',
-  // Webhook do provedor de pagamento: quem autentica é a assinatura HMAC da
-  // requisição, conferida dentro da rota. Sem assinatura válida, 401.
-  '/api/pagamentos/webhook',
-  // Rotas do aplicativo desktop. Elas mesmas checam se estão dentro do .exe
-  // (404 no site) e exigem a sessão local; o guard não deve redirecionar
-  // chamadas de dados para a tela de login.
-  '/api/local',
 ];
 
 /** Extensões de arquivo estático que nunca precisam de sessão (imagens e ícones). */
@@ -72,9 +51,13 @@ export function proxy(request: NextRequest): Response | Promise<Response> {
     } else {
       const fora = recusarForaDaJanela(request);
       if (fora) return fora;
-      // O aplicativo não tem a chave do servidor: estas rotas quem atende é o site publicado, com o login da pessoa.
+      // O aplicativo só tem as rotas do computador; as outras quem atende é a API do site, com o login da pessoa.
       if (soNoSite(pathname)) return repassarAoSite(request);
     }
+    if (pathname.startsWith('/api/')) return NextResponse.next();
+  } else if (pathname.startsWith('/api/')) {
+    // Quem confere o login de cada rota é a própria API.
+    return NextResponse.rewrite(new URL(`${pathname}${request.nextUrl.search}`, API));
   }
 
   if (process.env.NODE_ENV === 'production' && ehRotaDeExperimento(pathname)) {
@@ -90,11 +73,6 @@ export function proxy(request: NextRequest): Response | Promise<Response> {
 
   const authed = request.cookies.get(COOKIE_AUTH)?.value === '1';
   if (!authed) {
-    // API sem sessão responde 401 em JSON: redirecionar um fetch para a
-    // página de login devolvia HTML com status 200 e escondia o erro.
-    if (pathname.startsWith('/api/')) {
-      return NextResponse.json({ error: 'Não autenticado.' }, { status: 401 });
-    }
     const loginUrl = new URL('/login', request.url);
     if (pathname !== '/login') {
       // Com a busca: o link do convite (?id=…&chave=…) precisa chegar inteiro depois do login.

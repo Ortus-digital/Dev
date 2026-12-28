@@ -1,10 +1,9 @@
-import { supabase } from '@/lib/supabase';
-import { dados as tabelas } from '@/lib/local/consulta';
+import { api } from '@/lib/api';
+import { aplicarAlteracoes, type AlteracaoFicha, type FichaGravada, type FichaJson } from '@/lib/fichaMescla';
 import { modoDados } from '@/lib/local/cliente';
-import { aplicarAlteracoes, type AlteracaoFicha, type ConflitoFicha, type FichaJson } from '@/lib/fichaMescla';
-import { bancoDesatualizado } from '@/lib/fraseDeErro';
+import { dados as tabelas } from '@/lib/local/consulta';
 
-export type FichaGravada = { ficha: FichaJson; updated_at: string | null; conflitos: ConflitoFicha[] };
+export type { FichaGravada };
 
 const TENTATIVAS = 5;
 
@@ -23,15 +22,15 @@ export async function lerFicha(pacienteId: string): Promise<{ ficha: FichaJson; 
 /**
  * Grava só o que mudou na ficha clínica (ver lib/fichaMescla.ts).
  *
- * No site quem mescla é o banco, com a linha travada. No aplicativo (o banco local não tem
- * função) e no banco que ainda não recebeu `ficha_mesclar`, a mescla é feita aqui: lê a linha,
- * aplica e grava só se ela continua como foi lida; se alguém gravou no meio, lê de novo.
+ * No site quem mescla é o banco, com a linha travada. No aplicativo (o banco do computador não
+ * tem função) a mescla é feita aqui: lê a linha, aplica e grava só se ela continua como foi lida;
+ * se alguém gravou no meio, lê de novo.
  */
 export async function mesclarFicha(pacienteId: string, alteracoes: AlteracaoFicha[]): Promise<FichaGravada> {
   if ((await modoDados()) !== 'local') {
-    const { data, error } = await supabase.rpc('ficha_mesclar', { p_paciente: pacienteId, p_alteracoes: alteracoes });
-    if (!error) return { conflitos: [], ...(data as Omit<FichaGravada, 'conflitos'>) };
-    if (!bancoDesatualizado(error)) throw error;
+    const { data, error } = await api.post<FichaGravada>(`/prontuario/ficha/${pacienteId}`, { alteracoes });
+    if (error) throw error;
+    return data;
   }
 
   let recusada: string | null | undefined;

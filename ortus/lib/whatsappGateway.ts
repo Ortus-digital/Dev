@@ -1,23 +1,20 @@
-import { spawn, type ChildProcess } from 'node:child_process';
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import http from 'node:http';
-import path from 'node:path';
-import { registrarFalha } from '@/lib/registro';
+import { registrarFalha, type ContextoFalha } from '@/lib/registro';
 
 /**
- * Ponte entre o site e o serviço do WhatsApp (services/whatsapp/server.mjs).
+ * Ponte entre o Ortus e o serviço do WhatsApp (services/whatsapp/server.mjs).
+ * Quem usa: a API do site (api/src/whatsapp e o vigia) e o servidor do
+ * aplicativo de computador (app/api/whatsapp).
  *
- * O whatsapp-web.js abre um navegador e guarda a sessão em disco: precisa de um
- * processo que fica ligado, coisa que função serverless não é. Por isso o modo
- * é explícito:
+ * O whatsapp-web.js abre um navegador e guarda a sessão em disco: é um processo
+ * à parte, que fica ligado. Por isso o modo é explícito:
  *
  *   aplicativo    o Ortus de computador sobe o serviço e entrega endereço e
  *                 segredo a este servidor (ORTUS_DESKTOP=1).
- *   servidor      processo sempre ligado (uma VM), informado por
- *                 WHATSAPP_GATEWAY_URL e WHATSAPP_GATEWAY_SECRET.
- *   filho         este servidor sobe o serviço como processo filho. Vale em
- *                 desenvolvimento; em produção só com WHATSAPP_GATEWAY_AUTOSTART=1.
+ *   servidor      processo sempre ligado (na VM, ortus-whatsapp.service),
+ *                 informado por WHATSAPP_GATEWAY_URL e WHATSAPP_GATEWAY_SECRET.
+ *   filho         a API sobe o serviço como processo filho
+ *                 (api/src/whatsapp/processo.ts). Vale em desenvolvimento; em
+ *                 produção só com WHATSAPP_GATEWAY_AUTOSTART=1.
  *   indisponivel  nenhum dos três. A rota diz isso e a tela explica, em vez de
  *                 oferecer um Conectar que nunca funcionaria.
  *
@@ -26,10 +23,9 @@ import { registrarFalha } from '@/lib/registro';
  * falhas e quem chama recebe uma frase fixa.
  */
 
-const PRODUCAO = process.env.NODE_ENV === 'production';
-const URL_INFORMADA = (process.env.WHATSAPP_GATEWAY_URL || '').trim();
-const URL_BASE = (URL_INFORMADA || 'http://127.0.0.1:3920').replace(/\/$/, '');
-const ARQUIVO_SEGREDO = path.join(process.cwd(), 'services', 'whatsapp', '.gateway-secret');
+const emProducao = () => process.env.NODE_ENV === 'production';
+const urlInformada = () => (process.env.WHATSAPP_GATEWAY_URL || '').trim();
+const urlBase = () => (urlInformada() || 'http://127.0.0.1:3920').replace(/\/$/, '');
 
 export type ModoWhatsapp = 'aplicativo' | 'servidor' | 'indisponivel';
 type ModoInterno = ModoWhatsapp | 'filho';
@@ -98,7 +94,7 @@ export function fraseDoServico(texto: unknown): string | null {
 
 function enderecoLocal() {
   try {
-    const host = new URL(URL_BASE).hostname;
+    const host = new URL(urlBase()).hostname;
     return host === '127.0.0.1' || host === 'localhost';
   } catch {
     return false;
@@ -109,14 +105,10 @@ function modoInterno(): ModoInterno {
   const segredoNoAmbiente = Boolean(process.env.WHATSAPP_GATEWAY_SECRET);
   // No aplicativo quem sobe o serviço é o Electron, que informa as duas variáveis.
   if (process.env.ORTUS_DESKTOP === '1') {
-    return URL_INFORMADA && segredoNoAmbiente ? 'aplicativo' : 'indisponivel';
+    return urlInformada() && segredoNoAmbiente ? 'aplicativo' : 'indisponivel';
   }
-  // Na Vercel o processo não fica vivo, então daqui não se sobe nada.
-  const sobeDaqui = !process.env.VERCEL
-    && enderecoLocal()
-    && (!PRODUCAO || process.env.WHATSAPP_GATEWAY_AUTOSTART === '1');
-  if (sobeDaqui) return 'filho';
-  return URL_INFORMADA && segredoNoAmbiente ? 'servidor' : 'indisponivel';
+  if (daApi.garantirServico && enderecoLocal() && (!emProducao() || process.env.WHATSAPP_GATEWAY_AUTOSTART === '1')) return 'filho';
+  return urlInformada() && segredoNoAmbiente ? 'servidor' : 'indisponivel';
 }
 
 let avisouSemServico = false;
@@ -134,176 +126,30 @@ export function modoWhatsapp(): ModoWhatsapp {
   return modo === 'filho' ? 'servidor' : modo;
 }
 
-export function whatsappGatewayConfigurado() {
-  return modoInterno() !== 'indisponivel';
+type DaApi = {
+  /** O registro de falhas que o painel do dono mostra. Sem ele, a falha sai só no stderr. */
+  registrar?: (contexto: ContextoFalha, erro: unknown) => Promise<void>;
+  /** Sobe o serviço nesta máquina, no modo `filho`. */
+  garantirServico?: (porta: number) => Promise<MotivoFalha | null>;
+};
+let daApi: DaApi = {};
+
+/** O que só a API do site tem. O aplicativo de computador usa este arquivo sem nada disto. */
+export function ligarGatewayNaApi(partes: DaApi): void {
+  daApi = partes;
 }
 
 const ultimoRegistro = new Map<string, number>();
 
 /** A tela consulta o estado a cada poucos segundos: a mesma falha entra no registro uma vez a cada dez minutos. */
-function anotar(chave: string, detalhe: string) {
+export function anotarFalhaDoGateway(chave: string, detalhe: string): void {
   const agora = Date.now();
   if (agora - (ultimoRegistro.get(chave) ?? 0) < 600_000) return;
   ultimoRegistro.set(chave, agora);
-  void registrarFalha({ origem: 'whatsapp/gateway', extra: { motivo: chave } }, new Error(detalhe));
+  void (daApi.registrar ?? registrarFalha)({ origem: 'whatsapp/gateway', extra: { motivo: chave } }, new Error(detalhe));
 }
 
-type Subida = MotivoFalha | null;
-
-let subida: Promise<Subida> | null = null;
-let processo: ChildProcess | null = null;
-let encerrado: Promise<void> | null = null;
-let falhaDoFilho: MotivoFalha | null = null;
-let esperarAte = 0;
 let semRespostaDesde = 0;
-
-function segredoAtual() {
-  const doAmbiente = process.env.WHATSAPP_GATEWAY_SECRET || '';
-  // Fora do modo filho o serviço foi ligado por outro processo: o segredo é o
-  // que o ambiente informa, e um arquivo antigo aqui não vale nada para ele.
-  if (doAmbiente || modoInterno() !== 'filho') return doAmbiente;
-  try {
-    if (fs.existsSync(ARQUIVO_SEGREDO)) {
-      const salvo = fs.readFileSync(ARQUIVO_SEGREDO, 'utf8').trim();
-      if (salvo) {
-        process.env.WHATSAPP_GATEWAY_SECRET = salvo;
-        return salvo;
-      }
-    }
-  } catch {
-    /* o arquivo pode não existir ainda */
-  }
-  return '';
-}
-
-function saude(porta: number) {
-  return new Promise<boolean>((resolve) => {
-    const req = http.get({ host: '127.0.0.1', port: porta, path: '/saude', timeout: 1_000 }, (res) => {
-      res.resume();
-      resolve(res.statusCode === 200);
-    });
-    req.on('timeout', () => {
-      req.destroy();
-      resolve(false);
-    });
-    req.on('error', () => resolve(false));
-  });
-}
-
-function pausa(ms: number) {
-  return new Promise<void>((resolve) => setTimeout(resolve, ms));
-}
-
-/** No modo filho o segredo nasce aqui e vai para o processo pelo ambiente. */
-function garantirSegredoLocal() {
-  const atual = segredoAtual();
-  if (atual) return atual;
-  if (modoInterno() !== 'filho') return '';
-  const novo = crypto.randomBytes(32).toString('hex');
-  try {
-    fs.mkdirSync(path.dirname(ARQUIVO_SEGREDO), { recursive: true });
-    fs.writeFileSync(ARQUIVO_SEGREDO, novo, { mode: 0o600 });
-  } catch {
-    /* segue só na memória desta execução */
-  }
-  process.env.WHATSAPP_GATEWAY_SECRET = novo;
-  return novo;
-}
-
-function processoVivo() {
-  return Boolean(processo && processo.exitCode === null && processo.signalCode === null && !processo.killed);
-}
-
-/** O que interessa da saída de um processo que caiu: da linha do erro em diante. */
-function resumoDaSaida(saida: string) {
-  // O Node colore o stack; os códigos de cor só sujam o registro.
-  const linhas = saida.replace(/\u001b\[[0-9;]*m/g, '').split(/\r?\n/).map((linha) => linha.trim()).filter(Boolean);
-  const erro = linhas.findIndex((linha) => /^[A-Za-z]*Error\b/.test(linha));
-  return (erro >= 0 ? linhas.slice(erro) : linhas.slice(-4)).join(' | ') || 'sem saída';
-}
-
-function ligarFilho(arquivo: string, pasta: string, porta: number) {
-  const ambiente: NodeJS.ProcessEnv = {
-    ...process.env,
-    WHATSAPP_GATEWAY_HOST: '127.0.0.1',
-    WHATSAPP_GATEWAY_PORT: String(porta),
-    WHATSAPP_GATEWAY_SECRET: segredoAtual(),
-  };
-  delete ambiente.PORT;
-  const filho = spawn(process.execPath, [arquivo], {
-    cwd: pasta,
-    env: ambiente,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-  });
-  processo = filho;
-  falhaDoFilho = null;
-  // Cauda da saída do processo: só entra no registro de falhas, nunca numa resposta.
-  let saida = '';
-  const guardar = (pedaco: Buffer) => {
-    saida = (saida + pedaco.toString('utf8')).slice(-4000);
-  };
-  filho.stdout?.on('data', guardar);
-  filho.stderr?.on('data', guardar);
-  encerrado = new Promise<void>((resolve) => {
-    let avisado = false;
-    const aoEncerrar = (descricao: string) => {
-      if (avisado) return;
-      avisado = true;
-      if (processo === filho) processo = null;
-      falhaDoFilho = /MODULE_NOT_FOUND|Cannot find (module|package)/.test(saida) ? 'nao_instalado' : 'parou';
-      // A tela consulta a cada poucos segundos e cada tentativa abre um processo: espera antes da próxima.
-      esperarAte = Date.now() + 30_000;
-      anotar(`filho:${falhaDoFilho}`, `Serviço do WhatsApp encerrou (${descricao}): ${resumoDaSaida(saida)}`);
-      resolve();
-    };
-    // Sem ouvinte de `error`, um processo que nem chega a abrir derruba o servidor inteiro.
-    filho.once('error', (erro) => aoEncerrar(`não abriu: ${erro.message}`));
-    // `close` vem depois de a saída de erro chegar inteira; `exit` viria antes dela.
-    filho.once('close', (codigo, sinal) => aoEncerrar(`código ${codigo ?? 'nenhum'}, sinal ${sinal ?? 'nenhum'}`));
-  });
-  filho.unref();
-}
-
-async function subirWhatsappLocal(porta: number): Promise<Subida> {
-  const pasta = path.join(process.cwd(), 'services', 'whatsapp');
-  const arquivo = path.join(pasta, 'server.mjs');
-  if (!fs.existsSync(arquivo)) {
-    anotar('filho:nao_instalado', 'O arquivo do serviço do WhatsApp (services/whatsapp/server.mjs) não existe na pasta deste servidor.');
-    return 'nao_instalado';
-  }
-  if (!processoVivo()) {
-    try {
-      ligarFilho(arquivo, pasta, porta);
-    } catch (erro) {
-      anotar('filho:parou', `Serviço do WhatsApp não abriu: ${erro instanceof Error ? erro.message : 'erro desconhecido'}`);
-      return 'parou';
-    }
-  }
-  const limite = Date.now() + 20_000;
-  while (Date.now() < limite) {
-    if (await saude(porta)) return null;
-    if (!processoVivo()) {
-      await Promise.race([encerrado ?? Promise.resolve(), pausa(1_000)]);
-      return falhaDoFilho || 'parou';
-    }
-    await pausa(400);
-  }
-  return 'abrindo';
-}
-
-async function garantirWhatsappLocal(): Promise<Subida> {
-  if (!garantirSegredoLocal()) return 'nao_configurado';
-  const porta = Number(new URL(URL_BASE).port || 3920);
-  if (await saude(porta)) return null;
-  if (!subida) {
-    if (!processoVivo() && Date.now() < esperarAte) return falhaDoFilho || 'parou';
-    subida = subirWhatsappLocal(porta).finally(() => {
-      subida = null;
-    });
-  }
-  return subida;
-}
 
 export type RespostaGateway =
   | { ok: true; status: number; dados: unknown }
@@ -317,16 +163,16 @@ function falha(status: number, motivo: MotivoFalha, erro: string = AVISOS_WHATSA
 function semResposta(modo: ModoInterno, erro: unknown): RespostaGateway {
   const nome = erro instanceof Error ? erro.name : '';
   if (nome === 'TimeoutError' || nome === 'AbortError') {
-    anotar('demorou', 'O serviço do WhatsApp não respondeu dentro do tempo limite.');
+    anotarFalhaDoGateway('demorou', 'O serviço do WhatsApp não respondeu dentro do tempo limite.');
     return falha(504, 'demorou');
   }
   const causa = erro instanceof Error && erro.cause && typeof erro.cause === 'object'
     ? (erro.cause as { code?: unknown }).code
     : null;
-  anotar(
+  anotarFalhaDoGateway(
     `sem_resposta:${modo}`,
     `Serviço do WhatsApp sem resposta (modo ${modo}, ${typeof causa === 'string' ? causa : 'falha de rede'}).`
-    + (modo === 'servidor' && PRODUCAO ? ' Em produção o site não sobe o serviço: confira o processo que deveria estar ligado.' : ''),
+    + (modo === 'servidor' && emProducao() ? ' Em produção a API não sobe o serviço: confira o processo que deveria estar ligado.' : ''),
   );
   const agora = Date.now();
   if (!semRespostaDesde) semRespostaDesde = agora;
@@ -348,15 +194,15 @@ export async function chamarWhatsappGateway(
   const modo = modoInterno();
   if (modo === 'indisponivel') return falha(503, 'nao_configurado');
   if (modo === 'filho') {
-    const impedimento = await garantirWhatsappLocal();
+    const impedimento = await daApi.garantirServico!(Number(new URL(urlBase()).port || 3920));
     if (impedimento) return falha(503, impedimento);
   }
-  const segredo = segredoAtual();
+  const segredo = process.env.WHATSAPP_GATEWAY_SECRET;
   if (!segredo) return falha(503, 'nao_configurado');
 
   let resposta: Response;
   try {
-    resposta = await fetch(`${URL_BASE}${caminho}`, {
+    resposta = await fetch(`${urlBase()}${caminho}`, {
       method: init?.method || 'GET',
       headers: {
         'content-type': 'application/json',
@@ -378,12 +224,12 @@ export async function chamarWhatsappGateway(
   const frase = fraseDoServico(texto);
   if (frase) return falha(resposta.status, 'servico', frase);
   if (resposta.status === 401 || resposta.status === 403) {
-    anotar('recusou', `O serviço do WhatsApp recusou o segredo deste servidor (HTTP ${resposta.status}).`);
+    anotarFalhaDoGateway('recusou', `O serviço do WhatsApp recusou o segredo deste servidor (HTTP ${resposta.status}).`);
     return falha(502, 'recusou');
   }
   // O caminho vai sem a consulta: nela viajam telefone e id de conversa.
   const rota = caminho.split('?')[0];
-  anotar(
+  anotarFalhaDoGateway(
     `servico:${resposta.status}:${rota.split('/')[3] || 'estado'}`,
     `O serviço do WhatsApp respondeu HTTP ${resposta.status} em ${rota}: ${typeof texto === 'string' ? texto : 'sem texto'}`,
   );

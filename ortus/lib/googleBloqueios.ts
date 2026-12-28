@@ -1,23 +1,16 @@
 /**
  * Horários ocupados no Google Agenda dos profissionais (compromissos marcados direto no Google, lidos pela
- * rotina do servidor), para desenhar na agenda. Quem confere na hora de marcar é lib/conflitoAgenda.ts.
- * Lido da nuvem; sem internet, não aparecem.
+ * rotina do servidor), para desenhar na agenda e para conferir na hora de marcar (lib/conflitoAgenda.ts).
+ * Vêm da API; sem internet, não aparecem.
  */
-import { supabase } from '@/lib/supabase';
-import { lerTudo } from '@/lib/paginar';
+import { api } from '@/lib/api';
 
 export type BloqueioGoogle = { profissional_id: number; inicio: string; fim: string };
 
-/** Compromissos de vários profissionais num período. */
-export async function bloqueiosNoPeriodo(profissionalIds: number[], inicio: Date, fim: Date): Promise<BloqueioGoogle[]> {
-  if (profissionalIds.length === 0) return [];
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return [];
-  // Em páginas: equipe grande passa de 500 compromissos no mês, e os do fim do mês sumiam da grade.
-  return lerTudo<BloqueioGoogle>((de, ate) => supabase.from('google_bloqueios')
-    .select('profissional_id, inicio, fim')
-    .in('profissional_id', profissionalIds)
-    .lt('inicio', fim.toISOString())
-    .gt('fim', inicio.toISOString())
-    .order('inicio').order('id')
-    .range(de, ate));
+/** Compromissos de vários profissionais num período. Lança quando a leitura falha. */
+export async function bloqueiosNoPeriodo(profissionais: number[], inicio: Date, fim: Date): Promise<BloqueioGoogle[]> {
+  if (profissionais.length === 0 || (typeof navigator !== 'undefined' && navigator.onLine === false)) return [];
+  const { data, error } = await api.post<BloqueioGoogle[]>('/google/bloqueios', { profissionais, inicio: inicio.toISOString(), fim: fim.toISOString() });
+  if (error) throw error;
+  return data;
 }

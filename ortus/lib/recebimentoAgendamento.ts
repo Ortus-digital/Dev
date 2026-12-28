@@ -2,9 +2,9 @@
  * Receber e concluir consulta. "Concluir" sempre diz o que aconteceu com o valor: entrou agora (todo ou
  * em parte), ficou em aberto, já é cobrado pelo orçamento aprovado ou não tinha valor.
  */
+import { api } from '@/lib/api';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { gravarLote, modoDados } from '@/lib/local/cliente';
-import { supabase } from '@/lib/supabase';
 import { carregarConfigComErro } from '@/lib/configClinica';
 import { CONFIG_KEYS } from '@/lib/configKeys';
 import { normalizarTaxasMaquininha, TAXAS_MAQUININHA_PADRAO, type TaxaMaquininha } from '@/lib/configDefaults';
@@ -150,9 +150,9 @@ export async function receberConsulta(
 /** Passa o valor da consulta para um débito do paciente (receber em parte, parcelar, cancelar a cobrança). Devolve o id do débito. */
 export async function consultaVirarDebito(agendamentoId: number): Promise<number> {
   if ((await modoDados()) !== 'local') {
-    const { data, error } = await supabase.rpc('consulta_virar_debito', { p_agendamento: agendamentoId });
+    const { data, error } = await api.post<{ debito_id: number }>(`/cobrancas/consultas/${agendamentoId}/virar-debito`);
     if (error) throw error;
-    return Number(data);
+    return data.debito_id;
   }
   // No computador não há função do banco: as mesmas conferências, e as duas linhas gravadas juntas.
   const [consulta, cobranca] = await Promise.all([
@@ -197,13 +197,12 @@ export async function receberDebitoPorId(id: number, r: Recebimento, quando: str
     if (centavos(numero(atual.valor)) !== valorVisto) throw recusa('O valor em aberto deste débito mudou. Atualize a tela e confira antes de receber.');
   }
   if ((await modoDados()) !== 'local') {
-    const { data, error } = await supabase.rpc('debito_receber', {
-      p_debito: id, p_valor: r.quitado, p_liquido: r.liquido, p_formas: r.formas,
-      p_taxa_id: r.taxaId, p_taxa_nome: r.taxaNome, p_taxa_percentual: r.taxaPercentual, p_quando: quando,
+    const { data, error } = await api.post<{ pago_id: number; restante: number }>(`/cobrancas/debitos/${id}/receber`, {
+      valor: r.quitado, liquido: r.liquido, formas: r.formas,
+      taxa_id: r.taxaId, taxa_nome: r.taxaNome, taxa_percentual: r.taxaPercentual, quando,
     });
     if (error) throw error;
-    const saida = data as { pago_id: number; restante: number | string };
-    return { origem: 'debito', origemId: String(saida.pago_id), restante: numero(saida.restante) };
+    return { origem: 'debito', origemId: String(data.pago_id), restante: data.restante };
   }
   const { data, error } = await tabelas.from('paciente_debitos').select('*').eq('id', id).maybeSingle();
   if (error) throw error;

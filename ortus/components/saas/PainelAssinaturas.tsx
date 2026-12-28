@@ -2,8 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { Loader2, Mail, RefreshCw, RotateCcw, Search } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
-import { chamarApi } from '@/lib/apiAutenticada';
+import { api } from '@/lib/api';
 import {
   formatarDataHora,
   mensagemDeErro,
@@ -57,12 +56,12 @@ export default function PainelAssinaturas({
   const [ocupado, setOcupado] = useState<string | null>(null);
 
   const carregar = useCallback(async () => {
-    const { data, error } = await supabase.rpc('saas_assinaturas_pendencias');
+    const { data, error } = await api.get<PendenciasAssinaturaSaaS>('/painel/assinaturas/pendencias');
     if (error) setErro(mensagemDeErro(error, 'Não foi possível carregar as assinaturas.'));
     else {
       // Carregou: o aviso de uma falha anterior não fica em cima da lista.
       setErro(null);
-      setDados(data as PendenciasAssinaturaSaaS);
+      setDados(data);
     }
     setCarregando(false);
   }, []);
@@ -75,8 +74,8 @@ export default function PainelAssinaturas({
     setOcupado(id);
     setErro(null);
     setSucesso(null);
-    const r = await chamarApi('/api/super-admin/assinaturas', { metodo: 'POST', corpo });
-    if (!r.ok) setErro(motivoLegivel(r.dados.error) || 'Não foi possível concluir.');
+    const { error } = await api.post('/super-admin/assinaturas', corpo);
+    if (error) setErro(motivoLegivel(mensagemDeErro(error, 'Não foi possível concluir.')));
     else {
       setSucesso(ok);
       await carregar();

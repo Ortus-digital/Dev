@@ -3,10 +3,10 @@
  * e desfazer um recebimento. Vale no site e no aplicativo; cada gravação confere se a conta ainda está
  * como a tela mostrou.
  */
+import { api } from '@/lib/api';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { incluirSemDobrar } from '@/lib/db/inclusao';
 import { gravarLote, modoDados, type OperacaoLote } from '@/lib/local/cliente';
-import { supabase } from '@/lib/supabase';
 import { centavos, diaDe, ehDebitoAntigo, erroDasParcelas, numero, recusa, valorDaConsulta, type ContaAReceber, type Recebimento } from '@/lib/dinheiro';
 import { cancelarLancamento, pagarLancamento } from '@/lib/lancamentos';
 import {
@@ -63,7 +63,7 @@ export async function parcelarConta(conta: ContaAReceber, parcelas: { valor: num
 /** O débito vira a primeira parcela e as outras nascem ligadas a ele; a soma continua sendo o valor do débito. */
 export async function parcelarDebito(id: number, parcelas: { valor: number; vencimento: string }[]): Promise<void> {
   if ((await modoDados()) !== 'local') {
-    const { error } = await supabase.rpc('debito_parcelar', { p_debito: id, p_parcelas: parcelas });
+    const { error } = await api.post(`/cobrancas/debitos/${id}/parcelar`, { parcelas });
     if (error) throw error;
     return;
   }

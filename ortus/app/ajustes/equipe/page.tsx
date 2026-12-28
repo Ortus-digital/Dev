@@ -151,7 +151,7 @@ export default function EquipePage() {
 
     // Modal final com credenciais
     const [credenciais, setCredenciais] = useState<{
-        email: string; senha: string; nome: string; avisoEmail?: string; avisoFalhou?: boolean; avisoPermissoes?: string;
+        email: string; senha: string; nome: string; avisoEmail?: string; avisoFalhou?: boolean;
     } | null>(null);
     const [copiado, setCopiado] = useState<'email' | 'senha' | 'tudo' | null>(null);
 
@@ -304,7 +304,7 @@ export default function EquipePage() {
                     setErro(mensagemErroConvite(error, 'Não foi possível enviar o convite.'));
                     return;
                 }
-                // P0002: e-mail sem conta Ortus → segue para a criação normal.
+                // E-mail sem conta no Ortus: segue para o cadastro.
             }
 
             if (conviteCriado) {
@@ -328,14 +328,13 @@ export default function EquipePage() {
                 return;
             }
 
-            // Fluxo antigo: e-mail sem conta, cria o usuário com senha temporária.
+            // Sem conta ainda: nasce com senha temporária.
             const { ok, dados } = await chamarApi<{
                 success?: boolean;
                 email?: string;
                 senha_temporaria?: string;
                 email_enviado?: boolean;
                 email_erro?: string;
-                warning?: string;
             }>('/api/admin/criar-usuario', { metodo: 'POST', corpo: { nome, email, cargo: form.cargo, clinicas: form.clinicas } });
             if (!ok || !dados.success || !dados.email || !dados.senha_temporaria) {
                 setErro(dados.error || 'Não foi possível criar o acesso. Tente de novo em instantes.');
@@ -351,7 +350,6 @@ export default function EquipePage() {
                 avisoEmail: dados.email_enviado === true
                     ? 'Avisamos a pessoa por e-mail que o acesso existe. A senha não vai no e-mail: é você quem entrega.'
                     : `O e-mail de aviso não saiu${dados.email_erro ? ` (${dados.email_erro})` : ''}. Avise a pessoa você mesmo.`,
-                avisoPermissoes: dados.warning,
             });
             // No aplicativo a pessoa nasceu na nuvem: a cópia do computador busca antes de a lista ser lida.
             await sincronizarAgoraUI();
@@ -1094,9 +1092,6 @@ export default function EquipePage() {
                                 <p className={`rounded-lg border px-3 py-2 text-xs ${credenciais.avisoFalhou ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-neutral-200 bg-neutral-50 text-neutral-600'}`}>
                                     {credenciais.avisoEmail}
                                 </p>
-                            )}
-                            {credenciais.avisoPermissoes && (
-                                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">{credenciais.avisoPermissoes}</p>
                             )}
                             <button
                                 onClick={() => void copiar('tudo')}

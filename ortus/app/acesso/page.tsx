@@ -5,7 +5,8 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { AlertTriangle, Loader2, MailCheck } from 'lucide-react';
 import { setAuthMarkerCookie } from '@/lib/authCookies';
-import { supabase } from '@/lib/supabase';
+import { dados as tabelas } from '@/lib/local/consulta';
+import { login } from '@/lib/login';
 import { limparRastrosDaSessao } from '@/lib/sessao';
 
 /**
@@ -37,13 +38,12 @@ function Acesso() {
     setEstado('confirmando');
     // O link vale para a conta da compra, não para quem já estiver logado neste navegador (computador
     // compartilhado): a sessão aberta sai só daqui (escopo local) e os caches dela vão junto.
-    const { data: atual } = await supabase.auth.getSession();
-    if (atual.session) {
-      await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+    if ((await login.sessao()).sessao) {
+      await login.sair();
       limparRastrosDaSessao();
     }
-    const { data, error } = await supabase.auth.verifyOtp({ token_hash: token, type: 'recovery' });
-    if (error || !data.session) {
+    const sessao = await login.entrarPeloLink(token).catch(() => null);
+    if (!sessao) {
       setEstado('expirado');
       return;
     }
@@ -51,10 +51,9 @@ function Acesso() {
     if (senha) {
       // Quem ainda não criou a primeira senha (ex.: comprou e não chegou a criar) segue pelo primeiro
       // acesso, que também pede o aceite dos termos. Na dúvida (perfil não lido), a tela de senha nova.
-      const { data: perfil } = await supabase
-        .from('profissionais')
+      const { data: perfil } = await tabelas.from('profissionais')
         .select('precisa_trocar_senha')
-        .eq('user_id', data.session.user.id)
+        .eq('user_id', sessao.user.id)
         .maybeSingle();
       window.location.replace(perfil?.precisa_trocar_senha === true ? '/primeiro-acesso' : '/redefinir-senha');
       return;

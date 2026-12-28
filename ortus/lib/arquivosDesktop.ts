@@ -121,7 +121,7 @@ async function atender(origem: string, req: Request, fazer: (quem: Quem) => Prom
   }
 }
 
-/** Onde a pessoa entra e o que administra: a regra de lib/chamadorApi.ts, lida do banco deste computador. */
+/** Onde a pessoa entra e o que administra: a regra de api/src/chamador/chamador.service.ts, lida do banco deste computador. */
 async function acessoNaClinica(prof: Profissional, clinicaId: number): Promise<{ entra: boolean; administra: boolean }> {
   if (prof.is_super_admin) return { entra: true, administra: true };
   const [vinculo] = await consultarLocal<{ convidado?: boolean | null }>('profissionais_clinicas', {
@@ -160,7 +160,7 @@ async function donaDoCaminho(caminho: string): Promise<{ clinicaId: number | nul
 
 /**
  * Quem abre e quem mexe em cada arquivo: a mesma regra do site
- * (`autorizarClinica`, em lib/armazenamentoServidor.ts). Mudou lá, muda aqui.
+ * (`autorizar`, em api/src/arquivos/arquivos.service.ts). Mudou lá, muda aqui.
  */
 async function autorizar({ prof, userId }: Quem, caminho: string, acao: 'ler' | 'gravar'): Promise<Recusa | null> {
   if (CAMINHO_AVATAR.test(caminho)) {

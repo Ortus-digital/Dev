@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { Building2, Loader2, Save, X } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { api } from '@/lib/api';
 import Modal from '@/components/ui/Modal';
 import CustomSelect from '@/components/ui/CustomSelect';
 import { UF_OPTIONS } from '@/lib/formOptions';
@@ -12,14 +12,12 @@ import { ErroInline } from './Feedback';
 
 type Props = {
   open: boolean;
-  redeId: string;
   clinica: ClinicaDaRedeSaaS | null;
   onClose: () => void;
   onSalvo: () => Promise<void> | void;
 };
 
 type Formulario = {
-  nome: string;
   telefone: string;
   email: string;
   cep: string;
@@ -32,39 +30,26 @@ type Formulario = {
   limiteGb: string;
 };
 
-const VAZIO: Formulario = {
-  nome: '', telefone: '', email: '', cep: '', rua: '', numero: '',
-  complemento: '', bairro: '', cidade: '', uf: '', limiteGb: '',
-};
-
 function deClinica(clinica: ClinicaDaRedeSaaS | null): Formulario {
-  if (!clinica) return { ...VAZIO };
   return {
-    nome: clinica.nome ?? '',
-    telefone: clinica.telefone ?? '',
-    email: clinica.email ?? '',
-    cep: clinica.cep ?? '',
-    rua: clinica.rua ?? '',
-    numero: clinica.numero ?? '',
-    complemento: clinica.complemento ?? '',
-    bairro: clinica.bairro ?? '',
-    cidade: clinica.cidade ?? '',
-    uf: clinica.uf ?? '',
-    limiteGb: clinica.limite_armazenamento_mb
+    telefone: clinica?.telefone ?? '',
+    email: clinica?.email ?? '',
+    cep: clinica?.cep ?? '',
+    rua: clinica?.rua ?? '',
+    numero: clinica?.numero ?? '',
+    complemento: clinica?.complemento ?? '',
+    bairro: clinica?.bairro ?? '',
+    cidade: clinica?.cidade ?? '',
+    uf: clinica?.uf ?? '',
+    limiteGb: clinica?.limite_armazenamento_mb
       ? String(Math.round((clinica.limite_armazenamento_mb / 1024) * 100) / 100).replace('.', ',')
       : '',
   };
 }
 
-/**
- * Endereço, contato e espaço de uma unidade. Na edição só vai ao banco o que
- * mudou. Renomear, mover e apagar ficam na linha da unidade.
- *
- * A escrita passa por `saas_clinica_salvar`, que exige `is_super_admin()`
- * no banco — a tela não é a barreira de segurança.
- */
-export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }: Props) {
-  const [form, setForm] = useState<Formulario>(VAZIO);
+/** Endereço, contato e espaço de uma unidade. Só vai ao banco o que mudou. Renomear, mover e apagar ficam na linha da unidade. */
+export default function ModalClinica({ open, clinica, onClose, onSalvo }: Props) {
+  const [form, setForm] = useState<Formulario>(() => deClinica(clinica));
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
 
@@ -74,8 +59,6 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
     setErro(null);
     setSalvando(false);
   }, [open, clinica]);
-
-  const editando = clinica != null;
 
   function fechar() {
     if (salvando) return;
@@ -109,23 +92,17 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
 
   async function salvar(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (salvando) return;
+    if (salvando || !clinica) return;
     setErro(null);
 
-    const nome = form.nome.trim();
-    if (!nome) {
-      setErro('Informe o nome da unidade.');
-      return;
-    }
-
     const inicial = deClinica(clinica);
-    const dados: Record<string, unknown> = { nome };
+    const dados: Record<string, unknown> = {};
     for (const chave of ['telefone', 'email', 'cep', 'rua', 'numero', 'complemento', 'bairro', 'cidade', 'uf'] as const) {
-      if (!editando || form[chave].trim() !== inicial[chave].trim()) dados[chave] = form[chave];
+      if (form[chave].trim() !== inicial[chave].trim()) dados[chave] = form[chave];
     }
     // O banco ignora um espaço fora da faixa sem avisar: quem avisa é a tela. E só vai se mudou, para não arredondar o que estava lá.
     const limite = form.limiteGb.trim();
-    if (editando && limite !== inicial.limiteGb) {
+    if (limite !== inicial.limiteGb) {
       const gb = Number(limite.replace(',', '.'));
       if (!limite || !Number.isFinite(gb) || gb < 0.1 || gb > 1024) {
         setErro('O espaço vai de 0,1 GB a 1024 GB.');
@@ -136,16 +113,7 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
 
     setSalvando(true);
     try {
-      if (editando) {
-        // O banco exige o nome: vai o de agora, para não desfazer uma troca feita por outra pessoa.
-        const { data: lida } = await supabase.from('clinicas').select('nome').eq('id', clinica.id).maybeSingle();
-        if (lida?.nome) dados.nome = lida.nome;
-      }
-      const { error } = await supabase.rpc('saas_clinica_salvar', {
-        p_id: editando ? clinica.id : null,
-        p_rede: redeId,
-        p_dados: dados,
-      });
+      const { error } = await api.patch(`/painel/clinicas/${clinica.id}`, { dados });
       if (error) throw error;
       await onSalvo();
       onClose();
@@ -172,14 +140,8 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
       <form onSubmit={salvar} className="flex max-h-[92dvh] flex-col sm:max-h-[90vh]">
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-black/5 px-4 py-4 sm:px-5">
           <div className="min-w-0">
-            <h2 className="text-lg font-semibold text-neutral-900">
-              {editando ? 'Detalhes da unidade' : 'Nova unidade'}
-            </h2>
-            <p className="mt-0.5 text-xs font-medium text-neutral-400">
-              {editando
-                ? `${clinica.nome}: endereço, contato e espaço para arquivos.`
-                : 'A nova filial entra nesta clínica e já pode receber equipe e pacientes.'}
-            </p>
+            <h2 className="text-lg font-semibold text-neutral-900">Detalhes da unidade</h2>
+            <p className="mt-0.5 text-xs font-medium text-neutral-400">{clinica?.nome}: endereço, contato e espaço para arquivos.</p>
           </div>
           <button
             type="button"
@@ -197,29 +159,13 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
               <Building2 size={16} />
             </span>
             <p className="text-[11px] leading-relaxed text-neutral-500">
-              {editando
-                ? 'O telefone e o endereço saem nos documentos da unidade. O espaço é só dela.'
-                : 'O nome aparece no seletor de unidades da equipe.'}
+              O telefone e o endereço saem nos documentos da unidade. O espaço é só dela.
             </p>
           </div>
 
           <ErroInline mensagem={erro} className="mb-3" />
 
           <div className="grid grid-cols-1 gap-x-3 gap-y-3 sm:grid-cols-2">
-            {!editando && (
-              <label className="sm:col-span-2">
-                <span className={rotuloClasse}>Nome da unidade <span className="text-red-500">*</span></span>
-                <input
-                  value={form.nome}
-                  onChange={(e) => campo('nome', e.target.value)}
-                  className={campoClasse}
-                  placeholder="Ex.: Sorrir Centro"
-                  required
-                  autoFocus
-                />
-              </label>
-            )}
-
             <label>
               <span className={rotuloClasse}>Telefone</span>
               <input
@@ -310,18 +256,16 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
               />
             </label>
 
-            {editando && (
-              <label>
-                <span className={rotuloClasse}>Espaço para arquivos (GB)</span>
-                <input
-                  inputMode="decimal"
-                  value={form.limiteGb}
-                  onChange={(e) => campo('limiteGb', e.target.value.replace(/[^\d.,]/g, ''))}
-                  className={campoClasse}
-                  placeholder="1"
-                />
-              </label>
-            )}
+            <label>
+              <span className={rotuloClasse}>Espaço para arquivos (GB)</span>
+              <input
+                inputMode="decimal"
+                value={form.limiteGb}
+                onChange={(e) => campo('limiteGb', e.target.value.replace(/[^\d.,]/g, ''))}
+                className={campoClasse}
+                placeholder="1"
+              />
+            </label>
           </div>
         </div>
 
@@ -340,7 +284,7 @@ export default function ModalClinica({ open, redeId, clinica, onClose, onSalvo }
               className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-neutral-900 px-4 text-sm font-medium text-white hover:bg-neutral-800 disabled:opacity-50"
             >
               {salvando ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
-              {salvando ? 'Salvando...' : editando ? 'Salvar' : 'Criar unidade'}
+              {salvando ? 'Salvando...' : 'Salvar'}
             </button>
           </div>
         </div>

@@ -1,5 +1,5 @@
+import { login } from '@/lib/login';
 /** Chamada às rotas /api do site com o token da sessão (Authorization: Bearer). */
-import { supabase } from '@/lib/supabase';
 
 export type RespostaApi<T> = { ok: boolean; status: number; dados: T & { error?: string } };
 
@@ -7,7 +7,7 @@ export async function chamarApi<T = Record<string, unknown>>(
   caminho: string,
   { metodo = 'GET', corpo }: { metodo?: 'GET' | 'POST'; corpo?: unknown } = {},
 ): Promise<RespostaApi<T>> {
-  const { data: { session } } = await supabase.auth.getSession();
+  const { sessao: session } = await login.sessao();
   const token = session?.access_token;
   if (!token) return { ok: false, status: 401, dados: { error: 'Sua sessão expirou. Entre de novo.' } as T & { error?: string } };
   try {

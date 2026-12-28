@@ -2,14 +2,12 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ArrowLeft, Building2, Check, Copy, Loader2, Plus, X } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { api } from '@/lib/api';
 import { chamarApi } from '@/lib/apiAutenticada';
-import { PERMISSION_PRESETS, presetIdFromCargo } from '@/lib/permissionPresets';
 import CustomSelect from '@/components/ui/CustomSelect';
 import MenuPontos from '@/components/ui/MenuPontos';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
 import {
-  administradoresDaRaiz,
   centavosParaDigitacao,
   destinatariosDaCobranca,
   digitarMoeda,
@@ -71,28 +69,6 @@ type Props = {
 const CAMPO = 'h-10 w-full rounded-md border border-neutral-200 bg-white px-3 text-sm text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-neutral-900 disabled:bg-neutral-50';
 const ROTULO = 'mb-1.5 block text-xs font-medium text-neutral-500';
 const TITULO = 'text-base font-semibold text-neutral-900';
-
-/**
- * Define em quais unidades desta clínica a pessoa entra: tudo numa transação, conferido e
- * auditado pelo banco. As unidades novas ganham os módulos do cargo; as que saíram perdem os delas.
- */
-async function definirAcesso(pessoa: Pick<ProfissionalDaRedeSaaS, 'id' | 'cargo'>, redeId: string, clinicas: number[]) {
-  const modulos = PERMISSION_PRESETS.find((p) => p.id === presetIdFromCargo(pessoa.cargo))?.modulos ?? [];
-  const { error } = await supabase.rpc('saas_acesso_definir', {
-    p_profissional: pessoa.id, p_rede: redeId, p_clinicas: clinicas, p_modulos: modulos,
-  });
-  if (error) throw error;
-}
-
-/** Como a clínica está agora: a tela pode estar aberta há tempo, e gravar por ela desfaria uma mudança de acesso. */
-async function lerDetalhe(redeId: string): Promise<RedeDetalheSaaS> {
-  const { data, error } = await supabase.rpc('saas_rede_detalhe', { p_rede: redeId });
-  if (error) throw error;
-  return data as unknown as RedeDetalheSaaS;
-}
-
-/** Em quais unidades desta clínica a pessoa entra. O mesmo vínculo pode estar gravado duas vezes. */
-const unidadesDe = (pessoa?: ProfissionalDaRedeSaaS) => [...new Set((pessoa?.clinicas_rede ?? []).map((c) => c.id))];
 
 function mesmosIds(a: number[], b: number[]) {
   if (a.length !== b.length) return false;
@@ -284,38 +260,16 @@ function Filiais({ redeId, detalhe, redes, onAtualizar, onUnidadeMovida }: { red
     setPendente(limpo);
     setOcupado(true);
     try {
-      const { data, error } = await supabase.rpc('saas_clinica_salvar', {
-        p_id: null,
-        p_rede: redeId,
-        p_dados: { nome: limpo },
-      });
+      // Quem administra a raiz já passa a entrar na filial nova.
+      const { data, error } = await api.post<{ entraram: string[] }>('/painel/clinicas', { rede: redeId, dados: { nome: limpo } });
       if (error) throw error;
-      const novoId = Number((data as { id?: number } | null)?.id);
-
-      // Quem administra a raiz passa a entrar na filial nova. Se a leitura falhar, a filial já existe: o aviso diz o que falta.
-      const atual = await lerDetalhe(redeId).catch(() => null);
-      const entraram: string[] = [];
-      const faltaram: string[] = [];
-      if (atual && Number.isInteger(novoId) && novoId > 0) {
-        for (const admin of administradoresDaRaiz(atual)) {
-          try {
-            await definirAcesso(admin, redeId, [...unidadesDe(admin), novoId]);
-            entraram.push(admin.nome);
-          } catch {
-            faltaram.push(admin.nome);
-          }
-        }
-      }
       setPendente(null);
       await onAtualizar();
-      const completo = atual !== null && faltaram.length === 0;
       void showAlert(
-        !completo
-          ? `A filial "${limpo}" foi criada, mas ${faltaram.length ? `${faltaram.join(', ')} ainda não entra nela` : 'não deu para liberar quem administra'}. Marque a filial em Acessos.`
-          : entraram.length
-            ? `A filial "${limpo}" foi criada. Já entra nela: ${entraram.join(', ')}.`
-            : `A filial "${limpo}" foi criada. Ninguém entra nela ainda: marque a filial em Acessos.`,
-        { title: 'Filial criada', type: completo ? 'success' : 'warning' },
+        data.entraram.length
+          ? `A filial "${limpo}" foi criada. Já entra nela: ${data.entraram.join(', ')}.`
+          : `A filial "${limpo}" foi criada. Ninguém entra nela ainda: marque a filial em Acessos.`,
+        { title: 'Filial criada', type: 'success' },
       );
     } catch (falha) {
       setNome(limpo);
@@ -338,21 +292,9 @@ function Filiais({ redeId, detalhe, redes, onAtualizar, onUnidadeMovida }: { red
     setErro(null);
     setOcupado(true);
     try {
-      const { error } = await supabase.rpc('saas_clinica_salvar', {
-        p_id: clinica.id,
-        p_rede: redeId,
-        p_dados: { nome: limpo },
-      });
+      const { error } = await api.patch(`/painel/clinicas/${clinica.id}`, { dados: { nome: limpo }, rede_junto: juntas });
       if (error) throw error;
       setEditando(null);
-      if (juntas) {
-        const { error: redeErr } = await supabase.rpc('saas_rede_salvar', { p_id: redeId, p_dados: { nome: limpo } });
-        if (redeErr) {
-          setErro('A unidade mudou de nome, mas o nome da clínica neste painel não. Mude em Cadastro.');
-          await onAtualizar();
-          return;
-        }
-      }
       await onAtualizar();
       void showAlert(matriz && !juntas ? 'Nome da unidade atualizado. O da clínica muda em Cadastro.' : 'Nome atualizado.', { title: 'Salvo', type: 'success' });
     } catch (falha) {
@@ -379,7 +321,7 @@ function Filiais({ redeId, detalhe, redes, onAtualizar, onUnidadeMovida }: { red
     });
     if (!ok) return;
     setOcultas((atual) => [...atual, clinica.id]);
-    const { error } = await supabase.rpc('saas_clinica_excluir', { p_id: clinica.id });
+    const { error } = await api.apagar(`/painel/clinicas/${clinica.id}`);
     if (error) {
       setOcultas((atual) => atual.filter((item) => item !== clinica.id));
       setErro(mensagemDeErro(error, 'Não foi possível apagar a filial.'));
@@ -478,7 +420,7 @@ function Filiais({ redeId, detalhe, redes, onAtualizar, onUnidadeMovida }: { red
         </button>
       </div>
       <ErroInline mensagem={erro} className="mt-2" />
-      <ModalClinica open={detalhes.aberta} redeId={redeId} clinica={detalhes.clinica} onClose={() => setDetalhes((atual) => ({ ...atual, aberta: false }))} onSalvo={onAtualizar} />
+      <ModalClinica open={detalhes.aberta} clinica={detalhes.clinica} onClose={() => setDetalhes((atual) => ({ ...atual, aberta: false }))} onSalvo={onAtualizar} />
       {movendo && (
         <MoverUnidade
           unidade={movendo}
@@ -507,7 +449,7 @@ function Acessos({ redeId, detalhe, onAtualizar }: { redeId: string; detalhe: Re
   const [marcadas, setMarcadas] = useState<number[]>([]);
   const [criando, setCriando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
-  const [senha, setSenha] = useState<{ email: string; senha: string; aviso: string | null } | null>(null);
+  const [senha, setSenha] = useState<{ email: string; senha: string } | null>(null);
   const [copiado, setCopiado] = useState(false);
 
   function alternar(id: number) {
@@ -526,7 +468,7 @@ function Acessos({ redeId, detalhe, onAtualizar }: { redeId: string; detalhe: Re
       return;
     }
     setCriando(true);
-    const r = await chamarApi<{ email?: string; senha_temporaria?: string; warning?: string }>('/api/admin/criar-usuario', {
+    const r = await chamarApi<{ email?: string; senha_temporaria?: string }>('/api/admin/criar-usuario', {
       metodo: 'POST',
       corpo: { nome: nome.trim(), email: email.trim().toLowerCase(), cargo: 'Funcionário', clinicas: marcadas },
     });
@@ -535,7 +477,7 @@ function Acessos({ redeId, detalhe, onAtualizar }: { redeId: string; detalhe: Re
       setCriando(false);
       return;
     }
-    setSenha({ email: r.dados.email || email.trim().toLowerCase(), senha: r.dados.senha_temporaria || '', aviso: r.dados.warning || null });
+    setSenha({ email: r.dados.email || email.trim().toLowerCase(), senha: r.dados.senha_temporaria || '' });
     setCopiado(false);
     setAberto(false);
     setNome('');
@@ -572,7 +514,6 @@ function Acessos({ redeId, detalhe, onAtualizar }: { redeId: string; detalhe: Re
               {copiado ? 'Copiada' : 'Copiar'}
             </button>
           </div>
-          {senha.aviso && <p className="mt-1 text-xs text-amber-800">{senha.aviso}</p>}
         </div>
       )}
 
@@ -654,7 +595,7 @@ function AcessoPessoa({
   onAtualizar: () => Promise<void>;
 }) {
   const { showConfirm, showAlert } = useCustomAlert();
-  const origem = unidadesDe(pessoa);
+  const origem = pessoa.clinicas_rede.map((c) => c.id);
   const [marcadas, setMarcadas] = useState<number[]>(origem);
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
@@ -686,23 +627,19 @@ function AcessoPessoa({
     }))) return;
     setSalvando(true);
     setErro(null);
-    try {
-      const agora = (await lerDetalhe(redeId)).profissionais.find((p) => p.id === pessoa.id);
-      if (!mesmosIds(unidadesDe(agora), origem)) {
-        // A clínica também muda acessos: gravar por cima devolveria a unidade que ela tirou.
-        await onAtualizar();
-        void showAlert(`O acesso de ${pessoa.nome} mudou depois que a tela abriu. Confira como ele está e marque de novo.`, { title: 'Nada foi gravado', type: 'warning' });
-        return;
-      }
-      await definirAcesso(pessoa, redeId, marcadas);
+    // `antes`: a clínica também muda acessos, e a tela pode estar aberta há tempo. Se mudou, o servidor recusa.
+    const { error } = await api.put(`/painel/redes/${redeId}/acessos/${pessoa.id}`, { clinicas: marcadas, antes: origem });
+    if (!error) {
       await onAtualizar();
       void showAlert(sai ? `${pessoa.nome} não entra mais nesta clínica.` : `O acesso de ${pessoa.nome} foi atualizado.`, { title: sai ? 'Acesso retirado' : 'Acesso salvo', type: 'success' });
-    } catch (falha) {
+    } else if (error.code === 'mudou') {
+      await onAtualizar();
+      void showAlert(`O acesso de ${pessoa.nome} mudou depois que a tela abriu. Confira como ele está e marque de novo.`, { title: 'Nada foi gravado', type: 'warning' });
+    } else {
       setMarcadas(origem);
-      setErro(mensagemDeErro(falha, 'Não foi possível salvar o acesso. Nada foi alterado.'));
-    } finally {
-      setSalvando(false);
+      setErro(mensagemDeErro(error, 'Não foi possível salvar o acesso. Nada foi alterado.'));
     }
+    setSalvando(false);
   }
 
   return (
@@ -775,7 +712,7 @@ function PlanoEValor({
     }
     setSalvando(true);
     setErro(null);
-    const { error } = await supabase.rpc('saas_rede_salvar', { p_id: redeId, p_dados: dados });
+    const { error } = await api.patch(`/painel/redes/${redeId}`, dados);
     if (error) setErro(mensagemDeErro(error, 'Não foi possível salvar o plano e o valor.'));
     else {
       await onAtualizar();

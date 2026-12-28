@@ -1,6 +1,5 @@
-import { supabase } from '@/lib/supabase';
 import { modoDados, salvarSessaoCache } from '@/lib/local/cliente';
-import { chaveSessaoSupabase, falhaDeRede } from '@/lib/local/sessaoNavegador';
+import { login } from '@/lib/login';
 import { clearAuthCookies } from '@/lib/authCookies';
 import { clearProfileSession } from '@/lib/profileSession';
 
@@ -28,7 +27,7 @@ const CHAVES_DA_SESSAO = [
  * sessão, clínica ativa, lista de clínicas e os caches de lista por rota
  * (pacientes, agenda, equipe, relatórios...), que vivem em `sessionStorage`.
  *
- * Chamado no logout e sempre que o Supabase avisa que a sessão acabou, para
+ * Chamado no logout e sempre que o login avisa que a sessão acabou, para
  * que a próxima pessoa a entrar neste navegador não veja dado da anterior.
  */
 export function limparRastrosDaSessao() {
@@ -49,11 +48,8 @@ export function limparRastrosDaSessao() {
 /** A nuvem não responde agora. Perguntado na hora: o sistema só diz se há rede, não se ela chega à internet. */
 async function semInternet(): Promise<boolean> {
   if (navigator.onLine === false) return true;
-  const resposta = await Promise.race([
-    supabase.auth.getUser(),
-    new Promise<null>((seguir) => setTimeout(() => seguir(null), 4_000)),
-  ]).catch(() => null);
-  return !resposta || Boolean(resposta.error && falhaDeRede(resposta.error));
+  const respondeu = login.conferir().then(() => true, () => false);
+  return !(await Promise.race([respondeu, new Promise<false>((seguir) => setTimeout(() => seguir(false), 4_000))]));
 }
 
 type Perguntar = (mensagem: string, opcoes: {
@@ -75,23 +71,14 @@ export async function confirmarSaida(perguntar: Perguntar): Promise<boolean> {
   });
 }
 
-/** Logout completo: sessão local do desktop, sessão do Supabase e rastros no navegador. */
+/** Logout completo: sessão local do desktop, o login deste aparelho e os rastros no navegador. */
 export async function encerrarSessao() {
   try {
     await salvarSessaoCache(null);
   } catch {
     /* o cache local é melhor-esforço */
   }
-  try {
-    // Só este aparelho. O padrão encerra a pessoa em todos, e o aplicativo da recepção pararia de sincronizar.
-    const { error } = await supabase.auth.signOut({ scope: 'local' });
-    if (error) {
-      // Sem rede a saída é recusada e o login continua guardado. Tirado daqui, a segunda chamada só avisa as telas.
-      localStorage.removeItem(chaveSessaoSupabase());
-      await supabase.auth.signOut({ scope: 'local' });
-    }
-  } catch {
-    /* a limpeza abaixo tira o resto */
-  }
+  // Só este aparelho: em todos, o aplicativo da recepção pararia de sincronizar.
+  await login.sair();
   limparRastrosDaSessao();
 }

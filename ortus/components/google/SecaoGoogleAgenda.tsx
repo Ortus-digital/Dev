@@ -4,7 +4,8 @@
  * Perfil → Google Agenda: cada profissional liga a própria agenda do Google.
  * As consultas dele vão para lá (primeiro nome e tipo, sem dado clínico) e,
  * se quiser, os compromissos marcados direto no Google ocupam o horário na
- * Ortus.
+ * Ortus. No aplicativo de computador a conexão é feita pelo site: é para ele
+ * que o Google devolve a pessoa.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarDays, Loader2 } from 'lucide-react';
@@ -12,6 +13,7 @@ import { useSearchParams } from 'next/navigation';
 import Switch from '@/components/ui/Switch';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
 import { chamarApi } from '@/lib/apiAutenticada';
+import { modoDados } from '@/lib/local/cliente';
 import { useVoltaDaPagina } from '@/lib/useVoltaDaPagina';
 
 type Status = {
@@ -21,19 +23,20 @@ type Status = {
   email: string | null;
   bloquear_horarios: boolean;
   ultimo_erro: string | null;
-  /** Aplicativo de computador: a conexão é feita pelo site. */
-  desktop?: boolean;
-  site?: string | null;
 };
+
+const SITE = (process.env.NEXT_PUBLIC_APP_URL || '').replace(/\/$/, '');
 
 export default function SecaoGoogleAgenda({ className = '' }: { className?: string }) {
   const { showAlert, showConfirm } = useCustomAlert();
   const parametros = useSearchParams();
   const [status, setStatus] = useState<Status | null>(null);
+  const [noAplicativo, setNoAplicativo] = useState(false);
   const [ocupado, setOcupado] = useState(false);
   const [semResposta, setSemResposta] = useState(false);
 
   const carregar = useCallback(async () => {
+    if ((await modoDados()) === 'local') { setNoAplicativo(true); return; }
     const r = await chamarApi<Status>('/api/google/status');
     setSemResposta(!r.ok);
     if (r.ok) setStatus(r.dados);
@@ -97,22 +100,22 @@ export default function SecaoGoogleAgenda({ className = '' }: { className?: stri
         <CalendarDays size={16} className="text-neutral-500" />
         <h2 className="text-sm font-semibold text-neutral-900">Google Agenda</h2>
       </div>
-      {status === null && semResposta ? (
+      {noAplicativo ? (
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-sm text-neutral-600">No aplicativo de computador, o Google Agenda é ligado e desligado pelo site do Ortus, com o mesmo login. Ligado lá, as consultas marcadas aqui também vão para o Google quando sincronizarem.</p>
+          {SITE && (
+            <a href={`${SITE}/perfil`} target="_blank" rel="noopener noreferrer" className="inline-flex h-10 shrink-0 items-center justify-center rounded-md border border-neutral-200 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50">
+              Abrir o site
+            </a>
+          )}
+        </div>
+      ) : status === null && semResposta ? (
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <p role="alert" className="text-sm text-neutral-600">Não deu para ver a sua conexão com o Google agora.</p>
           <button type="button" onClick={() => void carregar()} className="inline-flex h-11 shrink-0 items-center justify-center rounded-md border border-neutral-200 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50 sm:h-10">Tentar de novo</button>
         </div>
       ) : status === null ? (
         <div className="h-12 animate-pulse rounded-xl bg-neutral-50" />
-      ) : status.desktop ? (
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-neutral-600">No aplicativo de computador, o Google Agenda é ligado e desligado pelo site do Ortus, com o mesmo login. Ligado lá, as consultas marcadas aqui também vão para o Google quando sincronizarem.</p>
-          {status.site && (
-            <a href={`${status.site}/perfil`} target="_blank" rel="noopener noreferrer" className="inline-flex h-10 shrink-0 items-center justify-center rounded-md border border-neutral-200 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50">
-              Abrir o site
-            </a>
-          )}
-        </div>
       ) : !status.integracao && !status.conectado ? (
         <p className="text-sm text-neutral-500">O Google Agenda ainda não está disponível no Ortus.</p>
       ) : !status.conectado ? (

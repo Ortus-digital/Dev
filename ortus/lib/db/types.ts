@@ -7,6 +7,17 @@ export type Cancelamento = {
   cancelado_motivo?: string | null;
 };
 
+/** Como um registro do prontuário estava antes de uma mudança. */
+export type VersaoDoRegistro = {
+  id: string;
+  motivo: 'edicao' | 'cancelamento' | 'exclusao';
+  /** A linha como estava antes da mudança. */
+  versao: Record<string, unknown>;
+  /** Quem mudou (não quem escreveu a versão guardada). */
+  autor_nome: string | null;
+  criado_em: string;
+};
+
 export type TratamentoPaciente = {
   id: string;
   paciente_id?: string;

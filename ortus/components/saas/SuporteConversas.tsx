@@ -72,7 +72,7 @@ export default function SuporteConversas({ conversaInicial }: { conversaInicial?
     const id = aberta;
     await enviar(
       { conversa_id: id, lado: 'ortus', autor_nome: null, autor_user_id: eu, texto },
-      () => enviarMensagemSuporte(id, texto, false),
+      () => enviarMensagemSuporte(id, texto),
     );
     void carregarLista();
   }

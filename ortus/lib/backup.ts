@@ -2,7 +2,7 @@ import { chamarApi } from '@/lib/apiAutenticada';
 
 /**
  * Cópias de segurança, do lado da tela (Configurações > Backup). Quem faz,
- * guarda e devolve é o servidor (lib/backupServidor.ts); a cópia de todo dia
+ * guarda e devolve é a API (api/src/backup); a cópia de todo dia
  * sai pelo agendador, sem depender de alguém com o Ortus aberto.
  */
 

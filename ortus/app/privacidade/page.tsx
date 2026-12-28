@@ -46,7 +46,7 @@ export default function Privacidade() {
             <p>Adotamos medidas técnicas e organizacionais para proteger os dados:</p>
             <ul className="list-disc pl-5 space-y-1">
                 <li><strong>Criptografia em trânsito</strong>: todas as comunicações utilizam TLS 1.3.</li>
-                <li><strong>Criptografia em repouso</strong>: banco de dados com criptografia AES-256 gerenciada pela infraestrutura Supabase/AWS.</li>
+                <li><strong>Criptografia em repouso</strong>: banco de dados e arquivos em disco criptografado (AES-256), gerenciado pela Oracle Cloud.</li>
                 <li><strong>Row Level Security (RLS)</strong>: cada clínica acessa exclusivamente seus próprios dados. Não há visibilidade cruzada entre clientes.</li>
                 <li><strong>Autenticação segura</strong>: senhas armazenadas com hash bcrypt + salt. Sessões com JWT de curta duração.</li>
                 <li><strong>Cópia de segurança</strong>: uma por dia, automática, guardada por até 30 dias. Dado excluído sai das cópias nesse prazo.</li>
@@ -54,10 +54,10 @@ export default function Privacidade() {
             </ul>
 
             <h2 className="text-lg font-black text-slate-800">6. Infraestrutura e Transferência Internacional</h2>
-            <p>Os dados são armazenados em servidores gerenciados pela <strong>Supabase</strong> (infraestrutura AWS), com data centers localizados nos Estados Unidos.</p>
-            <p>A transferência internacional de dados é amparada pelo <strong>art. 33 da LGPD</strong>, com base em:</p>
+            <p>O banco de dados fica <strong>no Brasil</strong>, em servidor da <strong>Oracle Cloud</strong> na região de São Paulo.</p>
+            <p>Alguns dos serviços da cláusula 11 (como o envio de e-mails) podem tratar dados fora do Brasil. Nesses casos, a transferência é amparada pelo <strong>art. 33 da LGPD</strong>, com base em:</p>
             <ul className="list-disc pl-5 space-y-1">
-                <li>Cláusulas contratuais padrão (<em>Standard Contractual Clauses</em>) firmadas com a AWS e Supabase.</li>
+                <li>Cláusulas contratuais padrão (<em>Standard Contractual Clauses</em>) firmadas com esses provedores.</li>
                 <li>O país ou organismo internacional destinatário proporciona grau de proteção de dados pessoais adequado ao previsto na LGPD.</li>
                 <li>A transferência é necessária para a execução do contrato entre a clínica e o ORTUS (art. 33, III).</li>
             </ul>
@@ -90,7 +90,7 @@ export default function Privacidade() {
             <h2 className="text-lg font-black text-slate-800">11. Compartilhamento de Dados</h2>
             <p>Não vendemos, alugamos ou compartilhamos dados pessoais com terceiros, exceto:</p>
             <ul className="list-disc pl-5 space-y-1">
-                <li>Provedores essenciais à operação, sob contratos de proteção de dados: Supabase (banco de dados e acesso), Vercel (hospedagem), Cloudflare R2 (arquivos e cópias de segurança), Resend (e-mails) e Mercado Pago (pagamento da assinatura pela clínica).</li>
+                <li>Provedores essenciais à operação, sob contratos de proteção de dados: Oracle Cloud (hospedagem do sistema e do banco de dados), Cloudflare R2 (arquivos e cópias de segurança), Resend (e-mails) e Mercado Pago (pagamento da assinatura pela clínica).</li>
                 <li>Twilio, só quando o lembrete por SMS está ligado: vão o telefone do paciente e o texto do lembrete.</li>
                 <li>WhatsApp, só quando a clínica conecta o próprio número: as mensagens saem pela conta dela.</li>
                 <li>Google Agenda, só quando o profissional liga a própria agenda: vão o primeiro nome do paciente, o tipo e o horário da consulta.</li>

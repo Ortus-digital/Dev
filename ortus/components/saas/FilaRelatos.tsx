@@ -12,7 +12,7 @@ import {
   MailWarning,
   RefreshCw,
 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { api } from '@/lib/api';
 import Aviso from '@/components/ui/Aviso';
 import MenuPontos from '@/components/ui/MenuPontos';
 import SegmentedControl from '@/components/ui/SegmentedControl';
@@ -33,10 +33,6 @@ type FiltroTipo = 'todos' | TipoRelato;
 type Props = {
   className?: string;
 };
-
-const COLUNAS =
-  'id, criado_em, tipo, assunto, descricao, autor_user_id, autor_profissional_id, autor_nome, clinica_id, clinica_nome, status, atualizado_em, email_enviado_em, email_erro';
-const PAGINA = 50;
 
 const FILTROS_STATUS: { id: FiltroStatus; label: string }[] = [
   { id: 'todos', label: 'Todos' },
@@ -189,10 +185,9 @@ function AvisoEmail({ relato }: { relato: RelatoSuporte }) {
 /**
  * Fila de relatos de bug e sugestão do painel SaaS.
  *
- * Lê `relatos_suporte` com a sessão do navegador: a RLS entrega tudo ao dono
- * da plataforma e, a qualquer outra pessoa, só o que ela mesma enviou. Filtro
- * e paginação são feitos no banco, para a contagem de abertos valer para a
- * fila inteira e não só para o que já foi carregado.
+ * Só o dono da plataforma. Filtro e paginação são feitos no banco, para a
+ * contagem de abertos valer para a fila inteira e não só para o que já foi
+ * carregado.
  */
 export default function FilaRelatos({ className = '' }: Props) {
   const [filtroStatus, setFiltroStatus] = useState<FiltroStatus>('todos');
@@ -207,8 +202,8 @@ export default function FilaRelatos({ className = '' }: Props) {
   const [erroAcao, setErroAcao] = useState<string | null>(null);
   const [salvando, setSalvando] = useState<{ id: number; destino: StatusRelato } | null>(null);
   const [expandidos, setExpandidos] = useState<Record<number, boolean>>({});
-  const [aviso, setAviso] = useState<string | null>(null);
-  const avisoTimer = useRef<number | null>(null);
+  /** Objeto, e não texto: o mesmo aviso duas vezes seguidas conta o tempo de novo. */
+  const [aviso, setAviso] = useState<{ texto: string } | null>(null);
   const requisicao = useRef(0);
 
   const carregar = useCallback(
@@ -220,36 +215,22 @@ export default function FilaRelatos({ className = '' }: Props) {
       } else {
         setCarregandoMais(true);
       }
-      try {
-        let consulta = supabase.from('relatos_suporte').select(COLUNAS, { count: 'exact' });
-        if (filtroStatus !== 'todos') consulta = consulta.eq('status', filtroStatus);
-        if (filtroTipo !== 'todos') consulta = consulta.eq('tipo', filtroTipo);
-
-        const [lista, contagem] = await Promise.all([
-          consulta
-            .order('criado_em', { ascending: false })
-            .order('id', { ascending: false })
-            .range(inicio, inicio + PAGINA - 1),
-          supabase.from('relatos_suporte').select('id', { count: 'exact', head: true }).eq('status', 'aberto'),
-        ]);
-        if (geracao !== requisicao.current) return;
-        if (lista.error) throw lista.error;
-
-        const pagina = (lista.data ?? []) as unknown as RelatoSuporte[];
-        setRelatos((atual) => (inicio === 0 ? pagina : juntar(atual, pagina)));
-        setTotal(lista.count ?? null);
-        if (!contagem.error) setAbertos(contagem.count ?? 0);
+      const busca = new URLSearchParams({ inicio: String(inicio) });
+      if (filtroStatus !== 'todos') busca.set('status', filtroStatus);
+      if (filtroTipo !== 'todos') busca.set('tipo', filtroTipo);
+      const { data, error } = await api.get<{ relatos: RelatoSuporte[]; total: number; abertos: number }>(`/painel/relatos?${busca}`);
+      if (geracao !== requisicao.current) return;
+      if (error) {
+        setErro(mensagemDeErro(error, 'Não foi possível carregar os relatos.'));
+      } else {
+        setRelatos((atual) => (inicio === 0 ? data.relatos : juntar(atual, data.relatos)));
+        setTotal(data.total);
+        setAbertos(data.abertos);
         setErro(null);
-      } catch (falha) {
-        if (geracao !== requisicao.current) return;
-        setErro(mensagemDeErro(falha, 'Não foi possível carregar os relatos.'));
-      } finally {
-        if (geracao === requisicao.current) {
-          setCarregando(false);
-          setCarregandoMais(false);
-          setJaCarregou(true);
-        }
       }
+      setCarregando(false);
+      setCarregandoMais(false);
+      setJaCarregou(true);
     },
     [filtroStatus, filtroTipo],
   );
@@ -258,18 +239,11 @@ export default function FilaRelatos({ className = '' }: Props) {
     void carregar(0);
   }, [carregar]);
 
-  useEffect(
-    () => () => {
-      if (avisoTimer.current) window.clearTimeout(avisoTimer.current);
-    },
-    [],
-  );
-
-  function avisar(mensagem: string) {
-    setAviso(mensagem);
-    if (avisoTimer.current) window.clearTimeout(avisoTimer.current);
-    avisoTimer.current = window.setTimeout(() => setAviso(null), 2600);
-  }
+  useEffect(() => {
+    if (!aviso) return;
+    const relogio = window.setTimeout(() => setAviso(null), 2600);
+    return () => window.clearTimeout(relogio);
+  }, [aviso]);
 
   // Quem mudou de status continua na tela até a próxima carga (dá para ver o
   // resultado e desfazer), mas deixa de contar na página pedida ao banco.
@@ -290,34 +264,24 @@ export default function FilaRelatos({ className = '' }: Props) {
     if (novo === relato.status || salvando !== null) return;
     setSalvando({ id: relato.id, destino: novo });
     setErroAcao(null);
-    try {
-      const { data, error } = await supabase
-        .from('relatos_suporte')
-        .update({ status: novo })
-        .eq('id', relato.id)
-        .select('id, status, atualizado_em');
-      if (error) throw error;
-      const gravado = ((data ?? []) as unknown as Pick<RelatoSuporte, 'id' | 'status' | 'atualizado_em'>[])[0];
-      // Sem erro e sem linha: a RLS não deixou alterar ou o relato foi apagado.
-      if (!gravado) throw new Error('O relato não foi alterado. Ele pode ter sido removido ou o seu acesso mudou.');
-
-      setRelatos((atual) =>
-        atual.map((item) =>
-          item.id === relato.id ? { ...item, status: gravado.status, atualizado_em: gravado.atualizado_em } : item,
-        ),
-      );
-      const saiuDeAberto = relato.status === 'aberto' ? 1 : 0;
-      const virouAberto = gravado.status === 'aberto' ? 1 : 0;
-      setAbertos((atual) => (atual == null ? atual : Math.max(0, atual + virouAberto - saiuDeAberto)));
-      const antes = combina(relato, filtroStatus, filtroTipo) ? 1 : 0;
-      const depois = combina({ ...relato, status: gravado.status }, filtroStatus, filtroTipo) ? 1 : 0;
-      setTotal((atual) => (atual == null ? atual : Math.max(0, atual + depois - antes)));
-      avisar(AVISO_STATUS[gravado.status] ?? 'Status atualizado.');
-    } catch (falha) {
-      setErroAcao(mensagemDeErro(falha, 'Não foi possível mudar o status do relato.'));
-    } finally {
-      setSalvando(null);
+    const { data: gravado, error } = await api.patch<Pick<RelatoSuporte, 'id' | 'status' | 'atualizado_em'>>(`/painel/relatos/${relato.id}`, { status: novo });
+    setSalvando(null);
+    if (error) {
+      setErroAcao(mensagemDeErro(error, 'Não foi possível mudar o status do relato.'));
+      return;
     }
+    setRelatos((atual) =>
+      atual.map((item) =>
+        item.id === relato.id ? { ...item, status: gravado.status, atualizado_em: gravado.atualizado_em } : item,
+      ),
+    );
+    const saiuDeAberto = relato.status === 'aberto' ? 1 : 0;
+    const virouAberto = gravado.status === 'aberto' ? 1 : 0;
+    setAbertos((atual) => (atual == null ? atual : Math.max(0, atual + virouAberto - saiuDeAberto)));
+    const antes = combina(relato, filtroStatus, filtroTipo) ? 1 : 0;
+    const depois = combina({ ...relato, status: gravado.status }, filtroStatus, filtroTipo) ? 1 : 0;
+    setTotal((atual) => (atual == null ? atual : Math.max(0, atual + depois - antes)));
+    setAviso({ texto: AVISO_STATUS[gravado.status] ?? 'Status atualizado.' });
   }
 
   function alternarDescricao(id: number) {
@@ -334,7 +298,7 @@ export default function FilaRelatos({ className = '' }: Props) {
       aria-label="Fila de relatos"
       className={`flex min-h-0 flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white ${className}`}
     >
-      <Aviso mensagem={aviso} />
+      <Aviso mensagem={aviso?.texto ?? null} />
 
       <div className="flex shrink-0 items-start justify-between gap-3 px-3 pt-3">
         <div className="min-w-0">

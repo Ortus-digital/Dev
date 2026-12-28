@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect, useRef, type CSSProperties, type FormEvent } from 'react';
-import { supabase } from '@/lib/supabase';
+import { login } from '@/lib/login';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { modoDados, salvarSessaoCache, sincronizarAgoraUI } from '@/lib/local/cliente';
 import { entrarNoDesktop, falhaDeRede, prepararSessaoLocal } from '@/lib/local/sessaoNavegador';
@@ -226,8 +226,8 @@ export default function Login() {
     void (async () => {
       if ((await modoDados()) !== 'local') return;
       if (!(await prepararSessaoLocal())) return;
-      const { data } = await supabase.auth.getSession();
-      if (!vivo || !data.session) return;
+      const { sessao } = await login.sessao();
+      if (!vivo || !sessao) return;
       setAuthMarkerCookie();
       // Só caminho deste site: '/\golpe.example' e afins viram outro site no navegador.
       router.replace(destinoInterno(new URLSearchParams(window.location.search).get('redirect'), ['/login']) || '/dashboard');
@@ -247,17 +247,6 @@ export default function Login() {
       }
     } catch {
       /* ignore */
-    }
-    const hash = window.location.hash || '';
-    const params = new URLSearchParams(hash.replace(/^#/, ''));
-    const authError = params.get('error_description') || params.get('error');
-    if (authError) {
-      setError(
-        decodeURIComponent(authError.replace(/\+/g, ' ')) === 'Email link is invalid or has expired'
-          ? 'Link de e-mail expirado ou inválido. Use e-mail e senha abaixo — não clique em links antigos do Supabase.'
-          : decodeURIComponent(authError.replace(/\+/g, ' ')),
-      );
-      window.history.replaceState(null, '', window.location.pathname);
     }
   }, []);
 
@@ -284,10 +273,7 @@ export default function Login() {
       const local = (await modoDados()) === 'local';
       const entrada = local
         ? await entrarNoDesktop(email, password)
-        : await supabase.auth.signInWithPassword({ email, password }).then((resultado) => {
-            if (resultado.error || !resultado.data.session || !resultado.data.user) throw resultado.error || new Error('Acesso negado. Verifique e-mail e senha.');
-            return { user: resultado.data.user, session: resultado.data.session, online: true };
-          });
+        : await login.entrar(email, password).then((sessao) => ({ user: sessao.user, session: sessao, online: true }));
       const signIn = entrada;
       const senhaParaCache = entrada.online ? password : undefined;
 
@@ -336,7 +322,7 @@ export default function Login() {
         // O aplicativo guarda o cadastro e as unidades para abrir sem internet. O site não guarda nada disso.
         if (local) {
           try {
-            const { data: sessao } = await supabase.auth.getSession();
+            const { sessao } = await login.sessao();
             const { data: perfil } = await tabelas.from('profissionais')
               .select(COLUNAS_DO_PERFIL)
               .eq('user_id', userId)
@@ -351,12 +337,12 @@ export default function Login() {
               .map((v) => v.clinicas)
               .filter((c): c is { id: string | number; nome: string } => Boolean(c));
 
-            if (sessao?.session) {
+            if (sessao) {
               await salvarSessaoCache({
-                access_token: sessao.session.access_token,
-                refresh_token: sessao.session.refresh_token,
-                expires_at: sessao.session.expires_at,
-                user: { id: userId, email: sessao.session.user.email ?? null },
+                access_token: sessao.access_token,
+                refresh_token: sessao.refresh_token,
+                expires_at: sessao.expires_at,
+                user: { id: userId, email: sessao.user.email ?? null },
                 perfil: perfil ?? null,
                 clinicas,
               }, senhaParaCache);
@@ -393,7 +379,7 @@ export default function Login() {
         // A senha pode estar certa: quem está sem internet não deve trocá-la à toa.
         falhaDeRede(err)
           ? 'Sem conexão com o servidor. Confira a internet e tente de novo.'
-          : mensagem && !/invalid login credentials/i.test(mensagem)
+          : mensagem && (err as { code?: string }).code !== 'invalid_credentials'
             ? mensagem
             : 'Acesso negado. Verifique e-mail e senha.',
       );

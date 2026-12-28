@@ -11,6 +11,7 @@ import { chamarApi } from '@/lib/apiAutenticada';
 import type { TemplateComunicacao } from '@/lib/configDefaults';
 import { modeloDoLembrete, type CanalLembrete } from '@/lib/lembretesModelo';
 
+/** Por quais canais o servidor consegue mandar. null = ainda não se sabe (ou o aplicativo está sem internet). */
 type Canais = { email: boolean | null; sms: boolean | null };
 
 const LINHAS: Array<{ canal: CanalLembrete; rotulo: string; quem: string }> = [
@@ -27,7 +28,10 @@ export default function CartaoLembretes({ modelos, somenteLeitura, onMudar }: {
 
   useEffect(() => {
     let vivo = true;
-    void chamarApi<Canais>('/api/lembretes/canais').then((r) => { if (vivo && r.ok) setCanais(r.dados); });
+    void (async () => {
+      const r = await chamarApi<Canais>('/api/lembretes/canais');
+      if (vivo && r.ok) setCanais(r.dados);
+    })();
     return () => { vivo = false; };
   }, []);
 

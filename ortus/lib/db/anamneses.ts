@@ -1,4 +1,3 @@
-import { supabase } from '@/lib/supabase';
 import { avisarMudancaNaAssinatura } from '@/lib/assinaturaCliente';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { rowToAnamnese, type AnamnesePaciente } from '@/lib/db/types';
@@ -6,6 +5,7 @@ import { cancelarRegistro, jaEstaAssim, MudouEmOutraTela } from '@/lib/db/cancel
 import { incluir } from '@/lib/db/inclusao';
 import { inserir, listar, modoDados } from '@/lib/local/cliente';
 import { meuProfissionalId } from '@/lib/meuProfissional';
+import { login } from '@/lib/login';
 
 export async function listarAnamneses(pacienteId: string): Promise<AnamnesePaciente[]> {
   const modo = await modoDados();
@@ -108,7 +108,7 @@ export async function gerarLinkAnamnesePaciente(
     throw recusa('Gerar o link precisa de internet. A anamnese pode ser preenchida aqui mesmo, pelo profissional.');
   }
 
-  const { data: { session } } = await supabase.auth.getSession();
+  const { sessao: session } = await login.sessao();
   if (!session?.access_token) throw recusa('Sessão expirada. Faça login novamente.');
 
   const res = await fetch('/api/anamnese/gerar-link', {

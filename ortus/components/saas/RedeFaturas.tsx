@@ -14,8 +14,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
-import { chamarApi } from '@/lib/apiAutenticada';
+import { api } from '@/lib/api';
 import CustomSelect from '@/components/ui/CustomSelect';
 import SegmentedControl from '@/components/ui/SegmentedControl';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
@@ -103,9 +102,9 @@ function formularioInicial(rede: RedeComercialSaaS, fatura: FaturaSaaS | null, f
 }
 
 async function lerFaturas(redeId: string): Promise<FaturaSaaS[]> {
-  const { data, error } = await supabase.rpc('saas_rede_faturas', { p_rede: redeId });
+  const { data, error } = await api.get<FaturaSaaS[]>(`/painel/faturas?rede=${redeId}`);
   if (error) throw error;
-  return (data || []) as unknown as FaturaSaaS[];
+  return data;
 }
 
 /** A fatura pode ter mudado depois de a tela abrir (pagamento pela internet, outra pessoa no painel). */
@@ -192,15 +191,15 @@ function FormularioFatura({
         await onMudou(fatura ? MUDOU : mesOcupado);
         return;
       }
-      const { error } = await supabase.rpc('saas_fatura_salvar', {
-        p_rede: rede.id,
-        p_competencia: fatura ? fatura.competencia.slice(0, 10) : `${form.competencia}-01`,
-        p_vencimento: form.vencimento,
-        p_valor_centavos: digitosParaCentavos(form.valor),
-        p_status: form.status,
-        p_observacao: form.observacao.trim() || null,
-        p_pago_em: form.status === 'paga' ? form.pagoEm || hojeISO() : null,
-        p_metodo: form.status === 'paga' ? form.metodo.trim() || null : null,
+      const { error } = await api.post('/painel/faturas', {
+        rede: rede.id,
+        competencia: fatura ? fatura.competencia.slice(0, 10) : `${form.competencia}-01`,
+        vencimento: form.vencimento,
+        valor_centavos: digitosParaCentavos(form.valor),
+        status: form.status,
+        observacao: form.observacao.trim() || null,
+        pago_em: form.status === 'paga' ? form.pagoEm || hojeISO() : null,
+        metodo: form.status === 'paga' ? form.metodo.trim() || null : null,
       });
       if (error) throw error;
       await onSalvo();
@@ -415,16 +414,13 @@ export default function RedeFaturas({ rede, faturas, cobrancaAutomatica = false,
   async function conferirNoProvedor(fatura: FaturaSaaS) {
     setProcessandoId(fatura.id);
     setErro(null);
-    const r = await chamarApi<{ aplicados?: number }>('/api/super-admin/assinaturas', {
-      metodo: 'POST',
-      corpo: { acao: 'conferir_fatura', fatura: fatura.id },
-    });
-    if (!r.ok) setErro(motivoLegivel(r.dados.error) || 'Não foi possível conferir a fatura.');
+    const { data, error } = await api.post<{ aplicados: number }>('/super-admin/assinaturas', { acao: 'conferir_fatura', fatura: fatura.id });
+    if (error) setErro(motivoLegivel(mensagemDeErro(error, 'Não foi possível conferir a fatura.')));
     else {
       await onAtualizar();
       void showAlert(
-        r.dados.aplicados ? 'O pagamento foi encontrado e a fatura foi atualizada.' : 'O Mercado Pago não tem pagamento novo desta fatura.',
-        { title: 'Fatura conferida', type: r.dados.aplicados ? 'success' : 'info' },
+        data.aplicados ? 'O pagamento foi encontrado e a fatura foi atualizada.' : 'O Mercado Pago não tem pagamento novo desta fatura.',
+        { title: 'Fatura conferida', type: data.aplicados ? 'success' : 'info' },
       );
     }
     setProcessandoId(null);
@@ -457,12 +453,7 @@ export default function RedeFaturas({ rede, faturas, cobrancaAutomatica = false,
         await aoMudar(MUDOU);
         return;
       }
-      const { error } = await supabase.rpc('saas_fatura_status', {
-        p_id: fatura.id,
-        p_status: status,
-        p_pago_em: status === 'paga' ? hojeISO() : null,
-        p_metodo: null,
-      });
+      const { error } = await api.post(`/painel/faturas/${fatura.id}/situacao`, { status, pago_em: status === 'paga' ? hojeISO() : null });
       if (error) throw error;
       await onAtualizar();
       void showAlert(

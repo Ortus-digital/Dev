@@ -1,12 +1,11 @@
 /**
  * Leitura paginada para somas e funis.
  *
- * O PostgREST devolve no máximo 1000 linhas por pedido e não avisa quando
- * corta. Quem soma valores ou monta funis precisa ler tudo: este helper pede
+ * A API devolve no máximo 1000 linhas por pedido e não avisa quando corta. Quem soma valores ou monta funis precisa ler tudo: este helper pede
  * página por página (`range`) até a página vir incompleta.
  *
- * Funciona com `dados.from(...)` (nuvem e banco local do desktop), porque só
- * usa `range`, que os dois entendem.
+ * Funciona com `dados.from(...)` no site e no aplicativo, porque só usa
+ * `range`, que os dois entendem.
  */
 
 type Resposta<T> = { data: T[] | null; error: { message: string; code?: string } | null };

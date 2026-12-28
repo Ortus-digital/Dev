@@ -93,9 +93,8 @@ export default function Termos() {
             <h2 className="text-lg font-black text-slate-800">12. Serviços de Terceiros</h2>
             <p>O ORTUS utiliza serviços de terceiros essenciais à sua operação:</p>
             <ul className="list-disc pl-5 space-y-1">
-                <li><strong>Supabase (AWS)</strong> — banco de dados e autenticação.</li>
+                <li><strong>Oracle Cloud</strong> — hospedagem do sistema e do banco de dados, em São Paulo.</li>
                 <li><strong>Cloudflare R2</strong> — fotos, documentos e cópias de segurança.</li>
-                <li><strong>Vercel</strong> — hospedagem e distribuição da aplicação web.</li>
                 <li><strong>Resend</strong> — envio de e-mails (lembretes de consulta, convites, faturas e avisos).</li>
                 <li><strong>Mercado Pago</strong> — pagamento da assinatura (os dados de cartão são informados na página do Mercado Pago, sem trafegar pelo ORTUS).</li>
                 <li><strong>Twilio</strong> — envio de SMS, quando o lembrete por SMS estiver ligado (telefone do paciente e texto do lembrete).</li>

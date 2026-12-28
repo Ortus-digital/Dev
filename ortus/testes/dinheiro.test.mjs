@@ -8,14 +8,11 @@ import {
 import { fraseDeErro } from '@/lib/fraseDeErro.ts';
 import { acharCobertura, formatarDia, lerQuantidade, mesmoProcedimento, resumoDaAprovacaoDesfeita } from '@/lib/orcamentos.ts';
 import { TAXAS_MAQUININHA_PADRAO } from '@/lib/configDefaults.ts';
-
-// Estes arquivos também leem o banco e pedem o endereço dele ao carregar. Aqui só entram as contas, e a resposta perdida, com o banco imitado.
-process.env.NEXT_PUBLIC_SUPABASE_URL ??= 'http://localhost';
-process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ??= 'teste';
-const { resumirMeta } = await import('@/lib/metas.ts');
-const { avisoDeOutraUnidade } = await import('@/lib/aReceber.ts');
-const { VALOR_EM_DEBITOS, criarDebito, podeMudarValor } = await import('@/lib/debitosPaciente.ts');
-const { criarLancamento } = await import('@/lib/lancamentos.ts');
+import { resumirMeta } from '@/lib/metas.ts';
+import { avisoDeOutraUnidade } from '@/lib/aReceber.ts';
+import { VALOR_EM_DEBITOS, criarDebito, podeMudarValor } from '@/lib/debitosPaciente.ts';
+import { criarLancamento } from '@/lib/lancamentos.ts';
+import { portaFalsa } from './porta-falsa.mjs';
 
 const formas = opcoesDeForma(TAXAS_MAQUININHA_PADRAO);
 const forma = (value) => formas.find((f) => f.value === value);
@@ -303,7 +300,7 @@ test('conta de outra unidade diz em que caixa o dinheiro entra', () => {
 });
 
 test('a tela e o banco explicam do mesmo jeito a consulta que tem o valor em Débitos', () => {
-  const migration = fs.readFileSync(new URL('../supabase/migrations/20261225_dinheiro.sql', import.meta.url), 'utf8');
+  const migration = fs.readFileSync(new URL('../banco/migrations/20261225_dinheiro.sql', import.meta.url), 'utf8');
   const doBanco = [...migration.matchAll(/RAISE EXCEPTION '(O valor desta consulta está em Débitos[^']*)'/g)].map((m) => m[1]);
   assert.ok(doBanco.length > 0);
   for (const frase of doBanco) assert.equal(frase, VALOR_EM_DEBITOS);
@@ -332,19 +329,9 @@ test('em "Todas as clínicas" a que não tem meta não ajuda a bater a meta das 
 
 test('débito: tocar de novo depois de uma resposta perdida acha o que já entrou', async (t) => {
   const linhas = [];
-  let perder = 1;
   // O id é do banco, e a resposta da primeira gravação não chega.
-  t.mock.method(globalThis, 'fetch', async (alvo, opcoes = {}) => {
-    const url = new URL(String(alvo?.url || alvo), 'http://localhost');
-    if (!url.pathname.startsWith('/rest/')) throw new TypeError('Failed to fetch');
-    if (opcoes.method === 'POST') {
-      const linha = { id: linhas.length + 1, created_at: new Date().toISOString(), ...JSON.parse(opcoes.body) };
-      linhas.push(linha);
-      if (perder > 0) { perder -= 1; throw new TypeError('Failed to fetch'); }
-      return Response.json(linha);
-    }
-    return Response.json(linhas.filter((l) => [...url.searchParams].every(([k, v]) => !/^(eq|is)\./.test(v) || String(l[k] ?? null) === v.slice(3))));
-  });
+  const porta = portaFalsa(t, () => linhas);
+  porta.perder = 1;
   const placa = { pacienteId: 'p1', clinicaId: 1, descricao: 'Placa', valor: 700, vencimento: null };
   await assert.rejects(criarDebito(placa), { message: /Failed to fetch/ });
   assert.equal(await criarDebito(placa), 1);
@@ -352,7 +339,7 @@ test('débito: tocar de novo depois de uma resposta perdida acha o que já entro
   // O mesmo débito lançado de propósito outra vez é outro, sempre.
   assert.equal(await criarDebito(placa), 2);
   // Outro valor depois de uma resposta perdida também é outro débito.
-  perder = 1;
+  porta.perder = 1;
   await assert.rejects(criarDebito({ ...placa, valor: 300 }));
   assert.equal(await criarDebito({ ...placa, valor: 350 }), 4);
 });
@@ -364,24 +351,14 @@ test('o pedido que nem chegou ao banco não se dá por gravado na linha de outra
     paciente_debitos: [{ id: 1, created_at, paciente_id: 'p1', clinica_id: 1, descricao: 'Canal', valor: 300, status: 'pago', origem_debito_id: 9, vencimento: null, tratamento_id: null }],
     despesas: [{ id: 1, created_at, clinica_id: 1, user_id: 'outra', tipo: 'saida', categoria: 'Geral', descricao: 'Motoboy', valor: 20, data: '2026-12-24', status: 'concluido' }],
   };
-  let cair = false;
-  t.mock.method(globalThis, 'fetch', async (alvo, opcoes = {}) => {
-    const url = new URL(String(alvo?.url || alvo), 'http://localhost');
-    if (!url.pathname.startsWith('/rest/') || (cair && opcoes.method === 'POST')) throw new TypeError('Failed to fetch');
-    const lista = linhas[url.pathname.split('/').pop()];
-    if (opcoes.method === 'POST') {
-      lista.push({ id: lista.length + 1, created_at: new Date().toISOString(), ...JSON.parse(opcoes.body) });
-      return Response.json(lista.at(-1));
-    }
-    return Response.json(lista.filter((l) => [...url.searchParams].every(([k, v]) => !/^(eq|is)\./.test(v) || String(l[k] ?? null) === v.slice(3))));
-  });
+  const porta = portaFalsa(t, (tabela) => linhas[tabela]);
   for (const lancar of [
     () => criarDebito({ pacienteId: 'p1', clinicaId: 1, descricao: 'Canal', valor: 300, vencimento: null }),
     () => criarLancamento(1, { tipo: 'saida', descricao: 'Motoboy', valor: 20, categoria: 'Geral', pacienteId: null, forma: null, taxa: null, pagoEm: '2026-12-24', vencimento: '2026-12-24' }),
   ]) {
-    cair = true;
+    porta.cair = true;
     await assert.rejects(lancar(), { message: /Failed to fetch/ });
-    cair = false;
+    porta.cair = false;
     await lancar();
   }
   assert.deepEqual([linhas.paciente_debitos.length, linhas.despesas.length], [2, 2]);

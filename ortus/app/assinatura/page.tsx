@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { useClinica } from '@/app/context/ClinicaContext';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
+import { api } from '@/lib/api';
 import {
   ESTADO_ASSINATURA_META,
   ESTADO_PAGAMENTO_META,
@@ -23,7 +24,7 @@ import {
   type UsoDoPlano,
 } from '@/lib/assinaturas';
 import { avisarMudancaNaAssinatura, buscarSituacao, clinicaPorRede, piorSituacao } from '@/lib/assinaturaCliente';
-import { supabase } from '@/lib/supabase';
+import { fraseDeErro } from '@/lib/fraseDeErro';
 import { useVoltaDaPagina } from '@/lib/useVoltaDaPagina';
 
 /**
@@ -45,16 +46,6 @@ function Etiqueta({ meta }: { meta: { rotulo: string; chip: string; ponto: strin
       {meta.rotulo}
     </span>
   );
-}
-
-async function chamar(caminho: string, corpo: unknown): Promise<{ ok: boolean; status: number; dados: Record<string, unknown> | null }> {
-  const { data } = await supabase.auth.getSession();
-  const r = await fetch(caminho, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${data.session?.access_token || ''}` },
-    body: JSON.stringify(corpo),
-  });
-  return { ok: r.ok, status: r.status, dados: (await r.json().catch(() => null)) as Record<string, unknown> | null };
 }
 
 /** Respostas da clínica (ou das redes, em "todas as clínicas") e a rede que está na tela. */
@@ -192,7 +183,7 @@ function Assinatura() {
     (async () => {
       setConferindo(true);
       for (let i = 0; i < 5 && !cancelado; i += 1) {
-        await chamar('/api/assinatura/conferir', { fatura_id: faturaAConferir }).catch(() => null);
+        await api.post('/assinatura/conferir', { fatura_id: faturaAConferir });
         avisarNaSaida = true;
         const lista = await carregar(faturaAConferir);
         if (cancelado) return;
@@ -234,23 +225,19 @@ function Assinatura() {
       { title: situacao.estado === 'cancelada' ? 'Assinatura encerrada' : 'Acesso suspenso', confirmLabel: 'Pagar a fatura', cancelLabel: 'Voltar', type: 'warning' },
     ))) return;
     setPagando(fatura.id);
-    try {
-      const r = await chamar('/api/assinatura/pagar', { fatura_id: fatura.id });
-      const url = typeof r.dados?.url === 'string' ? r.dados.url : null;
-      if (r.ok && url) {
-        abertaFora.current = fatura.id;
-        sair(url);
-        return;
-      }
-      // Já paga (ex.: pelo link do e-mail, em outro aparelho) ou não existe mais: a lista e a faixa se atualizam.
-      if (r.status === 409 || r.status === 404) {
-        void carregar();
-        avisarMudancaNaAssinatura();
-      }
-      await showAlert(typeof r.dados?.error === 'string' ? r.dados.error : 'Não foi possível abrir o pagamento agora.', { type: 'error' });
-    } catch {
-      await showAlert('Sem conexão com o servidor. Confira a internet e tente de novo.', { type: 'error' });
+    const { data, error } = await api.post<{ url: string }>('/assinatura/pagar', { fatura_id: fatura.id });
+    if (data?.url) {
+      abertaFora.current = fatura.id;
+      sair(data.url);
+      return;
     }
+    // Já paga (ex.: pelo link do e-mail, em outro aparelho) ou não existe mais: a lista e a faixa se atualizam.
+    if (error?.status === 409 || error?.status === 404) {
+      void carregar();
+      avisarMudancaNaAssinatura();
+    }
+    // Sem código, a frase é da própria rota.
+    await showAlert(error && !error.code ? error.message : fraseDeErro(error, 'Não foi possível abrir o pagamento agora.'), { type: 'error' });
     setPagando(null);
   }
 

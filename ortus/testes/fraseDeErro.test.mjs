@@ -16,13 +16,20 @@ test('texto técnico nunca chega à tela', () => {
   assert.equal(fraseDeErro({ code: '42501', message: 'permission denied for function backup_devolver' }, PADRAO), sem);
   assert.equal(fraseDeErro({ code: 'P0001', message: 'null value in column "x" violates not-null constraint' }, PADRAO), PADRAO);
   assert.equal(fraseDeErro({ code: '23505', message: 'duplicate key value violates unique constraint "x"' }, PADRAO), PADRAO);
-  assert.equal(fraseDeErro(new TypeError('Failed to fetch'), PADRAO), 'Sem conexão com o servidor. Confira a internet e tente de novo.');
+  assert.equal(fraseDeErro({ code: '22P02', message: 'invalid input syntax for type uuid: "x"' }, PADRAO), PADRAO);
+});
+
+test('sem internet e sem login têm a frase que diz o que fazer', () => {
+  const semRede = 'Sem conexão com o servidor. Confira a internet e tente de novo.';
+  assert.equal(fraseDeErro(new TypeError('Failed to fetch'), PADRAO), semRede);
+  assert.equal(fraseDeErro({ code: 'rede', message: 'The operation timed out.' }, PADRAO), semRede);
+  assert.equal(fraseDeErro({ code: 'sem_login', message: 'Entre para continuar.' }, PADRAO), 'Sua sessão expirou. Entre de novo para continuar.');
 });
 
 test('banco sem a atualização tem uma frase só, na leitura e na gravação', () => {
-  for (const code of ['PGRST202', 'PGRST204', 'PGRST205', '42883', '42703', '42P01']) {
+  for (const code of ['42883', '42703', '42P01', 'sem_ligacao']) {
     assert.equal(bancoDesatualizado({ code }), true);
-    assert.equal(fraseDeErro({ code, message: 'Could not find the function in the schema cache' }, PADRAO), FRASE_BANCO_DESATUALIZADO);
+    assert.equal(fraseDeErro({ code, message: 'function public.x() does not exist' }, PADRAO), FRASE_BANCO_DESATUALIZADO);
   }
   assert.equal(bancoDesatualizado({ code: '42501' }), false);
   assert.equal(bancoDesatualizado(null), false);

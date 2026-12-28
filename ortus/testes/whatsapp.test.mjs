@@ -3,11 +3,15 @@
 import test, { after, before, describe, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { createRequire, registerHooks } from 'node:module';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { resolverTemplate, textoSemModelo } from '@/lib/comunicacao';
 import { FALHAS_DEFINITIVAS, envioInterrompido, erroDeEnvio, juntarTentativas } from '@/lib/whatsappEnvios';
 import { AUTOMACOES_PADRAO, juntarAutomacoes, normalizarAutomacoes } from '@/lib/whatsappAutomacoes';
+import { ligarGatewayNaApi } from '@/lib/whatsappGateway';
+import { chaveDaClinica, criarRotaWhatsapp } from '@/lib/whatsappRota';
 import { chaveTelefone, formatarTelefone, linkWhatsappDoAparelho, numeroWhatsapp, telefoneParaMandar } from '@/lib/whatsappTelefone';
+import { noAplicativo } from './rota-do-next.mjs';
 import { criarNuvem, ligarServico, zap } from './whatsapp-falso.mjs';
 import { criarAgendador } from '../services/whatsapp/lib/agendador.mjs';
 import { criarReligacao } from '../services/whatsapp/lib/religacao.mjs';
@@ -17,7 +21,9 @@ import {
   proximaTentativa, telefoneParaGuardar, tipoDeQueda, ultimaMensagem,
 } from '../services/whatsapp/lib/regras.mjs';
 
-const { criarReservaWhatsapp } = createRequire(import.meta.url)('../desktop/lib/reservaWhatsapp.cjs');
+const doAplicativo = createRequire(import.meta.url);
+const { criarReservaWhatsapp } = doAplicativo('../desktop/lib/reservaWhatsapp.cjs');
+const { criarNuvem: criarClienteDaNuvem } = doAplicativo('../desktop/lib/nuvem.cjs');
 
 /** Quarta-feira, meio-dia em Brasília. */
 const T0 = Date.parse('2026-12-23T15:00:00Z');
@@ -235,16 +241,7 @@ describe('o que a tela usa', () => {
     assert.deepEqual([...new Set(frases)].filter((f) => !internas.has(f) && !gateway.includes(`'${f}'`)), []);
   });
 
-  test('modelo de mensagem: cada evento usa o seu, e o lembrete sem modelo fica com o texto padrão', async () => {
-    process.env.NEXT_PUBLIC_SUPABASE_URL ||= 'http://127.0.0.1:1';
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||= 'chave-de-teste';
-    // O Node não lê o cliente do banco local sem compilar, e aqui nada é consultado.
-    registerHooks({
-      resolve: (pedido, contexto, seguir) => (pedido === '@/lib/local/consulta'
-        ? { url: 'data:text/javascript,export const dados = null; export const usuarioDaSessao = null;', shortCircuit: true }
-        : seguir(pedido, contexto)),
-    });
-    const { resolverTemplate, textoSemModelo } = await import('@/lib/comunicacao');
+  test('modelo de mensagem: cada evento usa o seu, e o lembrete sem modelo fica com o texto padrão', () => {
     const modelo = (id, canal = 'whatsapp') => ({ id, canal, nome: id, corpo: id, ativo: true });
     const todos = [modelo('wa_confirmacao'), modelo('wa_aniversario'), modelo('wa_lembrete'), modelo('meu')];
     assert.equal(resolverTemplate(todos, 'lembrete', 'whatsapp').id, 'wa_lembrete');
@@ -274,6 +271,152 @@ describe('o que a tela usa', () => {
 });
 
 // ---------------------------------------------------------------------
+describe('a rota /api/whatsapp, igual no site e no aplicativo', () => {
+  const DONA = { clinicaId: '7', podeConectar: true, podeConversar: true };
+  const RECEPCAO = { ...DONA, podeConectar: false };
+  const SO_OLHA = { ...RECEPCAO, podeConversar: false };
+  const NAO_CONCLUIU = 'O WhatsApp não conseguiu concluir agora. Tente de novo.';
+
+  /** `servico(pedido, corpo)` faz as vezes do serviço: devolve [status, resposta], ou nada quando está fora do ar. */
+  function ligar(t, servico, casa = {}) {
+    const pedidos = [];
+    const registros = [];
+    const registrar = async ({ extra }, erro) => { registros.push(`${extra.etapa ?? extra.motivo}: ${erro.message}`); };
+    Object.assign(process.env, { WHATSAPP_GATEWAY_URL: 'http://servico.teste', WHATSAPP_GATEWAY_SECRET: 'segredo' });
+    ligarGatewayNaApi({ registrar });
+    t.mock.method(globalThis, 'fetch', async (endereco, { method, headers, body }) => {
+      assert.equal(headers['x-ortus-whatsapp-secret'], 'segredo');
+      pedidos.push(`${method} ${endereco.replace('http://servico.teste/sessoes/7', '')}`);
+      const resposta = servico(pedidos.at(-1), body && JSON.parse(body));
+      if (!resposta) throw new TypeError('fetch failed');
+      return Response.json(resposta[1], { status: resposta[0] });
+    });
+    return { ...criarRotaWhatsapp({ lerPacientes: async () => [], registrar, ...casa }), pedidos, registros };
+  }
+
+  test('o QR só vai para quem conecta, e o texto cru do navegador não vai para ninguém', async (t) => {
+    const { consultar } = ligar(t, () => [200, { status: 'qr', qr: 'data:image/png;base64,x', numero: '+55 (11) 98888-7777', erro: 'net::ERR em /opt/ortus', pausa: 'sem_sinal', pasta: '/opt/ortus' }]);
+    const { status, corpo } = await consultar(DONA, {});
+    assert.equal(status, 200);
+    assert.deepEqual(corpo, {
+      configurado: true, modo: 'servidor', status: 'qr', qr: 'data:image/png;base64,x', numero: '5511988887777', nome: null, erro: NAO_CONCLUIU,
+      agendador: true, religando: false, pausa: 'sem_sinal', outro: false, podeConectar: true, podeConversar: true,
+    });
+    assert.equal((await consultar(RECEPCAO, {})).corpo.qr, null);
+  });
+
+  test('quem não pode nem chega ao serviço, e cada leitura vai ao endereço dela', async (t) => {
+    const { consultar, executar, pedidos } = ligar(t, () => [200, {}]);
+    for (const acao of ['conversas', 'mensagens', 'midia', 'resolver']) assert.equal((await consultar(SO_OLHA, { acao })).status, 403, acao);
+    assert.equal((await executar(SO_OLHA, { acao: 'enviar' })).status, 403);
+    for (const acao of ['iniciar', 'desconectar']) assert.equal((await executar(RECEPCAO, { acao })).status, 403, acao);
+    assert.equal((await executar(DONA, { acao: 'apagar' })).status, 400);
+    assert.deepEqual(pedidos, []);
+    await consultar(RECEPCAO, { acao: 'mensagens', chat: '55&lida=1', lida: '1' });
+    await consultar(RECEPCAO, { acao: 'mensagens', chat: 'a@c.us' });
+    await consultar(RECEPCAO, { acao: 'midia', msg: 'm/1' });
+    await consultar(RECEPCAO, { acao: 'resolver', telefone: '+55 11' });
+    await executar(DONA, { acao: 'desconectar' });
+    assert.deepEqual(pedidos, ['GET /mensagens?chat=55%26lida%3D1&lida=1', 'GET /mensagens?chat=a%40c.us', 'GET /midia?msg=m%2F1', 'GET /resolver?telefone=%2B55%2011', 'DELETE ']);
+    assert.deepEqual(['7', 7, '07', '0', '-7', '7 ', '', null, '1'.repeat(13)].map(chaveDaClinica), ['7', '7', null, null, null, null, null, null, null]);
+  });
+
+  test('conversa com o nome da ficha: o cadastro é lido uma vez por minuto, e a lista abre mesmo sem ele', async (t) => {
+    let leituras = 0;
+    const lerPacientes = async () => {
+      leituras += 1;
+      if (leituras > 1) throw new Error('banco fora');
+      return [{ id: 'p1', nome: 'Rosa', telefone: '(11) 98888-7777' }, { id: 'p2', nome: 'Filho da Rosa', telefone: '11988887777' }];
+    };
+    t.mock.timers.enable({ apis: ['Date'], now: T0 });
+    const { consultar, registros } = ligar(t, () => [200, [{ id: 'a', telefone: '5511988887777' }, { id: 'b', telefone: null }, { id: 'c', telefone: '5521900000000' }]], { lerPacientes });
+    const nomes = async () => (await consultar(RECEPCAO, { acao: 'conversas' })).corpo.map((c) => c.paciente?.nome ?? null);
+    assert.deepEqual([await nomes(), await nomes(), leituras], [['Rosa', null, null], ['Rosa', null, null], 1]);
+    t.mock.timers.tick(MINUTO);
+    assert.deepEqual([await nomes(), registros], [[null, null, null], ['pacientes_por_telefone: banco fora']]);
+  });
+
+  test('envio: só com a clínica em dia, e o arquivo tem de ser o que diz', async (t) => {
+    let emDia = true;
+    const { executar, pedidos } = ligar(t, (_pedido, corpo) => [200, corpo], { conferirEnvio: async () => { if (!emDia) throw new Error('modo de consulta'); } });
+    const mandar = (arquivo) => executar(RECEPCAO, { acao: 'enviar', chatId: 'c', texto: 'oi', arquivo });
+    const pdf = { mimetype: 'application/pdf', data: 'JVBERi0xLjQ=', nome: '../exame da Rosa?.pdf' };
+    assert.deepEqual(await mandar(null), { status: 200, corpo: { chatId: 'c', texto: 'oi', arquivo: null } });
+    assert.deepEqual((await mandar(pdf)).corpo.arquivo, { ...pdf, nome: '.._exame da Rosa_.pdf' });
+    assert.equal((await mandar({ ...pdf, mimetype: 'image/png' })).status, 415);
+    assert.equal((await mandar({ ...pdf, data: 'J'.repeat(4_200_001) })).status, 413);
+    emDia = false;
+    await assert.rejects(mandar(null), { message: 'modo de consulta' });
+    assert.equal(pedidos.length, 2, 'o que foi recusado não chegou ao serviço');
+  });
+
+  test('serviço fora do ar ou que responde errado: frase fixa na tela, e o telefone não vai para o registro', async (t) => {
+    let resposta = [404, { erro: 'Este número não tem WhatsApp.' }];
+    const { consultar, registros } = ligar(t, () => resposta);
+    const resolver = () => consultar(RECEPCAO, { acao: 'resolver', telefone: '11988887777' });
+    assert.deepEqual(await resolver(), { status: 404, corpo: { erro: 'Este número não tem WhatsApp.' } });
+    resposta = [500, { erro: 'Protocol error: Target closed' }];
+    assert.deepEqual(await resolver(), { status: 502, corpo: { erro: NAO_CONCLUIU } });
+    resposta = [401, { erro: 'Não autorizado.' }];
+    assert.deepEqual(await resolver(), { status: 502, corpo: { erro: 'O serviço do WhatsApp recusou este servidor. Avise o suporte.' } });
+    resposta = null;
+    const { status, corpo } = await consultar(RECEPCAO, {});
+    assert.deepEqual([status, corpo.status, corpo.erro], [200, 'offline', 'O WhatsApp ainda está abrindo. Tente de novo em alguns segundos.']);
+    assert.equal(registros.length, 3, registros.join(' | '));
+    assert.ok(registros[0].includes('Target closed') && !registros.join().includes('88887777'), registros.join(' | '));
+  });
+
+  test('no aplicativo, quem pode o quê sai do banco deste computador; fora dele a rota não existe', async (t) => {
+    const { GET } = await import('@/app/api/whatsapp/route');
+    const passe = (sub) => `x.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.x`;
+    const pedir = (token = passe('u1')) => GET(new Request('http://127.0.0.1:3000/api/whatsapp?clinicaId=7', { headers: { authorization: `Bearer ${token}` } }));
+    assert.equal((await pedir()).status, 404);
+
+    noAplicativo(t, { WHATSAPP_GATEWAY_URL: 'http://servico.teste' });
+    let sessao;
+    let tabelas;
+    t.mock.method(console, 'error', () => {});
+    t.mock.method(globalThis, 'fetch', async (endereco, { body }) => {
+      const { origin, pathname } = new URL(endereco);
+      if (origin === 'http://servico.teste') return Response.json({ status: 'conectado' });
+      if (!tabelas) throw new TypeError('fetch failed');
+      if (pathname === '/sessao') return Response.json({ dados: sessao });
+      const { tabela, filtros } = JSON.parse(body);
+      return Response.json({ dados: (tabelas[tabela] || []).filter((l) => filtros.every((f) => String(l[f.col]) === String(f.valor))) });
+    });
+    const conta = (perfil = {}, vinculo = {}, comModulo = false) => ({
+      profissionais: [{ id: 5, user_id: 'u1', nivel_acesso: 'comum', ...perfil }],
+      profissionais_clinicas: [{ profissional_id: 5, clinica_id: 7, ...vinculo }],
+      permissoes_modulos: [{ profissional_id: 5, clinica_id: 7, modulo: 'ficha_paciente', pode_acessar: comModulo }],
+    });
+    const DO_ADMIN = conta({ nivel_acesso: 'admin' });
+    const SEM_VINCULO = [403, 'Sem permissão para esta clínica.'];
+    for (const [caso, esperado, daSessao, doBanco, token] of [
+      ['administrador', [true, true], {}, DO_ADMIN],
+      ['administrador na clínica de origem, convidado nesta', [false, false], {}, conta({ nivel_acesso: 'admin' }, { convidado: true })],
+      ['convidado com o módulo', [false, true], {}, conta({ nivel_acesso: 'admin' }, { convidado: true }, true)],
+      ['recepção com o módulo', [false, true], {}, conta({}, {}, true)],
+      ['sem o módulo', [false, false], {}, conta()],
+      ['dono da plataforma', [true, true], {}, { profissionais: [{ id: 5, user_id: 'u1', is_super_admin: true }] }],
+      ['conta desligada', SEM_VINCULO, {}, conta({ nivel_acesso: 'admin', ativo: false })],
+      ['perfil que ainda não desceu: vê o estado, e só', [false, false], {}, {}],
+      ['clínica em que a pessoa não entra', SEM_VINCULO, { clinicas: [] }, { ...DO_ADMIN, profissionais_clinicas: [] }],
+      ['login que o site recusou', SEM_VINCULO, { precisa_entrar: true }, DO_ADMIN],
+      ['outra pessoa acabou de entrar', [503, 'Conferindo o seu acesso. Espere alguns segundos e tente de novo.'], { acesso_pronto: false }, DO_ADMIN],
+      ['passe de outra pessoa', SEM_VINCULO, {}, DO_ADMIN, passe('u2')],
+      ['sem passe', [401, 'Sua sessão expirou. Entre de novo.'], {}, DO_ADMIN, ''],
+      ['ninguém entrou neste computador', SEM_VINCULO, { user: null }, DO_ADMIN],
+      ['o programa não respondeu', [503, 'Não foi possível confirmar a sessão neste computador.'], {}, null],
+    ]) {
+      sessao = { access_token: 'outro', user: { id: 'u1' }, clinicas: [{ id: 7, nome: 'Sol' }], ...daSessao };
+      tabelas = doBanco;
+      const resposta = await pedir(token);
+      const corpo = await resposta.json();
+      assert.deepEqual(resposta.status === 200 ? [corpo.podeConectar, corpo.podeConversar] : [resposta.status, corpo.erro], esperado, caso);
+    }
+  });
+});
+
 describe('religação', () => {
   test('motivo da queda: pessoa, passageira ou desconhecida', () => {
     for (const m of ['LOGOUT', 'UNPAIRED', 'CONFLICT', 'TOS_BLOCK']) assert.equal(tipoDeQueda(m), 'pessoa', m);
@@ -324,7 +467,7 @@ describe('agendador, com dois computadores na mesma nuvem', () => {
     const nuvem = criarNuvem({ agora: () => c.agora });
     nuvem.por('clinicas', { id: 1, nome: 'Sol', telefone: '1133334444', fuso_horario: fuso });
     nuvem.por('configuracoes_clinica', { clinica_id: 1, chave: 'whatsapp_automacoes', valor: cfg });
-    Object.assign(process.env, { NEXT_PUBLIC_SUPABASE_URL: nuvem.url, SUPABASE_SERVICE_ROLE_KEY: 'k', ORTUS_LOCAL_DB: '' });
+    Object.assign(process.env, { DATABASE_URL: nuvem.endereco, ORTUS_LOCAL_DB: '' });
     const { criarRepositorioNuvem } = await import('../services/whatsapp/lib/repositorioNuvem.mjs');
     c.nuvem = nuvem;
     c.pc = ({ repositorio = {} } = {}) => {
@@ -342,7 +485,7 @@ describe('agendador, com dois computadores na mesma nuvem', () => {
           pc.enviados.push([telefone, texto]);
         },
       });
-      pc.rodar = () => comFetch(nuvem, () => agendador.processarClinica('1', { ligado: () => pc.ligado, memoria: pc.memoria }));
+      pc.rodar = () => agendador.processarClinica('1', { ligado: () => pc.ligado, memoria: pc.memoria });
       pc.textos = () => pc.enviados.map(([, texto]) => texto);
       return pc;
     };
@@ -361,12 +504,6 @@ describe('agendador, com dois computadores na mesma nuvem', () => {
       });
     };
     return c;
-  }
-  /** O repositório usa o `fetch` global: cada rodada roda com o da própria nuvem. */
-  async function comFetch(nuvem, fn) {
-    const antes = globalThis.fetch;
-    globalThis.fetch = nuvem.fetch;
-    try { return await fn(); } finally { globalThis.fetch = antes; }
   }
 
   test('confirmação percorre todas as consultas e cada mensagem sai uma vez', async () => {
@@ -1054,7 +1191,7 @@ describe('agendador, com dois computadores na mesma nuvem', () => {
     const c = await clinica({ cfg: { lembrete: { ativo: true, texto: 'x', horasAntes: 24 } } });
     c.consulta(1);
     let quedas = 2;
-    c.nuvem.recusar = (metodo, caminho) => (metodo === 'PATCH' && caminho === 'whatsapp_envios' && c.nuvem.tabelas.whatsapp_envios.length && quedas-- > 0 ? { status: 500 } : null);
+    c.nuvem.recusarSql = (sql) => sql.startsWith('UPDATE whatsapp_envios') && c.nuvem.tabelas.whatsapp_envios.length > 0 && quedas-- > 0;
     const a = c.pc();
     await a.rodar();
     await a.rodar();
@@ -1108,13 +1245,17 @@ describe('reserva na nuvem, feita pelo aplicativo', () => {
       aplicarRemoto: (t, linha) => { tabelas[t].set(String(linha.id), { ...linha }); },
       pendenciasDe: (t, id) => fila.filter((p) => p.t === t && p.id === String(id)),
       temPendencia: (t, id) => fila.some((p) => p.t === t && p.id === String(id)),
+      obterMeta: () => null,
+      definirMeta: () => {},
     };
     return banco;
   }
   function computador(nuvem, tag, login = { situacao: 'valida', sessao: { access_token: 't' } }) {
     const banco = bancoFalso(tag);
     const pc = { banco, login };
-    pc.reserva = criarReservaWhatsapp({ banco, obterConfig: () => ({ url: nuvem.url, anonKey: 'a' }), sessaoAtual: async () => pc.login, buscar: (...a) => (pc.buscar || nuvem.fetch)(...a) });
+    const sessaoAtual = async () => pc.login;
+    const cliente = criarClienteDaNuvem({ banco, site: nuvem.url, sessaoAtual, buscar: (...a) => (pc.buscar || nuvem.fetch)(...a) });
+    pc.reserva = criarReservaWhatsapp({ banco, nuvem: cliente, sessaoAtual });
     return pc;
   }
   before(() => calado('log'));
@@ -1175,8 +1316,8 @@ describe('reserva na nuvem, feita pelo aplicativo', () => {
   test('paciente que ainda não subiu: a reserva vai sem a ligação com ele', async () => {
     const nuvem = criarNuvem();
     const a = computador(nuvem, 11);
-    a.buscar = async (url, o) => (o.body && JSON.parse(o.body).paciente_id
-      ? new Response(JSON.stringify({ code: '23503' }), { status: 409 })
+    a.buscar = async (url, o) => (JSON.parse(o.body).dados?.paciente_id
+      ? Response.json({ code: '23503', message: 'recusado' }, { status: 409 })
       : nuvem.fetch(url, o));
     const r = await a.reserva.reservarEnvio(1, 'x:1', { tipo: 'lembrete', paciente_id: 'p1' });
     assert.ok(r.id < 0);
@@ -1467,6 +1608,27 @@ describe('o serviço inteiro', () => {
     assert.deepEqual(zap.enviadas.filter((e) => e.clinica === '24').map((e) => [e.anexo, e.texto]), [
       ['exame.pdf', 'Seu exame'], ['exame.pdf', 'Outro exame'], ['exame.pdf', ''],
     ]);
+  });
+
+  test('pela rota do site: vê o QR, conecta, manda e desconecta', async () => {
+    nuvem.por('clinicas', { id: 30, nome: 'Trinta' });
+    const rota = criarRotaWhatsapp({ lerPacientes: async () => [], registrar: async (_contexto, erro) => { throw erro; } });
+    const dona = { clinicaId: '30', podeConectar: true, podeConversar: true };
+    const situacao = async (quem = dona) => (({ status, qr }) => [status, qr])((await rota.consultar(quem, {})).corpo);
+    zap.aoAbrir = (c) => c.emit('qr', 'codigo');
+    assert.equal((await rota.executar(dona, { acao: 'iniciar' })).status, 200);
+    await assentar();
+    assert.deepEqual(await situacao(), ['qr', 'data:image/png;base64,codigo']);
+    assert.deepEqual(await situacao({ ...dona, podeConectar: false }), ['qr', null]);
+    ultimo(30).conectar();
+    await assentar();
+    assert.deepEqual(await situacao(), ['conectado', null]);
+    const envio = rota.executar(dona, { acao: 'enviar', telefone: '(11) 97000-0030', texto: 'oi' });
+    await avancar(3_000);
+    assert.equal((await envio).status, 200);
+    assert.deepEqual(zap.enviadas.at(-1), { clinica: '30', numero: '5511970000030', texto: 'oi' });
+    assert.equal((await rota.executar(dona, { acao: 'desconectar' })).status, 200);
+    assert.deepEqual([await situacao(), ultimo(30).saiuDaConta], [['desconectado', null], true]);
   });
 
   test('uma promessa perdida da biblioteca não derruba o serviço', () => {

@@ -45,6 +45,7 @@ import { montarMensagemEvento } from '@/lib/comunicacao';
 import { centavos, consultaEmAberto, ehDebitoAntigo, lerDinheiro, nomeEmbutido, numero, opcoesDeForma } from '@/lib/dinheiro';
 import { buildDocumentoContexto } from '@/lib/documentVariables';
 import { fraseDeErro } from '@/lib/fraseDeErro';
+import { NO_APLICATIVO } from '@/lib/local/renovacao';
 import { lerTudo } from '@/lib/paginar';
 import { carregarTaxasAtivas } from '@/lib/recebimentoAgendamento';
 import { useModulos } from '@/lib/useModulos';
@@ -300,7 +301,6 @@ export default function Dashboard() {
     return { ano: data.getFullYear(), mes: data.getMonth() };
   });
   const [selId, setSelId] = useState<string | null>(null);
-  const [appDesktop, setAppDesktop] = useState(false);
   const [calcValor, setCalcValor] = useState('');
   const [calcGrupo, setCalcGrupo] = useState('a_vista');
   const [nomeUsuario, setNomeUsuario] = useState(() => readProfileSession()?.nome || '');
@@ -374,19 +374,6 @@ export default function Dashboard() {
     return () => window.removeEventListener('ortus:agenda-changed', aoMudar);
   }, [relerHoje, relerDia, relerMes]);
 
-  useEffect(() => {
-    let ativo = true;
-    fetch('/api/local/status', { cache: 'no-store' })
-      .then((resposta) => (resposta.ok ? resposta.json() : null))
-      .then((info: { desktop?: boolean } | null) => {
-        if (ativo && info?.desktop) setAppDesktop(true);
-      })
-      .catch(() => undefined);
-    return () => {
-      ativo = false;
-    };
-  }, []);
-
   const [concluidas, setConcluidas] = useState<string[]>([]);
   const tarefasLidas = useLeitura(clinicas, async () => {
     const { data, error } = await tabelas.from('v_tarefas_completo')
@@ -413,11 +400,6 @@ export default function Dashboard() {
     let ativo = true;
     void usuarioDaSessao().then(async (user) => {
       if (!ativo || !user) return;
-      const meta = user.user_metadata?.nome as string | undefined;
-      if (meta) {
-        setNomeUsuario(meta);
-        return;
-      }
       const { data: prof } = await tabelas.from('profissionais').select('nome').eq('user_id', user.id).maybeSingle();
       if (ativo && prof?.nome) setNomeUsuario(prof.nome);
     });
@@ -971,7 +953,7 @@ export default function Dashboard() {
               </div>
             </section>
 
-            {appDesktop ? (
+            {NO_APLICATIVO ? (
               <PlayerClinica className={`${card} flex h-full min-h-[17rem] flex-1 flex-col overflow-hidden p-4 lg:min-h-0`} />
             ) : (
               <section className={`${card} flex flex-col p-4 sm:min-h-[14rem] lg:min-h-0 lg:flex-1`}>

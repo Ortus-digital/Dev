@@ -1,6 +1,6 @@
 /**
- * Datas no fuso da clínica, sem depender do fuso do servidor (que é UTC na
- * Vercel e pode ser qualquer um na VM).
+ * Datas no fuso da clínica, sem depender do fuso do servidor, que pode ser
+ * qualquer um.
  */
 
 export const FUSO_PADRAO = 'America/Sao_Paulo';

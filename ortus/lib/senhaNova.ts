@@ -11,20 +11,21 @@ export function validarSenhaNova(senha: string): string | null {
   return null;
 }
 
-export type ErroDeSenha = { name?: string; code?: string; status?: number } | null;
+/** O que `login.trocarSenha` lança (lib/login.ts). */
+export type ErroDeSenha = { code?: string; status?: number } | null;
 
 /** Sessão vencida ou recusada pelo serviço de login: o link precisa ser pedido de novo. */
 export function sessaoDaSenhaPerdida(erro: ErroDeSenha): boolean {
-  return erro?.name === 'AuthSessionMissingError' || erro?.status === 401 || erro?.status === 403;
+  return erro?.status === 401 || erro?.status === 403;
 }
 
-/** Frase fixa por tipo de recusa: o texto do serviço de login (em inglês, técnico) não vai para a tela. */
+/** Frase fixa por tipo de recusa. */
 export function fraseDoErroDeSenha(erro: ErroDeSenha): string {
   if (erro?.code === 'same_password') return 'A senha nova precisa ser diferente da atual.';
   if (erro?.code === 'weak_password') {
-    return 'O serviço de login achou esta senha fraca. Use uma senha mais longa, misturando letras maiúsculas, minúsculas e números.';
+    return 'Esta senha é fraca. Use uma senha mais longa, misturando letras maiúsculas, minúsculas e números.';
   }
   if (erro?.status === 429) return 'Muitas tentativas em pouco tempo. Aguarde um pouco e tente de novo.';
-  if (erro?.name === 'AuthRetryableFetchError' || erro?.status === 0) return 'Sem conexão. Confira a internet e tente de novo.';
+  if (erro?.status === 0) return 'Sem conexão. Confira a internet e tente de novo.';
   return 'Não foi possível alterar a senha. Tente de novo em instantes.';
 }

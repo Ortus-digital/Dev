@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy, RefreshCw } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { api } from '@/lib/api';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
 import { formatarDataHora, mensagemDeErro } from '@/lib/saas';
 import { ErroInline, SkeletonBloco } from './Feedback';
@@ -16,13 +16,14 @@ import {
   type EstadoDaRotina,
   type Execucao,
   type Falha,
+  type Rotina,
 } from './operacao';
 
 /**
  * Aba "Operação" do painel SaaS: alertas abertos pelo vigia, o que falta
  * completar no servidor, último sinal de cada rotina agendada e falhas do
- * servidor nas últimas 24 horas. Tudo lido com o login do dono (as tabelas só
- * abrem para is_super_admin). É para onde leva o botão do e-mail de alerta.
+ * servidor nas últimas 24 horas. Só abre para o dono da plataforma. É para onde
+ * leva o botão do e-mail de alerta.
  */
 
 const TOM: Record<EstadoDaRotina['tom'], string> = {
@@ -31,11 +32,12 @@ const TOM: Record<EstadoDaRotina['tom'], string> = {
   ruim: 'text-rose-700',
 };
 const TITULO = 'border-b border-neutral-100 px-3 py-3 text-base font-semibold text-neutral-900';
-const LIMITE_FALHAS = 200;
 
 type Dados = {
+  versao: string;
   alertas: Alerta[];
-  ultimas: Record<string, Execucao | null>;
+  /** A última execução de cada rotina. A que nunca rodou não vem. */
+  ultimas: Execucao[];
   falhas: Falha[];
   totalFalhas: number;
 };
@@ -49,28 +51,12 @@ export default function PainelOperacao({ onAbrirAba }: { onAbrirAba?: (aba: 'ass
   const relogio = useRef<number | null>(null);
 
   const carregar = useCallback(async () => {
-    setErro(null);
-    try {
-      const desde = new Date(Date.now() - 24 * 3_600_000).toISOString();
-      const [a, f, ...execucoes] = await Promise.all([
-        supabase.from('alertas_operacao').select('chave, parado_desde, avisado_em, detalhe').order('parado_desde', { ascending: false }),
-        supabase.from('falhas_servidor').select('origem, criado_em, mensagem, codigo, onde', { count: 'exact' }).gte('criado_em', desde).order('criado_em', { ascending: false }).limit(LIMITE_FALHAS),
-        ...ROTINAS.map((r) =>
-          supabase.from('rotinas_execucoes').select('rotina, iniciou_em, terminou_em, ok').eq('rotina', r.id).order('iniciou_em', { ascending: false }).limit(1),
-        ),
-      ]);
-      // Uma leitura que falha não vira "Nunca rodou" nem "Nenhum alerta aberto".
-      const falhou = [a, f, ...execucoes].find((r) => r.error);
-      if (falhou) throw falhou.error;
-      const falhas = (f.data || []) as Falha[];
-      setDados({
-        alertas: (a.data || []) as Alerta[],
-        falhas,
-        totalFalhas: f.count ?? falhas.length,
-        ultimas: Object.fromEntries(ROTINAS.map((r, i) => [r.id, ((execucoes[i].data || []) as Execucao[])[0] ?? null])),
-      });
-    } catch (falha) {
-      setErro(mensagemDeErro(falha, 'Não foi possível carregar a operação.'));
+    const { data, error } = await api.get<Dados>('/painel/operacao');
+    if (error) {
+      setErro(mensagemDeErro(error, 'Não foi possível carregar a operação.'));
+    } else {
+      setErro(null);
+      setDados(data);
     }
     setCarregando(false);
   }, []);
@@ -126,15 +112,16 @@ export default function PainelOperacao({ onAbrirAba }: { onAbrirAba?: (aba: 'ass
   const lidos = (dados?.alertas ?? []).map((alerta) => ({ alerta, lido: lerAlerta(alerta) }));
   const problemas = lidos.filter((x) => x.lido.grupo === 'problema');
   const completar = lidos.filter((x) => x.lido.grupo === 'configuracao');
-  const vigia = ROTINAS.find((r) => r.id === 'vigia')!;
-  const vigiaParado = dados !== null && estadoDaRotina(vigia, dados.ultimas.vigia).tom === 'ruim';
+  const estadoDe = (rotina: Rotina) => estadoDaRotina(rotina, dados?.ultimas.find((u) => u.rotina === rotina.id) ?? null);
+  const vigiaParado = dados !== null && estadoDe(ROTINAS.find((r) => r.id === 'vigia')!).tom === 'ruim';
   const falhas = agruparFalhas(dados?.falhas ?? []);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 lg:overflow-hidden">
       <div className="flex shrink-0 items-center justify-between gap-2">
         <p className="text-xs text-neutral-500">
-          O vigia confere as rotinas, a configuração, as falhas do servidor, o WhatsApp em servidor e a cobrança, e avisa os donos por e-mail. O passo a passo está em docs/OPERACAO.md.
+          O vigia confere as rotinas, a cópia diária do banco, o disco, a configuração, as falhas do servidor, o WhatsApp em servidor e a cobrança, e avisa os donos por e-mail. O passo a passo está em docs/OPERACAO.md.
+          {dados && ` Versão no ar: ${dados.versao}.`}
         </p>
         <button
           type="button"
@@ -185,7 +172,7 @@ export default function PainelOperacao({ onAbrirAba }: { onAbrirAba?: (aba: 'ass
               <h2 id="titulo-rotinas" className={TITULO}>Rotinas agendadas</h2>
               <ul className="divide-y divide-neutral-100">
                 {ROTINAS.map((r) => {
-                  const estado = estadoDaRotina(r, dados.ultimas[r.id]);
+                  const estado = estadoDe(r);
                   return (
                     <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
                       <span className="font-medium text-neutral-900">{r.rotulo}</span>

@@ -2,18 +2,18 @@
  * Orçamentos no banco: leitura, gravação, contatos do comercial, aprovação
  * e recusa.
  *
- * Usa `dados` (lib/local/consulta), que fala com a nuvem no navegador e com
- * o banco local no desktop. O banco local não tem RPC nem transação entre
- * linhas, então cada operação de várias linhas é feita em passos que podem
+ * Usa `dados` (lib/local/consulta), que fala com a API no navegador e com o
+ * banco do computador no aplicativo. Este não tem função nem transação entre
+ * telas, então cada operação de várias linhas é feita em passos que podem
  * rodar de novo sem duplicar nada (ver aprovarOrcamento).
  *
- * Nunca embute `profissionais` a partir de orcamentos: há três chaves para
- * a mesma tabela (profissional, comercial, quem criou) e o PostgREST recusa.
- * Os nomes vêm da equipe já carregada na tela (fetchUserEquipe).
+ * Nunca embute `profissionais` a partir de orcamentos: há três chaves para a
+ * mesma tabela (profissional, comercial, quem criou), e viria sempre a do
+ * profissional. Os nomes vêm da equipe já carregada na tela (fetchUserEquipe).
  */
+import { api } from '@/lib/api';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { gravarLote, modoDados, type OperacaoLote } from '@/lib/local/cliente';
-import { supabase } from '@/lib/supabase';
 import { consultaEmAberto, recusa } from '@/lib/dinheiro';
 import { fraseDeErro } from '@/lib/fraseDeErro';
 import { hojeNoFuso } from '@/lib/fuso';
@@ -465,12 +465,11 @@ export async function desfazerAprovacao(orc: Orcamento, motivo: string): Promise
   const consultas = marcadas.map((c) => ({ id: Number(c.id), data_hora: c.data_hora }));
 
   if ((await modoDados()) !== 'local') {
-    const { data, error } = await supabase.rpc('orcamento_desfazer_aprovacao', { p_orcamento: orc.id, p_motivo: texto });
+    const { data: r, error } = await api.post<Record<string, number>>(`/cobrancas/orcamentos/${orc.id}/desfazer-aprovacao`, { motivo: texto });
     if (error) throw erro(error, 'Não foi possível desfazer a aprovação. Tente de novo.');
-    const r = data as Record<string, unknown>;
     return {
-      debitosCancelados: numero(r.debitos_cancelados), valorCancelado: numero(r.valor_cancelado), tratamentosCancelados: numero(r.tratamentos_cancelados),
-      tratamentosMantidos: numero(r.tratamentos_mantidos), consultasMarcadas: numero(r.consultas_marcadas), consultas, valorPago: numero(r.valor_pago),
+      debitosCancelados: r.debitos_cancelados, valorCancelado: r.valor_cancelado, tratamentosCancelados: r.tratamentos_cancelados,
+      tratamentosMantidos: r.tratamentos_mantidos, consultasMarcadas: r.consultas_marcadas, consultas, valorPago: r.valor_pago,
     };
   }
 

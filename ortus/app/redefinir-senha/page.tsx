@@ -3,10 +3,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { AlertTriangle, Check, Eye, EyeOff, KeyRound, Loader2 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
 import { gravarVerificadorSenha } from '@/lib/local/cliente';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
 import { fraseDoErroDeSenha, sessaoDaSenhaPerdida, validarSenhaNova, type ErroDeSenha } from '@/lib/senhaNova';
+import { login } from '@/lib/login';
 
 /**
  * Senha nova pedida em "Esqueci a senha". Chega aqui pelo /acesso?tipo=senha,
@@ -33,8 +33,8 @@ export default function RedefinirSenha() {
 
   useEffect(() => {
     let vivo = true;
-    void supabase.auth.getSession().then(({ data }) => {
-      if (vivo && !data.session) setSemSessao(true);
+    void login.sessao().then(({ sessao }) => {
+      if (vivo && !sessao) setSemSessao(true);
     });
     return () => {
       vivo = false;
@@ -50,9 +50,7 @@ export default function RedefinirSenha() {
     if (novaSenha !== confirmar) { setErro('As senhas não coincidem.'); return; }
 
     setSalvando(true);
-    const { error } = await supabase.auth
-      .updateUser({ password: novaSenha })
-      .catch(() => ({ error: { name: 'AuthUnknownError' } as ErroDeSenha }));
+    const error = await login.trocarSenha(novaSenha).then(() => null, (err: ErroDeSenha) => err);
     if (error) {
       if (sessaoDaSenhaPerdida(error)) setSemSessao(true);
       else setErro(fraseDoErroDeSenha(error));

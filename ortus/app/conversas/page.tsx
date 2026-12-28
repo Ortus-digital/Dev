@@ -50,9 +50,6 @@ export default function ConversasPage() {
 
   const canal = canais.find((c) => c.id === canalId) || null;
 
-  // Quem é a pessoa pode chegar depois das mensagens: o canal lido espera aqui e é marcado então.
-  const porMarcar = useRef<string | null>(null);
-
   const pedidoCanais = useRef(0);
   const carregarCanais = useCallback(async () => {
     if (!clinicaId) return;
@@ -83,7 +80,6 @@ export default function ConversasPage() {
       setNaoLidas(new Map());
       setErroCanais(null);
       setCanaisProntos(false);
-      porMarcar.current = null;
     }
     void carregarCanais();
   }, [clinicaId, carregarCanais]);
@@ -97,16 +93,13 @@ export default function ConversasPage() {
 
   useEffect(() => { void fetchUserEquipe().then(setEquipe).catch(() => setEquipe([])); }, []);
 
-  const marcarLido = useCallback((id: string) => {
-    porMarcar.current = meuId ? null : id;
-    if (meuId && clinicaId) void marcarCanalLido(clinicaId, id, meuId).then(() => setNaoLidas((n) => new Map(n).set(id, 0)));
-  }, [clinicaId, meuId]);
-  useEffect(() => { if (meuId && porMarcar.current) marcarLido(porMarcar.current); }, [meuId, marcarLido]);
-
   const { mensagens, carregando, erro, enviar: mostrarEEnviar, remover, anteriores } = useMensagens<MensagemEquipe>({
     chave: clinicaId ? canalId : null,
     ler: (desde, antes) => listarMensagens(canalId!, desde, antes),
-    aoLer: () => marcarLido(canalId!),
+    aoLer: () => {
+      const id = canalId!;
+      void marcarCanalLido(id).then(() => setNaoLidas((n) => new Map(n).set(id, 0)));
+    },
   });
 
   // Contagem de não lidas dos outros canais.
@@ -132,7 +125,7 @@ export default function ConversasPage() {
 
   async function enviar(texto: string) {
     if (!clinicaId || !canalId) return;
-    await mostrarEEnviar({ canal_id: canalId, autor_id: meuId, texto }, () => enviarMensagem(clinicaId, canalId, texto));
+    await mostrarEEnviar({ canal_id: canalId, autor_id: meuId, texto }, () => enviarMensagem(canalId, texto));
   }
 
   async function apagar(id: string) {

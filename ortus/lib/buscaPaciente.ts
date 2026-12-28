@@ -2,7 +2,7 @@
 
 /**
  * Busca de paciente no banco: por nome, telefone ou CPF, com limite. Nenhuma tela carrega a lista
- * inteira: o PostgREST corta em 1000 linhas sem avisar, e quem ficava de fora era cadastrado de novo.
+ * inteira: a API corta em 1000 linhas, e quem ficava de fora era cadastrado de novo.
  *
  * No site lê a vista v_pacientes_lista (migration 20261226), que ignora acento e guarda telefone e CPF
  * só com os números. No aplicativo, e enquanto o banco não recebeu a vista, lê a tabela.
@@ -37,7 +37,7 @@ export async function fonteDePacientes(): Promise<FontePacientes> {
 
 /** Erro de "essa vista não existe". Anota, para as próximas buscas irem direto à tabela. */
 export function vistaAusente(erro: { code?: string } | null): boolean {
-  if (erro?.code !== 'PGRST205' && erro?.code !== '42P01') return false;
+  if (erro?.code !== '42P01') return false;
   semVista = true;
   return true;
 }

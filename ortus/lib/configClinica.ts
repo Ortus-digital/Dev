@@ -22,7 +22,7 @@ export async function carregarConfig<T>(clinicaId: number | string, chave: strin
             const raw = localStorage.getItem(fallbackLocal);
             if (raw) {
                 const parsed = JSON.parse(raw) as T;
-                // Migrar para Supabase em background
+                // Leva para o banco sem segurar a tela
                 salvarConfig(clinicaId, chave, parsed).catch(() => {});
                 return parsed;
             }
@@ -60,7 +60,7 @@ export function mensagemErroConfig(err: unknown): string {
 }
 
 /**
- * Salva uma configuração no Supabase por clínica.
+ * Salva uma configuração da clínica no banco.
  * Lança quando o banco recusa: a RLS só deixa o administrador gravar, e sem o
  * erro quem tinha só o módulo via "salvo" sem nada gravado. A mensagem do erro
  * já é a frase da tela; o retorno do banco fica em `cause`.

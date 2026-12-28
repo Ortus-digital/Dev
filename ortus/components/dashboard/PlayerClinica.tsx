@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ListMusic, Loader2, Music2, Pause, Play, Repeat, Repeat1, Search, Shuffle, SkipBack, SkipForward, Video, Volume1, Volume2, VolumeX } from 'lucide-react';
+import { api, ErroDaApi, type Resposta } from '@/lib/api';
+import { fraseDeErro } from '@/lib/fraseDeErro';
+import { NO_APLICATIVO } from '@/lib/local/renovacao';
 
 type Provedor = 'spotify' | 'youtube';
 type Repeticao = 'off' | 'context' | 'track';
@@ -254,6 +257,22 @@ function BotaoIcone({
   );
 }
 
+/**
+ * A rota do som. No aplicativo quem responde é o próprio programa, sem pedir login: a música não pode parar porque o
+ * passe venceu com o site fora do ar.
+ */
+async function som<T>(caminho: string, metodo: 'GET' | 'POST' | 'DELETE' = 'GET'): Promise<Resposta<T>> {
+  if (!NO_APLICATIVO) {
+    const endereco = `/musica/${caminho}`;
+    if (metodo === 'GET') return api.get<T>(endereco);
+    return metodo === 'POST' ? api.post<T>(endereco) : api.apagar<T>(endereco);
+  }
+  const resposta = await fetch(`/api/musica/${caminho}`, { method: metodo, cache: 'no-store' }).catch(() => null);
+  const dados = await resposta?.json().catch(() => null);
+  if (resposta?.ok) return { data: dados, error: null };
+  return { data: null, error: new ErroDaApi(dados?.message || 'O programa não respondeu. Feche o Ortus e abra de novo.', resposta?.status ?? 0) };
+}
+
 export default function PlayerClinica({ className }: { className?: string }) {
   const [estado, setEstado] = useState<Estado>(VAZIO);
   const [provedor, setProvedor] = useState<Provedor | null>(null);
@@ -321,10 +340,9 @@ export default function PlayerClinica({ className }: { className?: string }) {
   const fimDesktopRef = useRef('');
 
   const lerToken = useCallback(async (qual: Provedor) => {
-    const resposta = await fetch(`/api/musica/${qual}/token`, { cache: 'no-store' });
-    if (!resposta.ok) throw new Error('token');
-    const dados = await resposta.json() as { token: string };
-    return dados.token;
+    const { data, error } = await som<{ token: string }>(`${qual}/token`);
+    if (error) throw new Error('token');
+    return data.token;
   }, []);
 
   const lerFaixas = useCallback(async (qual: Provedor, id: string) => {
@@ -424,12 +442,8 @@ export default function PlayerClinica({ className }: { className?: string }) {
         }
       })
       .catch(() => undefined);
-    fetch('/api/musica/spotify/estado', { cache: 'no-store' })
-      .then((r) => {
-        if (!r.ok) throw new Error('estado');
-        return r.json();
-      })
-      .then((dados: unknown) => {
+    som<unknown>('spotify/estado')
+      .then(({ data: dados }) => {
         if (!ativo) return;
         if (estadoValido(dados)) {
           setEstado(dados);
@@ -445,7 +459,7 @@ export default function PlayerClinica({ className }: { className?: string }) {
           }
           if (pendente?.nome) {
             setProvedor('youtube');
-            void fetch('/api/musica/youtube/usar', { method: 'POST' });
+            void som('youtube/usar', 'POST');
             const faixa: Faixa = {
               id: pendente.nome,
               nome: pendente.nome,
@@ -489,9 +503,7 @@ export default function PlayerClinica({ className }: { className?: string }) {
     let ativo = true;
     const recolher = async () => {
       for (const qual of ['youtube', 'spotify'] as const) {
-        const resposta = await fetch(`/api/musica/${qual}/recolher`, { cache: 'no-store' }).catch(() => null);
-        if (!resposta?.ok) continue;
-        const dados: unknown = await resposta.json().catch(() => null);
+        const { data: dados } = await som<unknown>(`${qual}/recolher`);
         if (!ativo || !estadoValido(dados) || !dados[qual].conectado) continue;
         setEstado(dados);
         estadoRef.current = dados;
@@ -559,20 +571,11 @@ export default function PlayerClinica({ className }: { className?: string }) {
       })
       .catch(() => setAviso('O player do Spotify não abriu neste navegador.'));
     if (provedor === 'spotify') {
-      void fetch('/api/musica/spotify/playlists', { cache: 'no-store' })
-        .then(async (resposta) => {
-          if (cancelado) return;
-          if (!resposta.ok) {
-            setPlaylists([]);
-            setAviso('Não foi possível ler as playlists dessa conta.');
-            return;
-          }
-          const dados = await resposta.json() as { playlists: Playlist[] };
-          if (!cancelado) setPlaylists(dados.playlists);
-        })
-        .catch(() => {
-          if (!cancelado) setAviso('Não foi possível ler as playlists dessa conta.');
-        });
+      void som<{ playlists: Playlist[] }>('spotify/playlists').then(({ data, error }) => {
+        if (cancelado) return;
+        setPlaylists(data?.playlists ?? []);
+        if (error) setAviso('Não foi possível ler as playlists dessa conta.');
+      });
     }
     return () => {
       cancelado = true;
@@ -689,20 +692,11 @@ export default function PlayerClinica({ className }: { className?: string }) {
         });
       })
       .catch(() => setAviso('O player do YouTube não abriu neste navegador.'));
-    void fetch('/api/musica/youtube/playlists', { cache: 'no-store' })
-      .then(async (resposta) => {
-        if (cancelado) return;
-        if (!resposta.ok) {
-          setPlaylists([]);
-          setAviso('Não foi possível ler as playlists dessa conta.');
-          return;
-        }
-        const dados = await resposta.json() as { playlists: Playlist[] };
-        if (!cancelado) setPlaylists(dados.playlists);
-      })
-      .catch(() => {
-        if (!cancelado) setAviso('Não foi possível ler as playlists dessa conta.');
-      });
+    void som<{ playlists: Playlist[] }>('youtube/playlists').then(({ data, error }) => {
+      if (cancelado) return;
+      setPlaylists(data?.playlists ?? []);
+      if (error) setAviso('Não foi possível ler as playlists dessa conta.');
+    });
     return () => {
       cancelado = true;
       listaYt.current = '';
@@ -1208,9 +1202,8 @@ export default function PlayerClinica({ className }: { className?: string }) {
 
   async function sair() {
     if (!provedor) return;
-    const resposta = await fetch(`/api/musica/${provedor}/sair`, { method: 'DELETE' });
-    const dados: unknown = await resposta.json().catch(() => null);
-    if (!resposta.ok || !estadoValido(dados)) {
+    const { data: dados } = await som<unknown>(`${provedor}/sair`, 'DELETE');
+    if (!estadoValido(dados)) {
       setAviso('Não foi possível desconectar.');
       return;
     }
@@ -1245,23 +1238,14 @@ export default function PlayerClinica({ className }: { className?: string }) {
         : 'O YouTube Music ainda não está ligado neste servidor.');
       return;
     }
-    if (desktopRef.current && qual === 'youtube') {
-      setAviso(AVISO_CONTA_GOOGLE);
-      const resposta = await fetch('/api/musica/youtube/iniciar?formato=json');
-      const dados = await resposta.json().catch(() => null) as { url?: string; mensagem?: string } | null;
-      if (dados?.url) await chamarYtDesktop('entrar', { url: dados.url });
-      else setAviso(dados?.mensagem || 'Não foi possível abrir a conexão.');
-      return;
-    }
     if (desktopRef.current) {
-      setAviso('A conexão abre no navegador. Quando autorizar, volte para esta janela.');
-      const resposta = await fetch(`/api/musica/${qual}/iniciar?formato=json`);
-      const dados = await resposta.json().catch(() => null) as { url?: string; mensagem?: string } | null;
-      if (dados?.url) window.open(dados.url);
-      else setAviso(dados?.mensagem || 'Não foi possível abrir a conexão.');
-      return;
+      setAviso(qual === 'youtube' ? AVISO_CONTA_GOOGLE : 'A conexão abre no navegador. Quando autorizar, volte para esta janela.');
     }
-    window.location.assign(`/api/musica/${qual}/iniciar`);
+    const { data, error } = await som<{ url: string }>(`${qual}/iniciar`);
+    if (error) setAviso(fraseDeErro(error, error.message));
+    else if (!desktopRef.current) window.location.assign(data.url);
+    else if (qual === 'youtube') await chamarYtDesktop('entrar', { url: data.url });
+    else window.open(data.url);
   }
 
   const conectado = provedor === 'spotify' ? estado.spotify.conectado : provedor === 'youtube' ? estado.youtube.conectado : false;
@@ -1364,7 +1348,7 @@ export default function PlayerClinica({ className }: { className?: string }) {
                     setPainel(null);
                     setBusca('');
                     setResultados([]);
-                    void fetch(`/api/musica/${item}/usar`, { method: 'POST' });
+                    void som(`${item}/usar`, 'POST');
                   }}
                   className={`h-7 flex-1 rounded-full ${provedor === item ? 'bg-white text-neutral-900 shadow-sm' : 'text-neutral-500'}`}
                 >

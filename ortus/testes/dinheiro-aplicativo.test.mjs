@@ -7,8 +7,6 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
-process.env.NEXT_PUBLIC_SUPABASE_URL = 'http://nuvem.local';
-process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'publica';
 process.env.NEXT_PUBLIC_ORTUS_APLICATIVO = '1';
 
 const { criarBanco } = createRequire(import.meta.url)('../desktop/lib/sqlite.cjs');
@@ -207,7 +205,7 @@ test('o débito que mudou entre a leitura e a gravação não é recebido inteir
 });
 
 test('sem internet, a recusa é a mesma frase do banco', async () => {
-  const doBanco = fs.readFileSync(new URL('../supabase/migrations/20261225_dinheiro.sql', import.meta.url), 'utf8');
+  const doBanco = fs.readFileSync(new URL('../banco/migrations/20261225_dinheiro.sql', import.meta.url), 'utf8');
   const pac = paciente('Recusado');
   const debito = (dados) => criarDebito({ pacienteId: pac, clinicaId: 1, descricao: 'Placa', valor: 100, ...dados });
   const consulta = (dados) => Number(por('agendamentos', { paciente_id: pac, clinica_id: 1, profissional_id: 7, data_hora: agora(), status: 'agendado', procedimento: 'Canal', valor: 90, valor_final: 90, ...dados }).id);

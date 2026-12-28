@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { Loader2 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { api } from '@/lib/api';
 import Modal from '@/components/ui/Modal';
 import CustomSelect from '@/components/ui/CustomSelect';
 import SegmentedControl from '@/components/ui/SegmentedControl';
@@ -50,18 +50,13 @@ export default function MoverUnidade({ unidade, origem, redes, onFechar, onMovid
     }
     setMovendo(true);
     setErro(null);
-    const { data, error } = await supabase.rpc('saas_clinica_mover', {
-      p_clinica: unidade.id,
-      p_rede: nova ? null : destino,
-      p_rede_nova: nova ? nome.trim() : null,
-    });
+    const { data, error } = await api.post<{ rede_id: string }>(`/painel/clinicas/${unidade.id}/mover`, nova ? { nova: nome.trim() } : { rede: destino });
     if (error) {
       setErro(mensagemDeErro(error, 'Não foi possível mover a unidade. Nada foi alterado.'));
       setMovendo(false);
       return;
     }
-    const redeId = String((data as { rede_id?: string } | null)?.rede_id ?? destino);
-    await onMovida({ redeId, redeNome: nova ? nome.trim() : destinos.find((d) => d.value === destino)?.label ?? 'outra clínica', nova });
+    await onMovida({ redeId: data.rede_id, redeNome: nova ? nome.trim() : destinos.find((d) => d.value === destino)?.label ?? 'outra clínica', nova });
   }
 
   return (

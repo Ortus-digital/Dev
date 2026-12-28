@@ -8,29 +8,21 @@
  * - StatusGoogleConsulta: o estado de uma consulta no Google, no popup.
  * Quando a pessoa tirou a permissão no Google, tentar de novo não resolve: o
  * aviso diz que é ela quem conecta outra vez.
- * Lido da nuvem; sem internet, não aparece.
+ * Vem da API; sem internet, não aparece.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { CalendarCheck2, CalendarX2, Loader2 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
-import { chamarApi } from '@/lib/apiAutenticada';
+import { api } from '@/lib/api';
 import { ACESSO_GOOGLE_RETIRADO } from '@/lib/googleTextos';
 
 type Linha = { agendamento_id: number; estado: string; ultimo_erro: string | null };
 
-/**
- * Põe as consultas de volta na fila (função do banco: vale no site e no
- * aplicativo de computador) e pede o envio já. No aplicativo o pedido não
- * envia nada e quem envia é a rotina rápida do servidor, em até 2 minutos.
- * Devolve false quando nem para a fila elas voltaram.
- */
-async function tentarEnviarDeNovo(agendamentoIds: number[]): Promise<boolean> {
-  for (const id of agendamentoIds) {
-    const { error } = await supabase.rpc('google_tentar_de_novo', { p_agendamento: id });
-    if (error) return false;
-  }
-  // Se este pedido falhar, elas já estão na fila: a rotina do servidor envia.
-  await chamarApi('/api/google/empurrar', { metodo: 'POST', corpo: {} });
+/** Põe as consultas de volta na fila e pede o envio já. Devolve false quando nem para a fila elas voltaram. */
+async function tentarEnviarDeNovo(agendamentos: number[]): Promise<boolean> {
+  const { error } = await api.post('/google/tentar-de-novo', { agendamentos });
+  if (error) return false;
+  // Se este pedido falhar, elas já estão na fila: a rotina do servidor envia em até 2 minutos.
+  await api.post('/google/empurrar');
   return true;
 }
 
@@ -45,22 +37,10 @@ export function AvisoGoogleAgenda({ clinicaIds }: { clinicaIds: string }) {
   const carregar = useCallback(async () => {
     const ids = clinicaIds.split(',').map(Number).filter((n) => Number.isFinite(n) && n > 0);
     if (ids.length === 0 || navigator.onLine === false) { setLinhas([]); return; }
-    const { data, error } = await supabase.from('google_eventos')
-      .select('agendamento_id, estado, ultimo_erro')
-      .in('clinica_id', ids)
-      .eq('estado', 'falha')
-      .order('atualizado_em', { ascending: false })
-      .limit(200);
-    if (error) return;
-    const lidas = (data || []) as Linha[];
-    if (!lidas.length) { setLinhas([]); return; }
-    // Consulta que já passou não precisa mais ir para o Google.
     const hoje = new Date();
     hoje.setHours(0, 0, 0, 0);
-    const futuras = await supabase.from('agendamentos').select('id').in('id', lidas.map((l) => l.agendamento_id)).gte('data_hora', hoje.toISOString());
-    if (futuras.error) return;
-    const valem = new Set((futuras.data || []).map((a) => Number(a.id)));
-    setLinhas(lidas.filter((l) => valem.has(Number(l.agendamento_id))));
+    const { data, error } = await api.post<Linha[]>('/google/falhas', { clinicas: ids, desde: hoje.toISOString() });
+    if (!error) setLinhas(data);
   }, [clinicaIds]);
 
   useEffect(() => {
@@ -108,13 +88,8 @@ export function StatusGoogleConsulta({ agendamentoId }: { agendamentoId: number 
 
   const carregar = useCallback(async () => {
     if (!agendamentoId || navigator.onLine === false) { setLinha(null); return; }
-    const { data, error } = await supabase.from('google_eventos')
-      .select('agendamento_id, estado, ultimo_erro')
-      .eq('agendamento_id', agendamentoId)
-      .neq('estado', 'removido')
-      .limit(1);
-    if (error) return;
-    setLinha(((data || []) as Linha[])[0] ?? null);
+    const { data, error } = await api.get<Linha | null>(`/google/consultas/${agendamentoId}`);
+    if (!error) setLinha(data);
   }, [agendamentoId]);
 
   useEffect(() => { void carregar(); }, [carregar]);

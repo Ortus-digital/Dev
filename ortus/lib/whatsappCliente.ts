@@ -1,4 +1,4 @@
-import { supabase } from '@/lib/supabase';
+import { login } from '@/lib/login';
 
 /**
  * A aba entra no menu do site publicado e do aplicativo. `NEXT_PUBLIC_WHATSAPP_ATIVO=0`
@@ -44,7 +44,7 @@ export async function situacaoWhatsapp(clinicaId: string | number): Promise<Situ
   if (salvo && Date.now() - salvo.em < 30_000) return salvo.situacao;
   let situacao = DESCONHECIDA;
   try {
-    const { data: { session } } = await supabase.auth.getSession();
+    const { sessao: session } = await login.sessao();
     const resposta = await fetch(`/api/whatsapp?clinicaId=${encodeURIComponent(chave)}`, {
       headers: { Authorization: `Bearer ${session?.access_token || ''}` },
       cache: 'no-store',

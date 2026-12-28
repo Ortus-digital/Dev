@@ -24,7 +24,7 @@ import { padraoContem, semAcento } from '@/lib/textoBusca';
 import { readRouteCache, writeRouteCache } from '@/lib/routeListCache';
 
 const POR_PAGINA = 50;
-/** O PostgREST não devolve mais do que isto por pedido. */
+/** A API não devolve mais do que isto por pedido. */
 const MAXIMO_POR_PEDIDO = 1000;
 const CACHE = 'ortus:pacientes';
 const VISTOS = 'ortus:pacientes-vistos';
@@ -102,8 +102,6 @@ async function daNuvem(ids: string[], f: FiltrosPacientes, de: number, quantos: 
   const { data, count, error } = await q.order('id').range(de, de + quantos - 1);
   if (error) {
     if (comVista && vistaAusente(error)) return daNuvem(ids, f, de, quantos);
-    // Pediu além do fim: alguém excluiu enquanto a lista estava aberta.
-    if (error.code === 'PGRST103') return { itens: [], total: de, semFiltros: !comVista };
     throw error;
   }
   const itens = ((data || []) as Record<string, unknown>[]).map((p): PacienteDaLista => ({

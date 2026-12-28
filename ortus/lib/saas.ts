@@ -1,11 +1,11 @@
 import { ehModoConsulta, fraseDeErro } from '@/lib/fraseDeErro';
 
 /**
- * Painel SaaS — tipos, regras puras e formatadores.
+ * Painel SaaS: tipos, regras puras e formatadores. A API também importa daqui,
+ * então nada neste arquivo toca navegador, banco ou rede.
  *
- * Todas as informações vêm das RPCs `saas_*`, que exigem `is_super_admin()`
- * no banco. Nada aqui deve ser usado como fonte de autorização: a checagem
- * de acesso é feita na página e, de novo, em cada função do Supabase.
+ * Quem pode entrar no painel não se decide aqui: cada função `saas_*` do banco
+ * confere que quem pede é dono da plataforma.
  */
 
 export type StatusFinanceiroSaaS =
@@ -322,7 +322,7 @@ export type RedeDetalheSaaS = {
   convites: ConviteSaaS[];
 };
 
-/** O que `saas_rede_salvar` aceita. O que não vai no pedido fica como está no banco. */
+/** O que se muda numa rede. O que não vai no pedido fica como está no banco. */
 export type DadosRedeSaaS = Partial<{
   nome: string;
   plano: string;
@@ -336,46 +336,10 @@ export type DadosRedeSaaS = Partial<{
   observacao: string | null;
 }>;
 
-export type OrdenacaoSaaS =
-  | 'nome_asc'
-  | 'nome_desc'
-  | 'clinicas_desc'
-  | 'vencido_desc'
-  | 'vencimento_asc'
-  | 'recentes';
-
 type MetaStatus = {
   label: string;
   chip: string;
   ponto: string;
-};
-
-export const STATUS_FINANCEIRO_META: Record<StatusFinanceiroSaaS, MetaStatus> = {
-  em_dia: {
-    label: 'Em dia',
-    chip: 'border-emerald-200 bg-emerald-50 text-emerald-700',
-    ponto: 'bg-emerald-500',
-  },
-  em_aberto: {
-    label: 'Em aberto',
-    chip: 'border-amber-200 bg-amber-50 text-amber-700',
-    ponto: 'bg-amber-500',
-  },
-  inadimplente: {
-    label: 'Inadimplente',
-    chip: 'border-rose-200 bg-rose-50 text-rose-700',
-    ponto: 'bg-rose-500',
-  },
-  suspensa: {
-    label: 'Suspensa',
-    chip: 'border-neutral-200 bg-neutral-100 text-neutral-500',
-    ponto: 'bg-neutral-400',
-  },
-  sem_fatura: {
-    label: 'Sem fatura',
-    chip: 'border-neutral-200 bg-white text-neutral-500',
-    ponto: 'bg-neutral-300',
-  },
 };
 
 export const STATUS_FATURA_META: Record<StatusFaturaSaaS, MetaStatus> = {
@@ -420,15 +384,6 @@ const ROTULOS_PLANO: Record<string, string> = Object.fromEntries(
   PLANOS_SAAS.map((plano) => [plano.value, plano.label]),
 );
 
-export const OPCOES_ORDENACAO: { value: OrdenacaoSaaS; label: string }[] = [
-  { value: 'nome_asc', label: 'Nome (A–Z)' },
-  { value: 'nome_desc', label: 'Nome (Z–A)' },
-  { value: 'clinicas_desc', label: 'Mais clínicas' },
-  { value: 'vencido_desc', label: 'Maior valor vencido' },
-  { value: 'vencimento_asc', label: 'Vencimento mais próximo' },
-  { value: 'recentes', label: 'Criadas recentemente' },
-];
-
 export const OPCOES_DIA_VENCIMENTO: { value: string; label: string }[] = Array.from(
   { length: 28 },
   (_, indice) => ({ value: String(indice + 1), label: `Dia ${indice + 1}` }),
@@ -458,18 +413,6 @@ const MESES_PT = [
 export function rotuloPlano(plano?: string | null): string {
   if (!plano) return 'Sem plano';
   return ROTULOS_PLANO[plano] ?? plano.charAt(0).toUpperCase() + plano.slice(1);
-}
-
-export function rotuloNivelAcesso(nivel?: string | null): string {
-  if (!nivel) return 'Colaborador';
-  const mapa: Record<string, string> = {
-    admin: 'Administrador',
-    usuario: 'Usuário',
-    user: 'Usuário',
-    recepcao: 'Recepção',
-    dentista: 'Dentista',
-  };
-  return mapa[nivel] ?? nivel.charAt(0).toUpperCase() + nivel.slice(1).replace(/_/g, ' ');
 }
 
 export function pluralizar(valor: number, singular: string, plural: string): string {
@@ -716,7 +659,6 @@ export function mensagemDeErro(erro: unknown, padrao: string): string {
   const codigo = typeof alvo.code === 'string' ? alvo.code : '';
   const mensagem = typeof alvo.message === 'string' ? alvo.message.trim() : '';
   if (ehModoConsulta(erro)) return fraseDeErro(erro, padrao);
-  if (/session missing|refresh token/i.test(mensagem)) return 'Sua sessão expirou. Entre de novo para continuar.';
   if (codigo === '23503') return 'Há registros ligados a este item. Nada foi alterado.';
   // "Fatura não encontrada.", "Unidade não encontrada."
   if (codigo && codigo !== 'P0002') return fraseDeErro(erro, padrao);

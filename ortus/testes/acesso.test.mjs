@@ -1,5 +1,5 @@
 // Acesso: o que cada pessoa abre, para onde o guarda manda, o cookie que o proxy lê, as regras da tela Equipe, as frases
-// dos convites, a saída sem internet e o que se lê do cadastro de quem entrou.
+// dos convites e o que se lê do cadastro de quem entrou.
 //   node --import ./testes/gancho.mjs --test testes/acesso.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,7 +13,8 @@ import { decodeModulesCookie, encodeModulesCookie, mapaDoCookie } from '@/lib/au
 import { MODULES } from '@/lib/modules';
 import { ROUTE_MODULE_MAP } from '@/lib/permissionPresets';
 import { ehPaginaPublica } from '@/lib/rotasPublicas';
-import { gerarSenhaTemporaria } from '@/lib/senhaTemporaria';
+import { numero, numeros, texto } from '@/api/src/equipe/pedido';
+import { gerarSenhaTemporaria } from '@/api/src/equipe/senhaTemporaria';
 import {
   administraNaEquipe, lerValorComissao, mapasPorUnidade, papelNaEquipe, permissoesParaGravar, problemaNoHorario, semModulo, situacaoNaEquipe,
 } from '@/app/ajustes/equipe/regrasEquipe';
@@ -200,14 +201,28 @@ test('proxy: o cookie barra só quem se sabe que não pode, e diz a tela pedida'
   assert.deepEqual(await pedir('/pacientes?filtro=debito', 'ortus_auth=1; ortus_modules=-'), { status: 307, para: '/dashboard?acesso=negado&tela=%2Fpacientes%3Ffiltro%3Ddebito' });
   for (const livre of ['/dashboard?acesso=negado', '/perfil', '/mensagens', '/ajuda', '/convite?id=1&chave=x']) assert.deepEqual(await pedir(livre, 'ortus_auth=1; ortus_modules=-'), seguiu, livre);
   assert.deepEqual(await pedir('/pacientes?filtro=debito'), { status: 307, para: '/login?redirect=%2Fpacientes%3Ffiltro%3Ddebito' });
-  assert.equal((await pedir('/api/backup')).status, 401);
-  assert.deepEqual(await pedir('/api/backup/processar'), seguiu, 'a rotina do agendador não tem cookie');
+  // Nas rotas de /api quem confere o login é a API: vão para lá como vieram, com cookie ou sem.
+  const naApi = async (cookie) => (await proxy(new NextRequest('http://localhost:3000/api/backup?clinica=1', { headers: cookie ? { cookie } : {} }))).headers.get('x-middleware-rewrite');
+  const destino = `${process.env.ORTUS_API_URL || 'http://127.0.0.1:3510'}/api/backup?clinica=1`;
+  assert.equal(await naApi(), destino);
+  assert.equal(await naApi('ortus_auth=1; ortus_modules=-'), destino);
 });
 
 test('senha temporária: sem caracteres que se confundem, do tamanho pedido', () => {
   for (let i = 0; i < 300; i += 1) assert.match(gerarSenhaTemporaria(), /^[A-HJ-NP-Za-hjkm-np-z2-9]{10}$/);
   assert.equal(gerarSenhaTemporaria(16).length, 16);
   assert.notEqual(gerarSenhaTemporaria(), gerarSenhaTemporaria());
+});
+
+test('pedido da equipe: número de registro é inteiro e maior que zero, e uma lista com um errado não vale', () => {
+  assert.deepEqual([numero(7), numero('7'), numero(' 7 ')], [7, 7, 7]);
+  for (const errado of [0, -1, 1.5, '', 'x', '7 OR 1=1', null, undefined, true, [7], {}, 2 ** 60, NaN]) assert.equal(numero(errado), null, JSON.stringify(errado));
+  assert.deepEqual(numeros(['1', 2, 2, '2']), [1, 2]);
+  assert.deepEqual(numeros([]), []);
+  for (const errado of [undefined, null, '1', 1, { 0: 1 }, [1, 'x'], [1, null]]) assert.equal(numeros(errado), null, JSON.stringify(errado));
+  assert.equal(texto('  Ana  ', 10), 'Ana');
+  assert.equal(texto('abcdef', 3), 'abc');
+  for (const errado of [undefined, null, 5, ['a'], { a: 1 }]) assert.equal(texto(errado, 10), '');
 });
 
 test('Equipe: grava só o módulo que mudou, na unidade certa', () => {
@@ -260,10 +275,6 @@ test('Equipe: horário e comissão conferidos antes de gravar', () => {
   }
 });
 
-// Os módulos abaixo criam o cliente do Supabase ao carregar; nada aqui fala com a rede.
-process.env.NEXT_PUBLIC_SUPABASE_URL ||= 'http://127.0.0.1:1';
-process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||= 'chave-de-teste';
-
 test('convite: a tela só mostra o que foi escrito para pessoas', async () => {
   const { conviteErroSemConta, mensagemErroConvite } = await import('@/lib/convites');
   const frase = (code, message) => mensagemErroConvite({ code, message }, 'Frase da tela.');
@@ -272,58 +283,18 @@ test('convite: a tela só mostra o que foi escrito para pessoas', async () => {
   assert.equal(frase('42501', 'Este convite não é seu.'), 'Este convite não é seu.');
   assert.equal(frase('P0002', 'Convite não encontrado.'), 'Convite não encontrado.');
   assert.match(frase('P0001', 'Antes de aceitar, abra o link do convite que chegou no seu e-mail.'), /^Antes de aceitar/);
-  // Texto do Postgres, do PostgREST ou do servidor não passa, tenha ou não palavra conhecida.
+  // Texto do Postgres ou do servidor não passa, tenha ou não palavra conhecida.
   for (const [code, message] of [
     ['XX000', 'banco fora'], ['57014', 'canceling statement due to statement timeout'], ['42P10', 'there is no unique or exclusion index'],
-    ['23505', 'duplicate key value violates unique constraint "convites_equipe_pkey"'], ['PGRST116', 'JSON object requested, multiple rows returned'],
+    ['23505', 'duplicate key value violates unique constraint "convites_equipe_pkey"'], ['varias_linhas', 'mais de uma linha para maybeSingle'],
     [undefined, 'upstream connect error'], [undefined, ''],
   ]) assert.equal(frase(code, message), 'Frase da tela.', message);
   assert.equal(mensagemErroConvite(null, 'Frase da tela.'), 'Frase da tela.');
   // Conexão que caiu e login vencido têm a frase de sempre, que diz o que fazer.
   assert.match(mensagemErroConvite(new TypeError('Failed to fetch'), 'Frase da tela.'), /^Sem conexão com o servidor/);
-  assert.match(frase('PGRST301', 'JWT expired'), /^Sua sessão expirou/);
+  assert.match(frase('sem_login', 'Entre para continuar.'), /^Sua sessão expirou/);
   assert.equal(conviteErroSemConta({ code: 'P0002', message: 'Nenhuma conta Ortus usa este e-mail.' }), true);
   assert.equal(conviteErroSemConta({ code: '22023', message: 'Você já participa desta equipe.' }), false);
-});
-
-test('sair sem internet: o aplicativo pergunta antes; o site e quem está conectado, não', async () => {
-  const { modoDados } = await import('@/lib/local/cliente');
-  const { supabase } = await import('@/lib/supabase');
-  const { confirmarSaida } = await import('@/lib/sessao');
-  const buscar = globalThis.fetch;
-  const navegador = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-  const rede = (ligada) => Object.defineProperty(globalThis, 'navigator', { value: { onLine: ligada }, configurable: true });
-  const quem = supabase.auth.getUser;
-  let perguntas = [];
-  const responder = (sim) => (mensagem, opcoes) => { perguntas.push({ mensagem, ...opcoes }); return Promise.resolve(sim); };
-  try {
-    globalThis.fetch = async () => new Response(JSON.stringify({ desktop: true }), { headers: { 'content-type': 'application/json' } });
-    assert.equal(await modoDados(), 'local');
-
-    rede(true);
-    supabase.auth.getUser = async () => ({ data: { user: { id: '1' } }, error: null });
-    assert.equal(await confirmarSaida(responder(false)), true, 'com internet sai direto');
-    supabase.auth.getUser = async () => ({ data: { user: null }, error: Object.assign(new Error('Auth session missing!'), { status: 400 }) });
-    assert.equal(await confirmarSaida(responder(false)), true, 'login que já acabou também sai direto');
-    assert.equal(perguntas.length, 0);
-
-    rede(false);
-    assert.equal(await confirmarSaida(responder(false)), false, 'sem rede, quem desiste fica');
-    assert.equal(await confirmarSaida(responder(true)), true, 'e quem confirma sai');
-    // Rede ligada, mas sem chegar à nuvem: o sistema não sabe, a pergunta sim.
-    rede(true);
-    supabase.auth.getUser = async () => ({ data: { user: null }, error: new TypeError('Failed to fetch') });
-    assert.equal(await confirmarSaida(responder(false)), false);
-    supabase.auth.getUser = async () => { throw new TypeError('Failed to fetch'); };
-    assert.equal(await confirmarSaida(responder(false)), false);
-    assert.equal(perguntas.length, 4);
-    assert.match(perguntas[0].mensagem, /só dá para entrar de novo quando a conexão voltar/);
-    assert.equal(perguntas[0].focoNoCancelar, true, 'o Enter não sai');
-  } finally {
-    globalThis.fetch = buscar;
-    supabase.auth.getUser = quem;
-    if (navegador) Object.defineProperty(globalThis, 'navigator', navegador);
-  }
 });
 
 test('cadastro de quem trabalha: as telas pedem as colunas pelo nome, e nenhuma é pessoal', async () => {

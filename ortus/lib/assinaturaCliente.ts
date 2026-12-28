@@ -1,4 +1,4 @@
-import { supabase } from '@/lib/supabase';
+import { api } from '@/lib/api';
 import type { EstadoAssinatura, SituacaoAssinatura, UsoDoPlano } from '@/lib/assinaturas';
 
 /**
@@ -39,30 +39,23 @@ function guardar(clinicaId: string, s: SituacaoAssinatura) {
 }
 
 /**
- * Pergunta ao banco. Devolve null quando não deu para saber (sem internet,
- * função ainda não instalada): nesse caso a tela não inventa bloqueio.
+ * Pergunta ao servidor. Com `detalhe` (a tela Assinatura), o administrador
+ * recebe também as faturas e quanto do plano está em uso. Devolve null quando
+ * não deu para saber (sem internet): nesse caso a tela não inventa bloqueio.
  */
 export async function buscarSituacao(clinicaId: string, detalhe = false): Promise<SituacaoAssinatura | null> {
   const id = Number(clinicaId);
   if (!Number.isSafeInteger(id)) return null;
-  const { data, error } = await supabase.rpc('assinatura_situacao', { p_clinica: id, p_detalhe: detalhe });
-  if (error || !data) return null;
-  const situacao = data as SituacaoAssinatura;
-  // Na tela Assinatura (detalhe), o administrador vê também quanto do plano está em uso.
-  if (detalhe && situacao.admin) {
-    situacao.uso = await buscarUsoDoPlano(clinicaId);
-  }
-  guardar(clinicaId, situacao);
-  return situacao;
+  const { data } = await api.get<SituacaoAssinatura>(`/assinatura/clinicas/${id}${detalhe ? '?detalhe=1' : ''}`);
+  if (data) guardar(clinicaId, data);
+  return data;
 }
 
 /** Limites do plano e uso da rede da clínica (null para quem não administra ou se não deu para saber). */
 export async function buscarUsoDoPlano(clinicaId: string): Promise<UsoDoPlano | null> {
   const id = Number(clinicaId);
   if (!Number.isSafeInteger(id)) return null;
-  const { data, error } = await supabase.rpc('assinatura_uso_do_plano', { p_clinica: id });
-  if (error || !data) return null;
-  return data as UsoDoPlano;
+  return (await api.get<UsoDoPlano | null>(`/assinatura/clinicas/${id}/uso`)).data;
 }
 
 export function avisarMudancaNaAssinatura() {

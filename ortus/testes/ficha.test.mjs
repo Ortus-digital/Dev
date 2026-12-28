@@ -3,9 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-
-process.env.NEXT_PUBLIC_SUPABASE_URL ||= 'http://127.0.0.1:1';
-process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||= 'chave-de-teste';
+import { portaFalsa } from './porta-falsa.mjs';
 
 const { aplicarAlteracoes, diferencas, igual, juntarTextos } = await import('@/lib/fichaMescla');
 const { criarGravador, retomar } = await import('@/app/pacientes/[id]/gravadorFicha');
@@ -196,7 +194,8 @@ function montarPerdendo(inicial, extra = {}) {
   const m = montar(inicial, extra); m.banco.perder = 0;
   const gravar = async (alt) => {
     const r = aplicarAlteracoes(m.banco.ficha, alt); m.banco.ficha = structuredClone(r.ficha); m.banco.gravacoes.push(alt);
-    if (m.banco.perder > 0) { m.banco.perder -= 1; throw new TypeError('Failed to fetch'); }
+    // Como a tela recebe de lib/api.ts: com o código da rede, que não é o banco dizendo que não gravou.
+    if (m.banco.perder > 0) { m.banco.perder -= 1; throw Object.assign(new Error('Failed to fetch'), { code: 'rede' }); }
     return { ficha: structuredClone(r.ficha), conflitos: r.conflitos };
   };
   return Object.assign(m, montar(inicial, { gravar, ...extra }), { banco: m.banco });
@@ -400,33 +399,10 @@ test('o que não subiu na saída volta sobre a ficha de agora', () => {
 });
 
 // ---------------------------------------------------------------- registros do prontuário
-/** Tabela de mentira no lugar da rede. `perder` = grava e a resposta não chega. */
+/** Uma tabela só, no lugar da rede (porta-falsa.mjs). */
 function rede(t) {
-  const banco = { linhas: [], perder: 0 };
-  t.mock.method(globalThis, 'fetch', async (alvo, opcoes = {}) => {
-    const url = new URL(String(alvo?.url || alvo), 'http://127.0.0.1:1');
-    if (!url.pathname.startsWith('/rest/')) throw new TypeError('Failed to fetch');
-    const filtros = [...url.searchParams].filter(([, v]) => v.startsWith('eq.')).map(([k, v]) => [k, v.slice(3)]);
-    const achadas = () => banco.linhas.filter((l) => filtros.every(([k, v]) => String(l[k]) === v));
-    const responder = (corpo, status = 200) => {
-      if (banco.perder > 0 && opcoes.method !== 'GET') { banco.perder -= 1; throw new TypeError('Failed to fetch'); }
-      return new Response(JSON.stringify(corpo), { status, headers: { 'content-type': 'application/json' } });
-    };
-    if (opcoes.method === 'POST') {
-      const linha = JSON.parse(opcoes.body);
-      if (linha.id == null) Object.assign(linha, { id: banco.linhas.length + 1, created_at: new Date().toISOString() }); // o número é do banco
-      if (banco.linhas.some((l) => l.id === linha.id)) return responder({ code: '23505', message: 'duplicate key value violates unique constraint' }, 409);
-      banco.linhas.push(linha);
-      return responder(linha);
-    }
-    if (opcoes.method === 'PATCH') {
-      const mudou = banco.barrar ? [] : achadas();
-      mudou.forEach((l) => Object.assign(l, JSON.parse(opcoes.body), { updated_at: `${l.updated_at}+` }));
-      return responder(mudou);
-    }
-    return responder(achadas());
-  });
-  return banco;
+  const linhas = [];
+  return Object.assign(portaFalsa(t, () => linhas), { linhas });
 }
 
 test('registrar de novo depois de uma resposta perdida não grava em dobro', async (t) => {
@@ -661,7 +637,7 @@ test('segunda via sai da cópia, escapada, com a data da primeira', () => {
 
 test('logo: só a guardada no Ortus, sempre pelo mesmo caminho, e fora do que não é logo', () => {
   const interno = '/api/public/midia/clinicas/7/logo-1700000000000.png';
-  for (const url of [`${interno}?v=17`, 'https://x.supabase.co/storage/v1/object/public/arquivos_ortus/clinicas/7/logo-1700000000000.png', 'https://cdn.clinica.test/clinicas/7/logo-1700000000000.png?v=2']) assert.equal(logoDaClinica(url), interno, url);
+  for (const url of [`${interno}?v=17`, 'https://arquivos.antigo.test/storage/v1/object/public/arquivos_ortus/clinicas/7/logo-1700000000000.png', 'https://cdn.clinica.test/clinicas/7/logo-1700000000000.png?v=2']) assert.equal(logoDaClinica(url), interno, url);
   for (const url of ['', null, 'https://fora.test/logo.png', 'javascript:alert(1)', '/api/public/midia/clinicas/7/../logo-1.png', 'clinicas/7/contrato.pdf']) assert.equal(logoDaClinica(url), null, String(url));
   assert.equal(montarCabecalho({ nome: 'Sol', logo_url: interno }, null).logo, interno);
 });

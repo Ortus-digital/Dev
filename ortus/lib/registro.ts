@@ -1,18 +1,14 @@
-import 'server-only';
-import { createSupabaseAdmin } from '@/lib/supabaseAdmin';
-
 /**
  * Registro de falhas do servidor.
  *
  * Regra: o que vai para o log e para o painel nunca carrega dado clínico,
  * dado pessoal nem segredo. A mensagem passa por `limparTexto`, que troca
  * e-mail, CPF, telefone, token, chave e UUID por marcadores. O objeto de erro
- * inteiro nunca é impresso (o do Supabase traz a linha recusada em `details`).
+ * inteiro nunca é impresso (o do Postgres traz a linha recusada em `detail`).
  *
- * Destinos:
- *   1. stderr, uma linha JSON por falha (journald na VM, logs da Vercel).
- *   2. tabela `falhas_servidor`, lida no painel SaaS. Melhor-esforço: se o
- *      banco estiver fora, a falha continua no stderr.
+ * Aqui sai uma linha JSON no stderr (journald na VM, o log do programa no
+ * aplicativo). A API grava também em `falhas_servidor`, que o painel mostra
+ * (api/src/comum/registro.service.ts).
  */
 
 const TROCAS: Array<[RegExp, string]> = [
@@ -68,14 +64,16 @@ export type ContextoFalha = {
   extra?: Record<string, string | number | boolean | null>;
 };
 
-/**
- * Registra uma falha do servidor. Nunca lança: registrar erro não pode
- * derrubar a rota que já estava falhando.
- */
-export async function registrarFalha(contexto: ContextoFalha, erro: unknown): Promise<void> {
+export type LinhaDeFalha = {
+  nivel: 'erro'; em: string; origem: string; mensagem: string; codigo: string | null; tipo: string | null; onde: string | null;
+  clinica_id: number | null; extra?: ContextoFalha['extra'];
+};
+
+/** A falha pronta para o registro, sem dado pessoal nem segredo. */
+export function linhaDeFalha(contexto: ContextoFalha, erro: unknown): LinhaDeFalha {
   const lido = lerErro(erro);
   const clinica = contexto.clinicaId == null || contexto.clinicaId === '' ? null : Number(contexto.clinicaId);
-  const linha = {
+  return {
     nivel: 'erro',
     em: new Date().toISOString(),
     origem: contexto.origem.slice(0, 120),
@@ -86,25 +84,19 @@ export async function registrarFalha(contexto: ContextoFalha, erro: unknown): Pr
     clinica_id: Number.isFinite(clinica) ? clinica : null,
     ...(contexto.extra ? { extra: contexto.extra } : {}),
   };
+}
+
+/** Escreve a falha no stderr. Nunca lança: registrar erro não pode derrubar o que já estava falhando. */
+export function escreverFalha(linha: LinhaDeFalha): void {
   try {
     console.error(JSON.stringify(linha));
   } catch {
     /* stderr indisponível */
   }
-  try {
-    const admin = createSupabaseAdmin();
-    await admin.from('falhas_servidor').insert({
-      origem: linha.origem,
-      mensagem: linha.mensagem,
-      codigo: linha.codigo,
-      tipo: linha.tipo,
-      onde: linha.onde,
-      clinica_id: linha.clinica_id,
-      extra: contexto.extra ?? null,
-    });
-  } catch {
-    /* banco fora do ar ou tabela ainda não criada: o stderr já tem a falha */
-  }
+}
+
+export async function registrarFalha(contexto: ContextoFalha, erro: unknown): Promise<void> {
+  escreverFalha(linhaDeFalha(contexto, erro));
 }
 
 /** Mensagem segura para devolver ao navegador quando a causa é interna. */

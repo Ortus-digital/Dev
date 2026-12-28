@@ -2,11 +2,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { AlertTriangle, Check, Eye, EyeOff, Loader2, ShieldCheck } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { gravarVerificadorSenha } from '@/lib/local/cliente';
 import { fraseDoErroDeSenha, sessaoDaSenhaPerdida, validarSenhaNova, type ErroDeSenha } from '@/lib/senhaNova';
 import { patchProfileSession } from '@/lib/profileSession';
+import { login } from '@/lib/login';
 
 /**
  * Tela obrigatória de primeiro acesso.
@@ -34,7 +34,7 @@ export default function PrimeiroAcesso() {
   useEffect(() => {
     let vivo = true;
     (async () => {
-      const { data: { session } } = await supabase.auth.getSession();
+      const { sessao: session } = await login.sessao();
       if (!vivo) return;
       if (!session) {
         router.replace('/login');
@@ -70,23 +70,21 @@ export default function PrimeiroAcesso() {
 
     setSalvando(true);
     try {
-      const { error: upErr } = await supabase.auth
-        .updateUser({ password: novaSenha })
-        .catch(() => ({ error: { name: 'AuthUnknownError' } as ErroDeSenha }));
+      const upErr = await login.trocarSenha(novaSenha).then(() => null, (err: ErroDeSenha) => err);
       // "same_password" numa segunda tentativa: a senha já ficou gravada na primeira e o que
       // faltou foi concluir o primeiro acesso. Segue para isso.
-      if (upErr && (upErr as ErroDeSenha)?.code !== 'same_password') {
-        if (sessaoDaSenhaPerdida(upErr as ErroDeSenha)) {
+      if (upErr && upErr.code !== 'same_password') {
+        if (sessaoDaSenhaPerdida(upErr)) {
           setErro('Sua sessão terminou. Abra de novo o link do e-mail ou entre com a senha temporária.');
         } else {
-          setErro(fraseDoErroDeSenha(upErr as ErroDeSenha));
+          setErro(fraseDoErroDeSenha(upErr));
         }
         setSalvando(false);
         return;
       }
       await gravarVerificadorSenha(novaSenha).catch(() => undefined);
 
-      const { data: { user } } = await supabase.auth.getUser();
+      const user = (await login.sessao()).sessao?.user;
       if (!user) {
         setErro('Sua sessão terminou. Abra de novo o link do e-mail ou entre com a senha temporária.');
         setSalvando(false);

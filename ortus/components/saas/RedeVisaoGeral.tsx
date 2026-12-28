@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Loader2, Save, Trash2 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { api } from '@/lib/api';
 import Switch from '@/components/ui/Switch';
 import { useCustomAlert } from '@/components/ui/CustomAlert';
 import {
@@ -120,7 +120,7 @@ export default function RedeVisaoGeral({ rede, possuiClinicas, onSalvo, onExclui
 
     setSalvando(true);
     try {
-      const { error } = await supabase.rpc('saas_rede_salvar', { p_id: rede.id, p_dados: dados });
+      const { error } = await api.patch(`/painel/redes/${rede.id}`, dados);
       if (error) throw error;
       await onSalvo();
       setSucesso('Cadastro salvo.');

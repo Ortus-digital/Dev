@@ -1,7 +1,7 @@
-import { supabase } from '@/lib/supabase';
 import { dados as tabelas } from '@/lib/local/consulta';
 import { listar, modoDados } from '@/lib/local/cliente';
 import { lerTudo } from '@/lib/paginar';
+import { login } from '@/lib/login';
 
 /**
  * Helpers de Multi-Tenant: garantem que toda busca de clínicas seja
@@ -77,7 +77,7 @@ export async function fetchUserClinicas(opts?: { restrictSuperAdminToVinculos?: 
         return clinicasLocais(opts);
     }
 
-    const { data: { session } } = await supabase.auth.getSession();
+    const { sessao: session } = await login.sessao();
     if (!session) {
         invalidarClinicasCache();
         return [];
@@ -112,8 +112,7 @@ export async function fetchUserClinicas(opts?: { restrictSuperAdminToVinculos?: 
 /** Clínicas permitidas, lidas do SQLite (desktop). */
 async function clinicasLocais(opts?: { restrictSuperAdminToVinculos?: boolean }): Promise<ClinicaSlim[]> {
     try {
-        const { data } = await supabase.auth.getSession();
-        const userId = data.session?.user.id;
+        const userId = (await login.sessao()).sessao?.user.id;
         const perfil = userId
             ? (await listar<{ id: number; is_super_admin: boolean | null }>('profissionais', {
                 filtros: [{ col: 'user_id', op: 'eq', valor: userId }],
@@ -238,7 +237,7 @@ export async function fetchUserEquipe(opts?: { exigir?: boolean }): Promise<Prof
 type VinculoDaEquipe = { profissional_id: number | string; convidado?: boolean | null; clinicas: { id: number | string; nome: string } | null };
 
 async function equipeDaNuvem(): Promise<ProfissionalEquipe[]> {
-    const { data: { session }, error: erroDaSessao } = await supabase.auth.getSession();
+    const { sessao: session, erro: erroDaSessao } = await login.sessao();
     if (erroDaSessao) throw erroDaSessao;
     if (!session) return [];
 
@@ -288,8 +287,7 @@ async function equipeDaNuvem(): Promise<ProfissionalEquipe[]> {
 
 /** Equipe visível, lida do SQLite (desktop). */
 async function equipeLocal(): Promise<ProfissionalEquipe[]> {
-    const { data } = await supabase.auth.getSession();
-    const userId = data.session?.user.id;
+    const userId = (await login.sessao()).sessao?.user.id;
     const eu = userId
         ? (await listar<{ id: number; is_super_admin: boolean | null }>('profissionais', {
             filtros: [{ col: 'user_id', op: 'eq', valor: userId }],

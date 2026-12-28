@@ -1,9 +1,8 @@
-import { supabase } from '@/lib/supabase';
 import { avisarMudancaNaAssinatura } from '@/lib/assinaturaCliente';
-import { caminhoFotoPaciente, extrairCaminhoArquivo, urlProxyPublica } from '@/lib/caminhosArquivo';
+import { caminhoFotoPaciente, extrairCaminhoArquivo } from '@/lib/caminhosArquivo';
+import { login } from '@/lib/login';
 
 export { extrairCaminhoArquivo };
-export const BUCKET_ARQUIVOS = 'arquivos_ortus';
 export const EVENTO_ARMAZENAMENTO = 'ortus:armazenamento';
 
 export type UsoArmazenamento = { clinicaId: string; nome: string; usado: number; limite: number };
@@ -11,7 +10,7 @@ export type EnviosUsuario = { dia: number; mes: number; limiteDia: number; limit
 export type ResumoArmazenamento = { clinicas: UsoArmazenamento[]; total: number; teto: number; usuario: EnviosUsuario | null };
 
 async function cabecalhos() {
-  const { data: { session } } = await supabase.auth.getSession();
+  const { sessao: session } = await login.sessao();
   return {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${session?.access_token || ''}`,
@@ -39,55 +38,42 @@ async function pedir(body: unknown) {
   // 402 = modo de consulta: a faixa de assinatura confere de novo e aparece na hora.
   if (resposta.status === 402) avisarMudancaNaAssinatura();
   if (!resposta.ok) throw recusa(dados.erro || 'Não foi possível enviar o arquivo.');
-  return dados as { modo?: string; url?: string; caminho?: string; token?: string; urlPublica?: string | null; erro?: string };
+  return dados as { modo?: 'r2' | 'disco' | 'local'; url?: string; urlPublica?: string | null };
 }
 
-async function enviarParaR2(dados: { url?: string }, arquivo: Blob, contentType: string, caminho: string) {
-  const envio = await fetch(dados.url || '', {
+/** No aplicativo o arquivo fica neste computador, e o programa manda ao site quando há internet. */
+async function gravarNoComputador(caminho: string, arquivo: Blob, contentType: string): Promise<string | null> {
+  const { Authorization } = await cabecalhos();
+  const envio = await fetch(`/api/armazenamento/arquivo?caminho=${encodeURIComponent(caminho)}`, {
     method: 'PUT',
+    headers: { Authorization, 'Content-Type': contentType },
     body: arquivo,
-    headers: { 'Content-Type': contentType },
   });
+  const gravado = await envio.json().catch(() => ({})) as { erro?: string; urlPublica?: string | null };
+  if (!envio.ok) throw recusa(gravado.erro || 'Não foi possível salvar o arquivo neste computador.');
+  return gravado.urlPublica ?? null;
+}
+
+/** No site, o endereço que veio com a autorização diz onde entregar (R2 ou o próprio servidor) e só vale para este arquivo. */
+async function entregarNoSite(url: string, caminho: string, arquivo: Blob, contentType: string): Promise<string | null> {
+  const envio = await fetch(url, { method: 'PUT', body: arquivo, headers: { 'Content-Type': contentType } });
   if (!envio.ok) throw new Error('Não foi possível enviar o arquivo.');
-  const confirmado = await pedir({ acao: 'confirmar', caminho, tamanho: arquivo.size });
-  disparar();
-  return confirmado.urlPublica ? comVersao(confirmado.urlPublica) : null;
+  return (await pedir({ acao: 'confirmar', caminho })).urlPublica ?? null;
 }
 
 /**
- * Envia um arquivo da clínica (pacientes/<id>/... ou clinicas/<id>/...).
- * Devolve a URL pública quando o arquivo é logo. Foto de paciente, documento e HOF devolvem null.
+ * Envia um arquivo da clínica (pacientes/<id>/... ou clinicas/<id>/...) ou a
+ * foto de perfil de quem está usando. Devolve a URL pública quando há uma: logo
+ * e foto de perfil. Foto de paciente, documento e HOF devolvem null.
  */
-export async function enviarArquivoClinica(
-  caminho: string,
-  arquivo: Blob,
-  opcoes: { contentType?: string; upsert?: boolean; cacheControl?: string } = {},
-): Promise<string | null> {
+export async function enviarArquivoClinica(caminho: string, arquivo: Blob, opcoes: { contentType?: string } = {}): Promise<string | null> {
   const contentType = (opcoes.contentType || arquivo.type || 'application/octet-stream').toLowerCase();
-  const dados = await pedir({ caminho, tamanho: arquivo.size, upsert: opcoes.upsert === true, contentType });
-  if (dados.modo === 'local') {
-    const { Authorization } = await cabecalhos();
-    const envio = await fetch(`/api/armazenamento/arquivo?caminho=${encodeURIComponent(caminho)}`, {
-      method: 'PUT',
-      headers: { Authorization, 'Content-Type': contentType },
-      body: arquivo,
-    });
-    const gravado = await envio.json().catch(() => ({})) as { erro?: string; urlPublica?: string | null };
-    if (!envio.ok) throw recusa(gravado.erro || 'Não foi possível salvar o arquivo neste computador.');
-    disparar();
-    const url = gravado.urlPublica || dados.urlPublica;
-    return url ? comVersao(url) : null;
-  }
-  if (dados.modo === 'r2') return enviarParaR2(dados, arquivo, contentType, caminho);
-
-  const { error } = await supabase.storage.from(BUCKET_ARQUIVOS).uploadToSignedUrl(dados.caminho || caminho, dados.token || '', arquivo, {
-    contentType,
-    cacheControl: opcoes.cacheControl,
-    upsert: opcoes.upsert === true,
-  });
-  if (error) throw new Error(error.message);
+  const { modo, url } = await pedir({ caminho, tamanho: arquivo.size, contentType });
+  const publica = modo === 'local'
+    ? await gravarNoComputador(caminho, arquivo, contentType)
+    : await entregarNoSite(url || '', caminho, arquivo, contentType);
   disparar();
-  return dados.urlPublica ? comVersao(dados.urlPublica) : null;
+  return publica ? comVersao(publica) : null;
 }
 
 /**
@@ -98,38 +84,15 @@ export async function enviarArquivoClinica(
 export async function enviarFotoPaciente(pacienteId: string, foto: Blob): Promise<string> {
   const caminho = caminhoFotoPaciente(pacienteId);
   if (!caminho) throw new Error('Não foi possível salvar a foto.');
-  await enviarArquivoClinica(caminho, foto, { contentType: 'image/jpeg', upsert: true });
+  await enviarArquivoClinica(caminho, foto, { contentType: 'image/jpeg' });
   return comVersao(caminho);
 }
 
 /** Foto de perfil da pessoa logada. Não entra na cota da clínica. */
 export async function enviarAvatarPerfil(userId: string, arquivo: Blob): Promise<string> {
-  const contentType = 'image/jpeg';
-  const caminho = `avatares/${userId}/avatar.jpg`;
-  const dados = await pedir({ caminho, tamanho: arquivo.size, upsert: true, contentType });
-  if (dados.modo === 'local') {
-    const { Authorization } = await cabecalhos();
-    const envio = await fetch(`/api/armazenamento/arquivo?caminho=${encodeURIComponent(caminho)}`, {
-      method: 'PUT',
-      headers: { Authorization, 'Content-Type': contentType },
-      body: arquivo,
-    });
-    const gravado = await envio.json().catch(() => ({})) as { erro?: string; urlPublica?: string | null };
-    if (!envio.ok) throw recusa(gravado.erro || 'Não foi possível salvar a foto neste computador.');
-    if (!gravado.urlPublica && !dados.urlPublica) throw new Error('Não foi possível publicar a foto.');
-    return comVersao(gravado.urlPublica || dados.urlPublica || '');
-  }
-  if (dados.modo === 'r2') {
-    const url = await enviarParaR2(dados, arquivo, contentType, caminho);
-    if (!url) throw new Error('Não foi possível publicar a foto.');
-    return url;
-  }
-  const { error } = await supabase.storage.from('avatars').upload(`${userId}/avatar.jpg`, arquivo, {
-    upsert: true,
-    contentType,
-  });
-  if (error) throw new Error(error.message);
-  return comVersao(dados.urlPublica || urlProxyPublica(caminho));
+  const url = await enviarArquivoClinica(`avatares/${userId}/avatar.jpg`, arquivo, { contentType: 'image/jpeg' });
+  if (!url) throw new Error('Não foi possível publicar a foto.');
+  return url;
 }
 
 export async function apagarArquivosClinica(caminhos: string[]) {

@@ -1,7 +1,7 @@
 'use client';
 import { useState, useEffect, useRef, useMemo, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
-import { supabase } from '@/lib/supabase';
+import { api } from '@/lib/api';
 import { dados as tabelas, usuarioDaSessao } from '@/lib/local/consulta';
 import { enviarArquivoClinica } from '@/lib/armazenamento';
 import { Building2, Plus, Trash2, Check, X, Loader2, Edit, Save, ClipboardList, HelpCircle, FileSignature, Tag, SlidersHorizontal, Database, Download, MessageCircle, CreditCard, Search, LayoutGrid, List, ChevronDown, ChevronRight, Camera, Copy, Tv } from 'lucide-react';
@@ -45,6 +45,7 @@ import { useClinica, getClinicLabel } from '@/app/context/ClinicaContext';
 import { baixarTabelaTratamentos } from '@/lib/exportarTratamentos';
 import { readProfileSession } from '@/lib/profileSession';
 import { mascaraCnpj } from '@/lib/saas';
+import { login } from '@/lib/login';
 
 const cardShell = 'rounded-xl bg-white';
 
@@ -341,10 +342,7 @@ export default function Configuracoes() {
   useEffect(() => {
       if (abaAtiva !== 'clinicas' || !redesDaCasa || nivelAdmin !== true || donoPlataforma === true) return;
       let vigente = true;
-      void Promise.all(redesDaCasa.split(',').map(async (rede) => {
-          const { data } = await supabase.rpc('user_is_rede_admin', { p_rede: rede });
-          return data === true ? rede : null;
-      })).then((redes) => { if (vigente) setRedesQueAmpliam(redes.filter((rede): rede is string => rede !== null)); }, () => {});
+      void api.get<string[]>('/equipe/redes').then(({ data }) => { if (vigente && data) setRedesQueAmpliam(data); });
       return () => { vigente = false; };
   }, [abaAtiva, redesDaCasa, nivelAdmin, donoPlataforma]);
 
@@ -967,7 +965,7 @@ export default function Configuracoes() {
                   setDadosClinicaAtiva({ nome: payload.nome, cnpj: payload.cnpj, telefone: payload.telefone, rua: payload.rua, numero: payload.numero, cidade: payload.cidade });
               }
           } else {
-              const { data: { session } } = await supabase.auth.getSession();
+              const { sessao: session } = await login.sessao();
               if (!session) { showAlert('Sessão expirada. Faça login novamente.', { type: 'error' }); return; }
 
               const { data: prof } = await tabelas.from('profissionais')
@@ -1127,7 +1125,7 @@ export default function Configuracoes() {
           const fileExt = file.type === 'image/jpeg' ? 'jpg' : file.type === 'image/webp' ? 'webp' : 'png';
           const filePath = `clinicas/${clinicaId}/logo-${Date.now()}.${fileExt}`;
           // A rota diz o motivo em português (sem espaço, tipo recusado): ele vai para a tela.
-          const publicUrl = await enviarArquivoClinica(filePath, file, { upsert: true, contentType: file.type || undefined })
+          const publicUrl = await enviarArquivoClinica(filePath, file, { contentType: file.type || undefined })
               .catch((e: Error) => { throw recusa(e.message); });
           if (!publicUrl) throw recusa('Não foi possível publicar a logo.');
           const { data: alteradas, error } = await tabelas.from('clinicas').update({ logo_url: publicUrl }).eq('id', clinicaId).select('id');

@@ -1,12 +1,12 @@
 /**
  * Chamada de pacientes na TV (navegador).
  *
- * As chamadas e os links vão direto à nuvem (supabase): a TV lê da nuvem,
- * então chamar precisa de internet, inclusive no desktop. A preferência
- * (nome ou senha) e os locais ficam em configuracoes_clinica (chave
- * chamada_tv), que sincroniza normalmente.
+ * As chamadas e os links vão direto para o site: é dele que a TV lê, então
+ * chamar precisa de internet, inclusive no aplicativo. A preferência (nome ou
+ * senha) e os locais ficam em configuracoes_clinica (chave chamada_tv), que
+ * sincroniza normalmente.
  */
-import { supabase } from '@/lib/supabase';
+import { api } from '@/lib/api';
 import { carregarConfigComErro, salvarConfig } from '@/lib/configClinica';
 import { fraseDeErro } from '@/lib/fraseDeErro';
 
@@ -52,74 +52,35 @@ export async function salvarConfigChamada(clinicaId: number, config: ConfigChama
 
 /** Chama o paciente de um agendamento (ou um paciente) num local. O nome que a TV mostra é montado pelo banco. */
 export async function chamarPaciente(opts: { clinicaId: number; agendamentoId?: number | null; pacienteId?: string | null; local: string | null }): Promise<ChamadaFeita> {
-  const { data, error } = await supabase.from('chamadas')
-    .insert({
-      clinica_id: opts.clinicaId,
-      agendamento_id: opts.agendamentoId ?? null,
-      paciente_id: opts.agendamentoId ? null : opts.pacienteId ?? null,
-      local: opts.local,
-    })
-    .select('id, senha, nome_exibicao, local, created_at')
-    .single();
+  const { data, error } = await api.post<ChamadaFeita>('/chamadas', {
+    clinica_id: opts.clinicaId, agendamento_id: opts.agendamentoId, paciente_id: opts.pacienteId, local: opts.local,
+  });
   if (error) throw falha(error, 'Não foi possível chamar o paciente.');
-  return data as ChamadaFeita;
+  return data;
 }
 
 /** Gera a próxima senha do dia e chama no local escolhido. */
-export async function chamarSenha(opts: { clinicaId: number; local: string | null; senha?: number | null }): Promise<ChamadaFeita> {
-  let senha = opts.senha ?? null;
-  if (!senha) {
-    const { data, error } = await supabase.rpc('chamada_proxima_senha', { p_clinica: opts.clinicaId });
-    if (error || !data) throw falha(error, 'Não foi possível gerar a senha.');
-    senha = Number(data);
-  }
-  const { data, error } = await supabase.from('chamadas')
-    .insert({ clinica_id: opts.clinicaId, senha, local: opts.local })
-    .select('id, senha, nome_exibicao, local, created_at')
-    .single();
+export async function chamarSenha(opts: { clinicaId: number; local: string | null }): Promise<ChamadaFeita> {
+  const { data, error } = await api.post<ChamadaFeita>('/chamadas/senha', { clinica_id: opts.clinicaId, local: opts.local });
   if (error) throw falha(error, 'Não foi possível chamar a senha.');
-  return data as ChamadaFeita;
+  return data;
 }
 
 export async function listarLinksTv(clinicaId: number): Promise<LinkTv[]> {
-  const { data, error } = await supabase.from('chamadas_tv')
-    .select('id, nome, ativo, created_at, revogado_em')
-    .eq('clinica_id', clinicaId)
-    .order('created_at', { ascending: false });
+  const { data, error } = await api.get<LinkTv[]>(`/chamadas/tvs/${clinicaId}`);
   if (error) throw falha(error, 'Não foi possível carregar os links das TVs.');
-  return (data || []) as LinkTv[];
+  return data;
 }
 
-async function sha256Hex(texto: string): Promise<string> {
-  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texto)));
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-function tokenAleatorio(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  let bin = '';
-  bytes.forEach((b) => { bin += String.fromCharCode(b); });
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-/**
- * Cria o link de uma TV. O token nasce aqui e só o hash vai ao banco: o
- * link completo aparece agora, uma vez. Perdeu o link? Crie outro e revogue
- * o antigo.
- */
+/** Cria o link de uma TV. O link completo aparece agora, uma vez: perdeu, crie outro e revogue o antigo. */
 export async function criarLinkTv(clinicaId: number, nome: string): Promise<{ link: string; registro: LinkTv }> {
-  const token = tokenAleatorio();
-  const { data, error } = await supabase.from('chamadas_tv')
-    .insert({ clinica_id: clinicaId, nome: nome.trim() || 'TV', token_hash: await sha256Hex(token) })
-    .select('id, nome, ativo, created_at, revogado_em')
-    .single();
+  const { data, error } = await api.post<{ link: string; registro: LinkTv }>('/chamadas/tvs', { clinica_id: clinicaId, nome });
   if (error) throw falha(error, 'Não foi possível criar o link da TV.');
-  const origem = (process.env.NEXT_PUBLIC_APP_URL || window.location.origin).replace(/\/$/, '');
-  return { link: `${origem}/tv/${token}`, registro: data as LinkTv };
+  return data;
 }
 
 export async function revogarLinkTv(id: string): Promise<void> {
-  const { error } = await supabase.from('chamadas_tv').update({ ativo: false }).eq('id', id);
+  const { error } = await api.post(`/chamadas/tvs/${id}/revogar`);
   if (error) throw falha(error, 'Não foi possível revogar o link.');
 }
 
