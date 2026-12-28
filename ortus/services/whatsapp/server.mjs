@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import fs, { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import fs, { accessSync, chmodSync, closeSync, constants as fsConstants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import { rm } from 'node:fs/promises';
@@ -52,7 +52,33 @@ const CANDIDATOS_CHROME = [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/Applications/Chromium.app/Contents/MacOS/Chromium',
 ].filter(Boolean);
-const chromeValido = (caminho) => Boolean(caminho) && !String(caminho).includes('cursor-sandbox-cache') && existsSync(caminho);
+/**
+ * O wrapper do chromium-browser do Ubuntu chama o snap, que não abre dentro do
+ * serviço (sem $HOME gravável nem systemd --user). Só vale executável de verdade
+ * (ELF, PE, Mach-O) ou script que não seja do snap.
+ */
+function chromeValido(caminho) {
+  if (!caminho || String(caminho).includes('cursor-sandbox-cache') || !existsSync(caminho)) return false;
+  if (/^\/snap\/|chromium-browser/.test(String(caminho))) return false;
+  let fd;
+  try {
+    fd = openSync(caminho, 'r');
+    const inicio = Buffer.alloc(2048);
+    const lidos = readSync(fd, inicio, 0, inicio.length, 0);
+    const b = inicio.subarray(0, lidos);
+    if (lidos >= 4 && ((b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46)
+      || (b[0] === 0x4d && b[1] === 0x5a)
+      || (b[0] === 0xfe && b[1] === 0xed && b[2] === 0xfa && (b[3] === 0xce || b[3] === 0xcf))
+      || (b[0] === 0xcf && b[1] === 0xfa && b[2] === 0xed && b[3] === 0xfe)
+      || (b[0] === 0xca && b[1] === 0xfe && b[2] === 0xba && b[3] === 0xbe))) return true;
+    const texto = b.toString('utf8');
+    return texto.startsWith('#!') && !/snap/i.test(texto);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* já fechou */ } }
+  }
+}
 function acharChrome() {
   for (const caminho of CANDIDATOS_CHROME) if (chromeValido(caminho)) return caminho;
   try {
@@ -200,10 +226,23 @@ async function garantirChrome() {
     prepararBibliotecasDoChrome(CHROME);
     return CHROME;
   }
+  const pasta = pastaDoNavegador();
+  // Já baixado em outra execução (ou em outra publicação): reaproveita antes de baixar de novo.
+  if (pasta) {
+    try {
+      const { Browser, getInstalledBrowsers } = require('@puppeteer/browsers');
+      const instalados = (await getInstalledBrowsers({ cacheDir: pasta }))
+        .filter((b) => b.browser === Browser.CHROME && chromeValido(b.executablePath));
+      if (instalados.length) {
+        CHROME = instalados[instalados.length - 1].executablePath;
+        prepararBibliotecasDoChrome(CHROME);
+        return CHROME;
+      }
+    } catch { /* ainda não há cache */ }
+  }
   // Tentativa recente que não deu certo espera um pouco antes de repetir (a internet pode ter oscilado).
   if (chromeTentativaEm && Date.now() - chromeTentativaEm < 60_000) return CHROME;
   chromeTentativaEm = Date.now();
-  const pasta = pastaDoNavegador();
   if (!pasta) return CHROME;
   try {
     const { Browser, detectBrowserPlatform, install, resolveBuildId } = require('@puppeteer/browsers');
