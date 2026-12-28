@@ -144,7 +144,11 @@ export function criarHistorias({ s, g, clinicas, pessoas, agenda, tabela, idsPla
         ...(menor ? { responsavel_nome: g.nome(s.chance(0.75) ? 'feminino' : 'masculino'), responsavel_parentesco: s.peso([['mae', 70], ['pai', 22], ['avo', 6], ['tutor', 2]]), responsavel_telefone: g.celular(ddd) } : {}),
         created_at: instante(chegou, s.int(8, 17), s.int(0, 59)),
       },
-      ficha: { odontograma: {}, condicoes: [], medicamentos: [], texto_livre: '', anamnese: '' },
+      ficha: {
+        odontograma: {}, condicoes: [], medicamentos: [],
+        texto_livre: s.chance(0.12) ? s.um(['Apinhamento leve na região anterior inferior.', 'Desgaste incisal compatível com bruxismo.', 'Retração gengival em pré-molares superiores.', 'Mordida profunda.']) : '',
+        anamnese: s.chance(0.28) ? s.um(['Relata sensibilidade ao frio do lado direito.', 'Bruxismo noturno, usa placa quando lembra.', 'Medo de anestesia: conversar antes e ir devagar.', 'Respira pela boca à noite. Encaminhado ao otorrino.', 'Fez canal há 5 anos em outra clínica, sem documentação.', 'Higiene regular, sangramento à sondagem em molares.']) : '',
+      },
     };
     if (s.chance(0.3) && idsPlanos[clinica].length) { p.plano = s.um(idsPlanos[clinica]); p.linha.plano_id = p.plano.id; }
     for (const [c, chance, remedios] of CONDICOES) if (s.r() * 100 < (anos > 50 ? chance * 1.7 : anos < 18 ? chance * 0.2 : chance)) { p.ficha.condicoes.push(c); p.ficha.medicamentos.push(...remedios); }
@@ -273,7 +277,7 @@ export function criarHistorias({ s, g, clinicas, pessoas, agenda, tabela, idsPla
     const sobra = Math.round(o.total * 100) - base100 * n;
     const partes = Array.from({ length: n }, (_, i) => (base100 + (i < sobra ? 1 : 0)) / 100);
     const primeiro = somarDias(o.aprovado, s.int(0, 7));
-    const bom = s.chance(0.82);
+    const bom = s.chance(0.88);
     const mae = {};
     for (let i = 0; i < n; i += 1) {
       const venc = somarMeses(primeiro, i);
@@ -281,6 +285,11 @@ export function criarHistorias({ s, g, clinicas, pessoas, agenda, tabela, idsPla
       if (venc <= HOJE && (bom ? s.chance(0.985) : s.chance(0.62) && (i < 2 || s.chance(0.5)))) {
         const pagouEm = somarDias(venc, s.peso([[0, 55], [-s.int(1, 3), 15], [s.int(1, 9), 30]]));
         if (pagouEm <= HOJE) { d.status = 'pago'; d.pagamento = pagamento(s, d.valor, quando(pagouEm), 1); }
+      }
+      // Dívida com mais de meio ano não fica aberta para sempre: ou a clínica fez acordo, ou recebeu com atraso.
+      if (d.status === 'pendente' && venc < dia(-190)) {
+        if (s.chance(0.35)) Object.assign(d, { status: 'cancelado', cancelado: { em: instante(somarDias(venc, s.int(120, 180)), 15), por: pessoas.fabi.nome, motivo: s.um(['Acordo com o paciente', 'Dívida antiga perdoada', 'Negociado em outra parcela']) } });
+        else { d.status = 'pago'; d.pagamento = pagamento(s, d.valor, quando(somarDias(venc, s.int(20, 170))), 1); }
       }
       if (i === 0) d.eu = mae;
       tudo.debitos.push(d);

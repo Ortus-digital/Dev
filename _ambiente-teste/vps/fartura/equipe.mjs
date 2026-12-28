@@ -13,8 +13,8 @@ const MODULOS = {
 const SEG_A_SEX = [1, 2, 3, 4, 5];
 /** Horários por clínica: dias da semana (0 = domingo), começo e fim em horas. */
 const HORARIOS = {
-  ana: { matriz: [[1, 2, 3, 4], 8, 17], filial: [[5], 8, 16] },
-  bruna: { matriz: [SEG_A_SEX, 12, 20] },
+  ana: { matriz: [[1, 2, 3, 4], 8, 15], filial: [[5], 8, 14] },
+  bruna: { matriz: [SEG_A_SEX, 13, 19] },
   henrique: { matriz: [[1, 3, 5], 8, 18] },
   paula: { matriz: [[2, 4], 9, 18], filial: [[1, 3], 9, 17] },
   livia: { matriz: [[3, 5, 6], 9, 18] },
@@ -79,6 +79,8 @@ export async function criarEquipe({ sql, grava, senhaHash, clinicas, s }) {
   await sql(`UPDATE public.profissionais SET conselho = 'CRO-SP', cro = '48213', especialidade = 'Clínica geral', sexo = 'feminino' WHERE id = $1`, [pessoas.ana.id]);
   await sql(`UPDATE public.profissionais SET conselho = 'CRO-SP', cro = '51877', especialidade = 'Clínica geral', sexo = 'masculino' WHERE id = $1`, [pessoas.caio.id]);
   await sql(`UPDATE public.profissionais SET conselho = 'CRO-SP', cro = '60391', especialidade = 'Clínica geral', sexo = 'feminino' WHERE id = $1`, [pessoas.dani.id]);
+
+  for (const [chave, sexo] of [['bia', 'feminino'], ['fabi', 'feminino'], ['rui', 'masculino']]) await sql('UPDATE public.profissionais SET sexo = $2 WHERE id = $1', [pessoas[chave].id, sexo]);
 
   for (const [chave, nome, cargo, especialidade, sexo, preset, onde] of NOVOS) {
     const [primeiro, ultimo] = nome.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().split(' ');

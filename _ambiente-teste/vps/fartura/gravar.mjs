@@ -49,6 +49,7 @@ export async function gravarHistorias({ grava, clinicas, pessoas, tabela, tudo, 
     return {
       id: d.id, paciente_id: d.p.id, clinica_id: clinicas[d.clinica], descricao: d.descricao, valor: d.valor, valor_original: d.valorOriginal ?? null, status: d.status, ...pagamento, forma_pagamento: d.pagamento?.taxa_nome ?? null, created_at: d.criado,
       agendamento_id: d.consulta?.id ?? null, orcamento_id: d.orcamento?.id ?? null, tratamento_id: null, profissional_id: d.prof.id, vencimento: d.vencimento ?? null, parcela: d.parcela ?? null, parcelas: d.parcelas ?? null, origem_debito_id: d.mae?.id ?? null,
+      cancelado_em: d.cancelado?.em ?? null, cancelado_motivo: d.cancelado?.motivo ?? null, cancelado_por_nome: d.cancelado?.por ?? null,
     };
   }));
 

@@ -10,7 +10,7 @@ import { encherPainel } from './painel.mjs';
 
 export const SEMENTE = 20261228;
 /** Pacientes por clínica. */
-const QUANTOS = { matriz: 640, filial: 220, bem: 60 };
+const QUANTOS = { matriz: 850, filial: 280, bem: 80 };
 /** Há quantos dias chegou o primeiro paciente. */
 const HISTORICO = 730;
 
@@ -39,6 +39,12 @@ async function criarCatalogo({ sql, grava, clinicas }) {
   }
   return { tabela, idsPlanos };
 }
+
+/** O que cada especialidade atende nos horários que completam a agenda. */
+const PARA_COMPLETAR = {
+  Ortodontia: ['Manutenção de aparelho'], Odontopediatria: ['Aplicação de flúor', 'Selante'], 'Harmonização orofacial': ['Retorno'], Endodontia: ['Retorno', 'Radiografia periapical'],
+  Implantodontia: ['Retorno', 'Avaliação'], Prótese: ['Retorno', 'Avaliação'], Cirurgia: ['Retorno', 'Extração simples'],
+};
 
 export async function encher(sql, { senhaHash }) {
   const inicio = Date.now();
@@ -84,8 +90,8 @@ export async function encher(sql, { senhaHash }) {
         const alvo = (horario.fim - horario.ini) * (n <= 1 ? 0.55 : 0.46 - n * 0.014);
         for (let t = 0; t < 14 && agenda.minutos(p.id, d) < alvo; t += 1) {
           const especialidade = Object.entries(QUEM_FAZ[clinica]).find(([, quem]) => quem[0] === chave)?.[0] ?? 'Clínica geral';
-          const nome = especialidade === 'Ortodontia' ? 'Manutenção de aparelho' : especialidade === 'Odontopediatria' ? 'Aplicação de flúor' : especialidade === 'Harmonização orofacial' ? 'Retorno' : s.um(['Limpeza', 'Limpeza', 'Retorno', 'Avaliação', 'Restauração em resina', 'Restauração em resina 2 faces', 'Raspagem supragengival']);
-          const deNovo = s.chance(0.12);
+          const nome = PARA_COMPLETAR[especialidade] ? s.um(PARA_COMPLETAR[especialidade]) : s.um(['Limpeza', 'Limpeza', 'Retorno', 'Avaliação', 'Restauração em resina', 'Restauração em resina 2 faces', 'Raspagem supragengival']);
+          const deNovo = s.chance(0.05);
           const quem = deNovo ? h.novoPaciente(clinica, dia(-s.int(0, 6))) : s.um(antigos.filter((x) => x.clinica === clinica));
           const c = h.marcar(quem, deNovo ? 'Avaliação' : nome, d, { chaves: [chave], clinica, ate: d, dias: 1 });
           if (c) h.evoluir(c);
@@ -100,6 +106,10 @@ export async function encher(sql, { senhaHash }) {
   // Pessoas novas, com o histórico de cada uma já resolvido.
   const gravou = await gravarHistorias({ grava, clinicas, pessoas, tabela, tudo, s });
   const outros = await encherClinica({ sql, grava, s, clinicas, pessoas, tudo });
+  // As consultas do seed.mjs que já passaram hoje: sem isto, a tela inicial mostraria a primeira delas "em atendimento" o dia todo.
+  await sql(`UPDATE public.agendamentos SET status = 'concluido', data_pagamento = data_hora + interval '45 minutes', valor_bruto = valor_final, valor_liquido = valor_final, taxa_id = 'pix', taxa_nome = 'PIX', taxa_percentual = 0,
+      formas = jsonb_build_array(jsonb_build_object('tipo', 'pix', 'nome', 'PIX', 'bandeira', null, 'parcelas', 1, 'taxa_id', 'pix', 'taxa_percentual', 0, 'valor', valor_final, 'valor_liquido', valor_final))
+    WHERE status = 'agendado' AND valor_final > 0 AND data_hora < now() - interval '70 minutes'`);
   // Retratos da equipe: endereço público, como o de quem troca a foto no perfil.
   for (const [, p] of Object.entries(pessoas)) {
     await sql(`UPDATE public.profissionais SET foto_url = $2 WHERE id = $1`, [p.id, `/api/public/midia/avatares/${p.user}/avatar.jpg?v=1`]);

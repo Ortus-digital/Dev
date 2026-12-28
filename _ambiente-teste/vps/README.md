@@ -13,7 +13,7 @@ mentira no lugar do e-mail, do pagamento e do Google. Nada sai para a internet.
 **As contas** (Ana, dona de clínica; as da equipe; a do dono da plataforma) saem do `seed.mjs` e de `vps/fartura/equipe.mjs`. Os
 e-mails e a senha aparecem na tela de envios, no menu "Mais" do ambiente.
 
-**O movimento** vem de `vps/fartura`: dois anos de uma rede com duas unidades e uma clínica menor. São mais de mil pacientes, a
+**O movimento** vem de `vps/fartura`: dois anos de uma rede com duas unidades e uma clínica menor. São mais de mil e duzentos pacientes, a
 agenda de hoje e das próximas semanas, orçamentos em todos os estados, parcelas, despesas, comissões, metas, prontuários,
 harmonização, próteses, tarefas, conversas da equipe e o painel do dono. Tudo inventado: os telefones não existem (começam com 90),
 os e-mails são `.test`, os CPFs são de uma faixa sem dono (999) e as fotos são desenhos. As datas são contadas a partir do dia em que o

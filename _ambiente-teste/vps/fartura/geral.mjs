@@ -60,7 +60,7 @@ export async function encherClinica({ sql, grava, s, clinicas, pessoas, tudo }) 
     const cartoes = tudo.proteses.filter((x) => x.trat.clinica === clinica);
     await grava.gravar('kanban_cartoes', cartoes.map((x) => ({
       coluna_id: colunas[Math.min(x.coluna, colunas.length - 1)], clinica_id: String(id), paciente_nome: x.trat.p.nome, paciente_id: x.trat.p.id, descricao: [x.trat.nome, x.trat.dente && `dente ${x.trat.dente}`, x.descricao].filter(Boolean).join('. '), data_entrega: x.entrega, valor: x.valor,
-      created_at: x.criado, status: ['espera', 'lab', 'clinica', 'lab', 'feito'][x.coluna], categoria: x.categoria, tipo_protese: x.tipo, cor_dente: x.cor, cor_gengiva: x.gengiva, posicao: x.posicao, checklist: x.checklist,
+      created_at: x.criado, status: x.coluna === 1 && s.chance(0.35) ? 'lab' : ['espera', 'espera', 'clinica', 'espera', 'feito'][x.coluna], categoria: x.categoria, tipo_protese: x.tipo, cor_dente: x.cor, cor_gengiva: x.gengiva, posicao: x.posicao, checklist: x.checklist,
     })));
   }
 
