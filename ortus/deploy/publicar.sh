@@ -299,6 +299,7 @@ versao
 banco
 experimentar
 trocar
+conta_da_equipe || echo "o login da equipe não entrou neste ambiente: esteira/login-da-equipe.sh"
 frente
 conferir
 arrumar

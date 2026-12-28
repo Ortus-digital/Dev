@@ -132,6 +132,7 @@ async function janelaDasContas(a) {
       titulo: `Contas de exemplo do ${a.titulo}`,
       corpo: e('div', { class: 'corpo' },
         e('dl', { class: 'contas' }, contas.flatMap(([quem, email]) => [e('dt', {}, quem), e('dd', { class: 'codigo' }, email)]), e('dt', {}, 'Senha de todas'), e('dd', { class: 'codigo' }, senha ?? '—')),
+        e('p', { class: 'miudo' }, 'O login da equipe também entra aqui, com a senha dele.'),
         e('p', { class: 'miudo' }, 'Nenhum e-mail sai de verdade. Os que o sistema manda ficam na ', e('a', { href: caixa, target: '_blank', rel: 'noopener' }, 'caixa deste ambiente'), '.')),
       botoes: [{ nome: 'Fechar' }],
     });
@@ -310,7 +311,7 @@ function entrar() {
       botao.disabled = true; erro.hidden = true;
       try { await pedir('entrar', { email: dados.get('email'), senha: dados.get('senha') }); raiz.replaceChildren(); void atualizar(true); } catch (falha) { erro.textContent = falha.message; erro.hidden = false; botao.disabled = false; }
     },
-  }, e('img', { src: '/marca.svg', alt: 'Ortus' }), e('h1', {}, 'Envios'), e('p', { class: 'miudo' }, 'Entre com o mesmo e-mail e senha do Ortus. Só para os donos da plataforma.'),
+  }, e('img', { src: '/marca.svg', alt: 'Ortus' }), e('h1', {}, 'Envios'), e('p', { class: 'miudo' }, 'Entre com o login da equipe, o mesmo do develop e do staging.'),
   e('label', { class: 'campo' }, 'E-mail', e('input', { name: 'email', type: 'email', autocomplete: 'username', required: true, autofocus: true })),
   e('label', { class: 'campo' }, 'Senha', e('input', { name: 'senha', type: 'password', autocomplete: 'current-password', required: true })),
   erro, e('button', { class: 'botao principal largo' }, 'Entrar'))));

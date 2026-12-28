@@ -15,8 +15,18 @@ Três ambientes, cada um ligado a uma branch. **Um push publica sozinho**, em at
 3. Conferiu lá? **Enviar para produção**.
 4. Deu errado? **Voltar versão**, na mesma tela. Leva segundos.
 
-Entra nessa tela quem é dono da plataforma, com o mesmo e-mail e senha do Ortus. Ela é outro programa: continua de pé se o
-Ortus cair. Mostra também o histórico, o registro de cada envio e as contas de exemplo do develop e do staging.
+**Um login só, o da equipe,** serve nessa tela, no develop e no staging. Na produção ele não existe: lá cada um entra com a sua
+conta. Para criar o login, ou trocar a senha dele nos três lugares de uma vez:
+
+```bash
+sudo bash /opt/ortus-esteira/deploy/esteira/login-da-equipe.sh   # a senha nova aparece uma vez, no fim
+```
+
+Quem entra por ele assina como "Equipe" no histórico. O dono da plataforma também pode entrar na tela com a conta dele do Ortus, e
+aí o histórico mostra o nome.
+
+A tela de envios é outro programa: continua de pé se o Ortus cair. Mostra também o histórico, o registro de cada envio e as
+contas de exemplo do develop e do staging.
 
 **Não dê push direto na `main`:** vai para produção na hora, sem passar pelo staging. Se um conserto às pressas entrar por ali, a
 tela avisa e oferece trazê-lo de volta para o develop, para o próximo envio não o apagar.

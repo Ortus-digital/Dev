@@ -1,8 +1,10 @@
 // A tela de envios: quem entra, e o que ela pede à esteira.
 //
 // Fica de pé sem o Ortus: se uma publicação derrubar o site, é daqui que se volta. Não tem poder nenhum na máquina: serve a
-// pasta tela/, confere o login no banco de produção (uma função só, auth.dono_da_plataforma) e passa o pedido adiante pelo
-// soquete. Quem decide se o pedido vale é a esteira.
+// pasta tela/, confere o login e passa o pedido adiante pelo soquete. Quem decide se o pedido vale é a esteira.
+//
+// Entram o login da equipe (login-da-equipe.sh), que não depende de banco nenhum, e os donos da plataforma, conferidos no banco de
+// produção por uma função só, auth.dono_da_plataforma.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -22,7 +24,9 @@ const DE_NINGUEM = bcrypt.hashSync(crypto.randomBytes(12).toString('hex'), 10);
 
 const banco = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2, connectionTimeoutMillis: 5_000, statement_timeout: 5_000, application_name: 'ortus-envios' });
 banco.on('error', (erro) => console.log(`conexão com o banco caiu: ${erro.message}`));
-const donoDe = async (email) => (await banco.query('SELECT id, nome, resumo FROM auth.dono_da_plataforma($1)', [email])).rows[0] ?? null;
+/** O login da equipe: aqui só chega o resumo da senha. */
+const EQUIPE = process.env.EQUIPE_EMAIL && process.env.EQUIPE_RESUMO ? { nome: 'Equipe', resumo: process.env.EQUIPE_RESUMO } : null;
+const donoDe = async (email) => (EQUIPE && email === process.env.EQUIPE_EMAIL ? EQUIPE : (await banco.query('SELECT id, nome, resumo FROM auth.dono_da_plataforma($1)', [email])).rows[0] ?? null);
 
 // ------------------------------------------------------------------ sessões
 const resumir = (texto) => crypto.createHash('sha256').update(texto).digest('hex');
@@ -110,7 +114,7 @@ const servidor = http.createServer(async (req, res) => {
       if (!podeTentar({ [deOnde]: 10, ...(conhecido ? {} : { [`conta ${email}`]: 60 }) })) return responder(429, { error: 'Muitas tentativas. Espere 15 minutos.' });
       const dono = await donoDe(email).catch((erro) => { console.log(`login: ${erro.message}`); return undefined; });
       if (dono === undefined) return responder(503, { error: 'O banco não respondeu agora. Tente de novo em instantes.' });
-      if (!(await bcrypt.compare(senha, dono?.resumo ?? DE_NINGUEM)) || !dono) return responder(401, { error: 'E-mail ou senha incorretos, ou a conta não é de dono da plataforma.' });
+      if (!(await bcrypt.compare(senha, dono?.resumo ?? DE_NINGUEM)) || !dono) return responder(401, { error: 'E-mail ou senha incorretos, ou a conta não entra aqui.' });
       tentativas.delete(deOnde); tentativas.delete(`conta ${email}`);
       const segredo = crypto.randomBytes(32).toString('base64url');
       sessoes.set(resumir(segredo), { email, nome: dono.nome || email, marca: resumir(dono.resumo), de: deOnde, vence: Date.now() + VALE_MS, conferidaEm: Date.now() });

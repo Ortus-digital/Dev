@@ -11,6 +11,7 @@ User=ortus-envios
 Group=ortus-envios
 Environment=NODE_ENV=production PORTA=840
 EnvironmentFile=/etc/ortus-esteira/tela.env
+EnvironmentFile=-/etc/ortus-esteira/equipe.env
 ExecStart=/usr/bin/node /opt/ortus-esteira/deploy/esteira/painel.mjs
 Restart=always
 RestartSec=3

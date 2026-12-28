@@ -36,6 +36,14 @@ FIM
   echo "criado: $ETC/mentira.env"
 fi
 
+# O login da equipe (esteira/login-da-equipe.sh), igual ao da tela de envios. Roda a cada publicação: se alguém mudar a senha dele
+# por dentro do ambiente, volta a valer a de todos. Sem ele o ambiente funciona do mesmo jeito.
+conta_da_equipe() {
+  local equipe=/etc/ortus-esteira/equipe.env
+  [[ "$EXEMPLO" == 1 && -f "$equipe" && -f "$NOVA/_ambiente-teste/vps/conta-da-equipe.mjs" ]] || return 0
+  avulso "$NOVA/_ambiente-teste/vps" "$ETC/banco.env $equipe" /usr/bin/node conta-da-equipe.mjs
+}
+
 semear() {
   # Os arquivos eram do banco que acabou de sair.
   find "$DADOS/arquivos" -mindepth 2 -delete

@@ -13,6 +13,9 @@ mentira no lugar do e-mail, do pagamento e do Google. Nada sai para a internet.
 **As contas** (Ana, dona de clínica; as da equipe; a do dono da plataforma) saem do `seed.mjs` e de `vps/fartura/equipe.mjs`. Os
 e-mails e a senha aparecem na tela de envios, no menu "Mais" do ambiente.
 
+**O login da equipe** entra como dono da plataforma e administrador das clínicas de exemplo, com o mesmo e-mail e senha da tela de
+envios (`conta-da-equipe.mjs`). A cada publicação ele volta a ser o que era.
+
 **O movimento** vem de `vps/fartura`: dois anos de uma rede com duas unidades e uma clínica menor. São mais de mil e duzentos pacientes, a
 agenda de hoje e das próximas semanas, orçamentos em todos os estados, parcelas, despesas, comissões, metas, prontuários,
 harmonização, próteses, tarefas, conversas da equipe e o painel do dono. Tudo inventado: os telefones não existem (começam com 90),

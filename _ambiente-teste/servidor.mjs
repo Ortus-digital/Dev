@@ -308,7 +308,7 @@ function caixa(req, res, url) {
   const endereco = (d) => { const s = String(d).trim().toLowerCase(); const m = s.match(/<([^>]+)>/); return (m ? m[1] : s).trim(); };
   // As contas de exemplo ficam com a caixa fechada: senão qualquer visitante
   // pediria "esqueci a senha" e tomaria a conta de quem está testando.
-  const exemplo = Object.values(USUARIOS).some((u) => u.email === para);
+  const exemplo = Object.values(USUARIOS).some((u) => u.email === para) || /@(maissorriso\.test|bemestar\.test|ortus\.digital)$/.test(para);
   const mensagens = para && !exemplo ? estado.emails.filter((e) => [].concat(e.to || []).some((d) => endereco(d) === para)).reverse() : [];
   const quando = (iso) => new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
   const cartoes = mensagens.map((e) => {
