@@ -1,6 +1,11 @@
 {
-  "versao": "0.1.0",
+  "versao": "0.2.1",
   "minima": "0.1.0",
-  "baixar": "",
-  "novidades": []
+  "baixar": "https://github.com/Ortus-digital/Dev/releases/download/desktop-v0.2.1/Ortus-Setup-0.2.1.exe",
+  "novidades": [
+    "WhatsApp no menu com QR Code pedido ao abrir a tela",
+    "Conversas completas: responder, encaminhar, apagar, buscar, áudio e emojis",
+    "Mensagens rápidas editáveis e agendamento de mensagem pela conversa",
+    "Anexos de até 10 MB e envio de mensagens igual ao WhatsApp"
+  ]
 }
