@@ -36,4 +36,11 @@ FIM
   echo "criado: $ETC/mentira.env"
 fi
 
-semear() { avulso "$NOVA/_ambiente-teste/vps" "$ETC/banco.env $ETC/mentira.env" /usr/bin/node semear-demo.mjs; }
+semear() {
+  # Os arquivos eram do banco que acabou de sair.
+  find "$DADOS/arquivos" -mindepth 2 -delete
+  avulso "$NOVA/_ambiente-teste/vps" "$ETC/banco.env $ETC/mentira.env" /usr/bin/node semear-demo.mjs || return 1
+  # As fotos e radiografias, desenhadas pelo dono da pasta de arquivos. Sem elas o ambiente funciona do mesmo jeito.
+  QUEM="User=$S-api" avulso "$NOVA/_ambiente-teste/vps/fartura" "$ETC/api.env" -p "ReadWritePaths=$DADOS/arquivos" --setenv=HOME=/tmp --setenv=XDG_CACHE_HOME=/tmp /usr/bin/node imagens.mjs \
+    || echo "as imagens de exemplo não foram desenhadas: as telas mostram sem foto"
+}

@@ -363,10 +363,12 @@ async function atender(corpo) {
   return { frase: 'Na fila.' };
 }
 
-/** As de _ambiente-teste/seed.mjs que servem para olhar o sistema por cada lado. */
+/** As de _ambiente-teste (seed.mjs e vps/fartura/equipe.mjs) que servem para olhar o sistema por cada lado. */
 const CONTAS_DE_EXEMPLO = [
   ['Ana, administradora', 'ana.admin@maissorriso.test'], ['Bia, recepção', 'bia.recepcao@maissorriso.test'],
-  ['Dani, dentista', 'dani.dentista@bemestar.test'], ['Gabriel, dono da plataforma', 'gabriel@ortus.test'],
+  ['Fabi, financeiro', 'fabi.financeiro@maissorriso.test'], ['Tiago, comercial', 'tiago.freire@maissorriso.test'],
+  ['Henrique, implantes', 'henrique.lacerda@maissorriso.test'], ['Paula, aparelhos', 'paula.serrano@maissorriso.test'],
+  ['Caio, administrador da Bem Estar', 'caio.admin@bemestar.test'], ['Gabriel, dono da plataforma', 'gabriel@ortus.test'],
 ];
 /** As contas de exemplo de um ambiente, para quem é dono poder entrar e testar. */
 function contasDe(sistema) {

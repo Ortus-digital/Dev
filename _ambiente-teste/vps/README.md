@@ -10,8 +10,14 @@ mentira no lugar do e-mail, do pagamento e do Google. Nada sai para a internet.
 | `/provedor/pagar` | a tela de pagamento de teste |
 | `/google/o/oauth2/` | o consentimento do Google de teste |
 
-**As contas** (Ana, dona de clínica; as da equipe; a do dono da plataforma) saem do `seed.mjs`. Os e-mails e a senha aparecem na
-tela de envios, no menu "Mais" do ambiente.
+**As contas** (Ana, dona de clínica; as da equipe; a do dono da plataforma) saem do `seed.mjs` e de `vps/fartura/equipe.mjs`. Os
+e-mails e a senha aparecem na tela de envios, no menu "Mais" do ambiente.
+
+**O movimento** vem de `vps/fartura`: dois anos de uma rede com duas unidades e uma clínica menor. São mais de mil pacientes, a
+agenda de hoje e das próximas semanas, orçamentos em todos os estados, parcelas, despesas, comissões, metas, prontuários,
+harmonização, próteses, tarefas, conversas da equipe e o painel do dono. Tudo inventado: os telefones não existem (começam com 90),
+os e-mails são `.test`, os CPFs são de uma faixa sem dono (999) e as fotos são desenhos. As datas são contadas a partir do dia em que o
+banco é recomeçado, então a agenda está sempre cheia no dia de hoje.
 
 **O banco continua entre as publicações**, como o da produção: o que alguém cadastrar fica. Para voltar ao começo, "Recomeçar o
 banco" no mesmo menu, ou `sudo bash /opt/ortus-esteira/deploy/publicar.sh ortus-develop --banco-do-zero`. Na produção isso é recusado.
@@ -20,7 +26,8 @@ banco" no mesmo menu, ou `sudo bash /opt/ortus-esteira/deploy/publicar.sh ortus-
 
 - `<sistema>-mentira` roda o `servidor.mjs` com `DEMO_PUBLICA=1`, em 127.0.0.1. A API do ambiente fala com ele no lugar dos
   serviços de verdade (`ORTUS_HOMOLOGACAO=1` e os `ORTUS_TESTE_URL_*` em `/etc/<sistema>/api.env`).
-- `ortus/deploy/exemplo.sh` é a parte da publicação que só eles usam. `semear-demo.mjs` põe as contas.
+- `ortus/deploy/exemplo.sh` é a parte da publicação que só eles usam. `semear-demo.mjs` põe as contas e o movimento, numa
+  transação só; `fartura/imagens.mjs` desenha as fotos e radiografias, depois, na pasta de arquivos.
 - Os arquivos (fotos, documentos) ficam no disco, em `/var/lib/<sistema>/arquivos`, como na produção sem R2.
 
 ## Proteções
