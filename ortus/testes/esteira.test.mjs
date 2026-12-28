@@ -162,6 +162,9 @@ describe('git', { concurrency: true }, () => {
     assert.equal((await git.relacao('develop', 'staging')).modo, 'igual');
     await recusado(git.levar({ de: 'develop', para: 'staging', esperado: topo, quem: 'Beto' }), /já tem tudo/);
     assert.deepEqual(await git.pontas(['develop', 'staging', 'nao-existe']), { develop: topo, staging: topo });
+    const antes = await ponta('main');
+    assert.equal(await git.mudou(antes, topo, 'ortus/banco'), true);
+    assert.equal(await git.mudou(topo, antes, 'ortus/banco'), false, 'quem já está adiante não está atrasado');
   });
 
   test('levar: o que mudou depois de a tela abrir não vai escondido', async () => {

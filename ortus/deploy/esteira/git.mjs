@@ -84,7 +84,8 @@ export function criarGit({ rodar, enderecos, enderecoDeEnvio }) {
     },
     async commit(ref) { return (await lista(1, ref).catch(() => []))[0] ?? null; },
     contar: async (de, ate) => Number(await git('rev-list', '--count', '--no-merges', `${de}..${ate}`)),
-    mudou: async (de, ate, caminho) => !(await responde('diff', '--quiet', de, ate, '--', caminho)),
+    /** `ate` traz mudança nesse caminho que `de` ainda não tem? Estar mais adiante não conta. */
+    mudou: async (de, ate, caminho) => Number(await git('rev-list', '--count', `${de}..${ate}`, '--', caminho)) > 0 && !(await responde('diff', '--quiet', de, ate, '--', caminho)),
     relacao,
     /** Um ensaio de envio, que não muda nada: o GitHub só o aceita de quem pode escrever. */
     podeEscrever: (commit) => rodar(['push', '--dry-run', '--quiet', enderecoDeEnvio, `${commit}:refs/heads/develop`]).then(() => true, () => false),
