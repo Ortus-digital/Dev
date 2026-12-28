@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import fs, { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import fs, { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import { rm } from 'node:fs/promises';
@@ -117,6 +117,26 @@ const BIBLIOTECAS_DO_CHROME = {
   'libltdl.so.7': ['libltdl7'], 'libbsd.so.0': ['libbsd0'], 'libmd.so.0': ['libmd0'],
 };
 
+/** O `dpkg-deb -x` guarda em `usr/lib/<arquitetura>`: todas essas pastas entram no LD_LIBRARY_PATH. */
+function pastasDeBibliotecas(libs) {
+  const pastas = [libs];
+  for (const base of ['usr/lib', 'lib']) {
+    const pasta = path.join(libs, base);
+    try {
+      for (const nome of readdirSync(pasta)) {
+        const sub = path.join(pasta, nome);
+        try { if (statSync(sub).isDirectory()) pastas.push(sub); } catch { /* some */ }
+      }
+    } catch { /* ainda não existe */ }
+  }
+  return pastas;
+}
+
+function ambienteComBibliotecas(libs) {
+  const caminhos = [...pastasDeBibliotecas(libs), process.env.LD_LIBRARY_PATH].filter(Boolean);
+  return { ...process.env, LD_LIBRARY_PATH: caminhos.join(':') };
+}
+
 function bibliotecasFaltando(chrome, ambiente) {
   let saida = '';
   try {
@@ -140,8 +160,7 @@ function prepararBibliotecasDoChrome(chrome) {
   const vistos = new Set();
   let mexeu = false;
   for (let rodada = 0; rodada < 4; rodada += 1) {
-    const ambiente = { ...process.env, LD_LIBRARY_PATH: [libs, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':') };
-    const faltam = bibliotecasFaltando(chrome, ambiente);
+    const faltam = bibliotecasFaltando(chrome, ambienteComBibliotecas(libs));
     if (!faltam.length) break;
     let baixou = false;
     for (const soname of faltam) {
@@ -172,7 +191,7 @@ function prepararBibliotecasDoChrome(chrome) {
     }
     if (!baixou) break;
   }
-  if (mexeu) process.env.LD_LIBRARY_PATH = [libs, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':');
+  if (mexeu || existsSync(path.join(libs, 'usr'))) Object.assign(process.env, ambienteComBibliotecas(libs));
 }
 
 /** Sem Chrome/Chromium no sistema, baixa o Chrome for Testing uma vez e usa esse. */
