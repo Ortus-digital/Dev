@@ -1,7 +1,9 @@
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import fs, { accessSync, chmodSync, closeSync, constants as fsConstants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync, statSync } from 'node:fs';
+import fs, { accessSync, chmodSync, closeSync, constants as fsConstants, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync, statSync } from 'node:fs';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import { rm } from 'node:fs/promises';
@@ -70,7 +72,15 @@ function chromeValido(caminho) {
       || (b[0] === 0x4d && b[1] === 0x5a)
       || (b[0] === 0xfe && b[1] === 0xed && b[2] === 0xfa && (b[3] === 0xce || b[3] === 0xcf))
       || (b[0] === 0xcf && b[1] === 0xfa && b[2] === 0xed && b[3] === 0xfe)
-      || (b[0] === 0xca && b[1] === 0xfe && b[2] === 0xba && b[3] === 0xbe))) return true;
+      || (b[0] === 0xca && b[1] === 0xfe && b[2] === 0xba && b[3] === 0xbe))) {
+      // Em Linux, confere também a arquitetura do ELF: um Chrome x64 num servidor arm64 não executa.
+      if (b[0] === 0x7f && b[1] === 0x45 && b[2] === 0x4c && b[3] === 0x46 && lidos >= 20 && process.platform === 'linux') {
+        const maquina = b.readUInt16LE(18);
+        const esperada = process.arch === 'arm64' ? 183 : process.arch === 'x64' ? 62 : null;
+        if (esperada && maquina !== esperada) return false;
+      }
+      return true;
+    }
     const texto = b.toString('utf8');
     return texto.startsWith('#!') && !/snap/i.test(texto);
   } catch {
@@ -220,6 +230,49 @@ function prepararBibliotecasDoChrome(chrome) {
   if (mexeu || existsSync(path.join(libs, 'usr'))) Object.assign(process.env, ambienteComBibliotecas(libs));
 }
 
+function procurarChromeNaPasta(pasta, profundidade = 0) {
+  if (!pasta || profundidade > 6) return null;
+  let entradas = [];
+  try { entradas = readdirSync(pasta, { withFileTypes: true }); } catch { return null; }
+  for (const entrada of entradas) {
+    if (entrada.isFile() && (entrada.name === 'chrome' || entrada.name === 'chrome.exe' || entrada.name === 'Google Chrome for Testing')) {
+      const caminho = path.join(pasta, entrada.name);
+      if (chromeValido(caminho)) return caminho;
+    }
+  }
+  for (const entrada of entradas) {
+    if (!entrada.isDirectory()) continue;
+    const achado = procurarChromeNaPasta(path.join(pasta, entrada.name), profundidade + 1);
+    if (achado) return achado;
+  }
+  return null;
+}
+
+/**
+ * O @puppeteer/browsers 2.13 baixa o zip linux64 (x64) mesmo em Linux arm64.
+ * No arm64 baixamos o pacote certo (linux-arm64) e extraímos no mesmo cache.
+ */
+async function baixarChromeArm64(pasta, buildId) {
+  const url = `https://storage.googleapis.com/chrome-for-testing-public/${buildId}/linux-arm64/chrome-linux-arm64.zip`;
+  const arquivo = path.join(pasta, `chrome-linux-arm64-${buildId}.zip`);
+  const destino = path.join(pasta, 'chrome', `linux_arm-${buildId}`);
+  if (existsSync(destino)) {
+    const achado = procurarChromeNaPasta(destino);
+    if (achado) return achado;
+  }
+  mkdirSync(destino, { recursive: true });
+  console.log('Baixando Chrome for Testing arm64...');
+  const resposta = await fetch(url, { signal: AbortSignal.timeout(180_000) });
+  if (!resposta.ok || !resposta.body) throw new Error(`download do Chrome arm64 respondeu HTTP ${resposta.status}`);
+  await pipeline(Readable.fromWeb(resposta.body), createWriteStream(arquivo));
+  const { default: extractZip } = await import('extract-zip');
+  await extractZip(arquivo, { dir: destino });
+  try { rmSync(arquivo, { force: true }); } catch { /* fica no cache */ }
+  const achado = procurarChromeNaPasta(destino);
+  if (!chromeValido(achado)) throw new Error('o pacote do Chrome arm64 não trouxe o executável');
+  return achado;
+}
+
 /** Sem Chrome/Chromium no sistema, baixa o Chrome for Testing uma vez e usa esse. */
 async function garantirChrome() {
   if (chromeValido(CHROME)) {
@@ -229,16 +282,12 @@ async function garantirChrome() {
   const pasta = pastaDoNavegador();
   // Já baixado em outra execução (ou em outra publicação): reaproveita antes de baixar de novo.
   if (pasta) {
-    try {
-      const { Browser, getInstalledBrowsers } = require('@puppeteer/browsers');
-      const instalados = (await getInstalledBrowsers({ cacheDir: pasta }))
-        .filter((b) => b.browser === Browser.CHROME && chromeValido(b.executablePath));
-      if (instalados.length) {
-        CHROME = instalados[instalados.length - 1].executablePath;
-        prepararBibliotecasDoChrome(CHROME);
-        return CHROME;
-      }
-    } catch { /* ainda não há cache */ }
+    const noCache = procurarChromeNaPasta(path.join(pasta, 'chrome'));
+    if (noCache) {
+      CHROME = noCache;
+      prepararBibliotecasDoChrome(CHROME);
+      return CHROME;
+    }
   }
   // Tentativa recente que não deu certo espera um pouco antes de repetir (a internet pode ter oscilado).
   if (chromeTentativaEm && Date.now() - chromeTentativaEm < 60_000) return CHROME;
@@ -248,10 +297,18 @@ async function garantirChrome() {
     const { Browser, detectBrowserPlatform, install, resolveBuildId } = require('@puppeteer/browsers');
     const plataforma = detectBrowserPlatform();
     const buildId = await resolveBuildId(Browser.CHROME, plataforma, 'stable');
-    const instalado = await install({ browser: Browser.CHROME, buildId, cacheDir: pasta });
-    if (chromeValido(instalado.executablePath)) {
-      CHROME = instalado.executablePath;
-      console.log('Navegador do WhatsApp baixado (Chrome for Testing).');
+    if (process.platform === 'linux' && process.arch === 'arm64') {
+      const achado = await baixarChromeArm64(pasta, buildId);
+      if (chromeValido(achado)) {
+        CHROME = achado;
+        console.log('Navegador do WhatsApp baixado (Chrome for Testing arm64).');
+      }
+    } else {
+      const instalado = await install({ browser: Browser.CHROME, buildId, cacheDir: pasta });
+      if (chromeValido(instalado.executablePath)) {
+        CHROME = instalado.executablePath;
+        console.log('Navegador do WhatsApp baixado (Chrome for Testing).');
+      }
     }
   } catch (err) {
     console.warn('Navegador do WhatsApp não baixado:', paraLog(err));
@@ -268,6 +325,7 @@ async function diagnosticarNavegador() {
   const chrome = await garantirChrome();
   const resultado = {
     ok: false,
+    arch: `${process.platform}-${process.arch}`,
     chrome: chrome || null,
     libs: process.env.LD_LIBRARY_PATH || null,
     faltam: [],
