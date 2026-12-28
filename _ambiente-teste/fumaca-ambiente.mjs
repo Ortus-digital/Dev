@@ -3,7 +3,7 @@
 //   node fumaca-ambiente.mjs fora https://develop.ortus.digital
 //       compra → pagamento → webhook → conta → e-mail, pela internet, sem senha
 //   sudo node fumaca-ambiente.mjs dentro ortus-develop
-//       na VPS: a Ana entra, guarda um arquivo e o baixa, liga e desliga o Google de teste
+//       na VPS: a Ana entra, guarda um arquivo, o baixa e o apaga, liga e desliga o Google de teste
 //
 // Na VPS, o endereço e a senha das contas de exemplo vêm de /etc/<sistema>/mentira.env. A senha não é impressa.
 import crypto from 'node:crypto';
@@ -110,6 +110,9 @@ async function arquivo(chamar) {
   const b = await chamar(`/api/armazenamento/arquivo?caminho=${encodeURIComponent(caminho)}`);
   const texto = await b.text();
   ok('baixar pela rota do Ortus devolve o mesmo conteúdo', b.ok && texto === conteudo, `${b.status} ${texto.slice(0, 80)}`);
+  const a = await chamar('/api/armazenamento', { method: 'POST', body: JSON.stringify({ acao: 'apagar', caminhos: [caminho] }) });
+  const depois = await chamar(`/api/armazenamento/arquivo?caminho=${encodeURIComponent(caminho)}`);
+  ok('apagar tira o arquivo', a.ok && depois.status === 404, `${a.status} ${depois.status}`);
 }
 
 async function google(chamar) {
@@ -137,9 +140,9 @@ async function google(chamar) {
 }
 
 if (modo === 'fora') await fora();
-else if (modo === 'dentro') {
+else {
   const chamar = await sessao();
   await arquivo(chamar);
   await google(chamar);
   fim();
-} else { console.log('uso: node fumaca-demo.mjs fora | dentro'); process.exit(2); }
+}
