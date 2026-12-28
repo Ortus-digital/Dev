@@ -72,8 +72,8 @@ achar() {
   passo "commit"
   # A esteira já trouxe o commit que ela pede: publicar de novo não depende do GitHub.
   [[ "$PEDIDA" =~ ^[0-9a-f]{40}$ ]] && git_ cat-file -e "$PEDIDA^{commit}" 2>/dev/null || buscar_codigo
-  COMMIT="$(git_ rev-parse --verify --quiet "${PEDIDA:-$RAMO}^{commit}")" || morrer "não achei \"${PEDIDA:-$RAMO}\" no repositório"
-  git_ log -1 --format='%h %s (%an)' "$COMMIT"
+  COMMIT="$(commit_de "${PEDIDA:-$RAMO}")" || morrer "não achei \"${PEDIDA:-$RAMO}\" no repositório"
+  git_ log -1 --format='%h %s (%an)' "$COMMIT" | limpo
 }
 
 # ------------------------------------------------------------------ 3
@@ -81,13 +81,21 @@ achar() {
 # fora: o site não sabe onde está.
 embutidas() { grep -E '^NEXT_PUBLIC_[A-Z0-9_]+=' "$ETC/site.env" | grep -v '^NEXT_PUBLIC_APP_URL=' | LC_ALL=C sort || true; }
 
+# `pronta` guarda a receita e o commit inteiro. O nome da pasta é só o começo dele, e dois commits podem começar igual.
 versao() {
-  local receita; receita="$(embutidas | sha256sum | cut -c1-6)"
+  local receita dela="" commit=""; receita="$(embutidas | sha256sum | cut -c1-6)"
   VERSAO="${COMMIT:0:7}"; NOVA="$VERSOES/$VERSAO"
-  if [[ -e "$NOVA/pronta" && "$(cat "$NOVA/pronta")" != "$receita" ]]; then VERSAO+=".$receita"; NOVA="$VERSOES/$VERSAO"; fi
-  if [[ -e "$NOVA/pronta" ]]; then passo "compilação"; echo "a mesma já feita para este commit"; return; fi
+  if [[ -e "$NOVA/pronta" ]]; then read -r dela commit < "$NOVA/pronta" || true; fi
+  if [[ -n "$dela" && "$dela" != "$receita" ]]; then
+    VERSAO+=".$receita"; NOVA="$VERSOES/$VERSAO"; dela=""; commit=""
+    if [[ -e "$NOVA/pronta" ]]; then read -r dela commit < "$NOVA/pronta" || true; fi
+  fi
+  if [[ -n "$dela" ]]; then
+    [[ "$commit" == "$COMMIT" ]] || morrer "já há outro commit compilado que começa com ${COMMIT:0:7}. Faça um commit novo"
+    passo "compilação"; echo "a mesma já feita para este commit"; return
+  fi
   extrair; compilar
-  echo "$receita" > "$NOVA/pronta"
+  echo "$receita $COMMIT" > "$NOVA/pronta"
 }
 
 extrair() {
@@ -95,42 +103,47 @@ extrair() {
   rm -rf "$NOVA"; install -d -m 0755 "$NOVA"
   git_ archive "$COMMIT" ortus _ambiente-teste | tar -x -C "$NOVA" --no-same-owner --no-same-permissions
   # Um atalho apontando para fora faria o root, daqui para baixo, mexer onde não deve.
-  [[ -z "$(find "$NOVA" -type l -print -quit)" ]] || morrer "este commit tem um atalho (symlink) no lugar de um arquivo: $(find "$NOVA" -type l -printf '%P ' -quit)"
+  local x; x="$(find "$NOVA" ! -type f ! -type d -printf '%P' -quit)"
+  [[ -z "$x" ]] || morrer "este commit tem um atalho (symlink) no lugar de um arquivo: $x"
+  # O npm obedeceria a estes antes do package-lock.json, que é o que se confere para reaproveitar dependências.
+  x="$(find "$NOVA" \( -name npm-shrinkwrap.json -o -name .npmrc \) -printf '%P' -quit)"
+  [[ -z "$x" ]] || morrer "este commit traz $x, que muda o que é instalado por fora do package-lock.json"
   rm -rf "$NOVA"/ortus/{node_modules,.next,next-env.d.ts} "$NOVA"/ortus/api/{node_modules,dist}
-  chown -R root:root "$NOVA"; chmod -R u=rwX,go=rX "$NOVA"
+  do_root "$NOVA"
   [[ -f "$NOVA/ortus/api/package.json" ]] || morrer "este commit é de antes da API: não dá para publicar"
   echo "ORTUS_COMMIT=${COMMIT:0:7}" > "$NOVA/versao.env"
 }
 
-# Dependências iguais às de outra versão são reaproveitadas, sem ocupar disco de novo. Ficam do root: ninguém as muda depois.
+# Dependências iguais às de outra versão são reaproveitadas, sem ocupar disco de novo.
 dependencias() {
   local pasta="$NOVA/$1" v
   for v in "$VERSOES"/*/; do
-    if [[ -e "$v/pronta" ]] && cmp -s "$v/$1/package-lock.json" "$pasta/package-lock.json"; then
+    if [[ -e "$v/pronta" && -d "$v/$1/node_modules" ]] && cmp -s "$v/$1/package-lock.json" "$pasta/package-lock.json"; then
       cp -al "$v/$1/node_modules" "$pasta/node_modules"; echo "$1: as mesmas da $(basename "$v")"; return
     fi
   done
-  install -d -o ortus-build -g ortus-build "$pasta/node_modules"
-  # Sem os programas de instalação dos pacotes: até aqui nenhum código deles roda.
-  construir "$pasta" "$pasta/node_modules" npm ci --ignore-scripts --include=dev --no-audit --no-fund --loglevel=error | tail -1
-  chown -R root:root "$pasta/node_modules"; echo "$1: instaladas"
+  resumida 1 instalar_dependencias "$pasta" --include=dev || morrer "as dependências de $1 não instalaram"
+  echo "$1: instaladas"
 }
 
 compilar() {
   passo "dependências"
   dependencias ortus
   dependencias ortus/api
+  [[ "$(variavel "$ETC/site.env" NEXT_PUBLIC_WHATSAPP_ATIVO)" != 1 ]] || dependencias ortus/services/whatsapp
   local site="$NOVA/ortus" api="$NOVA/ortus/api" linha variaveis=()
   install -d -o ortus-build -g ortus-build "$api/dist" "$site/.next"
   install -o ortus-build -g ortus-build -m 0644 /dev/null "$site/next-env.d.ts"
   passo "API"
-  construir "$api" "$api/dist" node node_modules/@nestjs/cli/bin/nest.js build
+  resumida 3 construir "$api" "$api/dist" node node_modules/@nestjs/cli/bin/nest.js build || morrer "a API não compilou"
   passo "site"
   while IFS= read -r linha; do [[ -z "$linha" ]] || variaveis+=(--setenv="$linha"); done < <(embutidas)
-  construir "$site" "$site/.next $site/next-env.d.ts" --setenv=NODE_ENV=production "${variaveis[@]}" node node_modules/next/dist/bin/next build | tail -4
+  resumida 4 construir "$site" "$site/.next $site/next-env.d.ts" --setenv=NODE_ENV=production "${variaveis[@]}" node node_modules/next/dist/bin/next build || morrer "as telas não compilaram"
+  do_root "$api/dist" "$site/.next" "$site/next-env.d.ts"
+  # Daqui o Nginx serve direto, para qualquer um: atalho nenhum pode levar a outro lugar da máquina.
+  [[ -z "$(find "$site/.next/static" ! -type f ! -type d -print -quit)" ]] || morrer "a compilação deixou um atalho nas peças das telas"
   # Lugar do cache de cada ambiente, que entra por cima (modelos/site.service).
   rm -rf "$site/.next/cache"; install -d "$site/.next/cache"
-  chown -R root:root "$api/dist" "$site/.next" "$site/next-env.d.ts"
 }
 
 # ------------------------------------------------------------------ 4
@@ -140,15 +153,17 @@ existe_banco() { [[ "$(runuser -u postgres -- psql -XAtqc "SELECT 1 FROM pg_data
 
 # O que precisa de superusuário é só isto, e está aqui. As tabelas quem cria é o dono do banco, que não manda em mais nada.
 criar_banco() {
-  local dono api; dono="$(senha_de "$ETC/banco.env")"; api="$(senha_de "$ETC/api.env")"
+  local dono api conexoes=-1; dono="$(senha_de "$ETC/banco.env")"; api="$(senha_de "$ETC/api.env")"
+  # O Postgres é um só para a máquina: um ambiente de exemplo não pode gastar as conexões da produção.
+  [[ "$EXEMPLO" != 1 ]] || conexoes=25
   [[ "$dono" =~ ^[0-9a-f]{32,}$ && "$api" =~ ^[0-9a-f]{32,}$ ]] || morrer "as senhas do banco em $ETC não são as que a publicação gera"
   # As senhas entram pela entrada do psql: a linha de comando qualquer usuário da máquina vê. E um erro aqui não é anotado.
   runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d postgres <<SQL || morrer "o banco não foi criado"
 SET log_min_error_statement = panic;
 SELECT 'CREATE ROLE ' || papel FROM (VALUES ('anon'), ('authenticated'), ('service_role'), ('${BANCO}_dono'), ('${BANCO}_api')) AS x(papel) WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = papel) \gexec
 ALTER ROLE service_role BYPASSRLS;
-ALTER ROLE ${BANCO}_dono LOGIN PASSWORD '$dono';
-ALTER ROLE ${BANCO}_api LOGIN NOINHERIT PASSWORD '$api';
+ALTER ROLE ${BANCO}_dono LOGIN PASSWORD '$dono' CONNECTION LIMIT $conexoes;
+ALTER ROLE ${BANCO}_api LOGIN NOINHERIT PASSWORD '$api' CONNECTION LIMIT $conexoes;
 GRANT anon, authenticated, service_role TO ${BANCO}_api, ${BANCO}_dono;
 CREATE DATABASE $BANCO OWNER ${BANCO}_dono ENCODING 'UTF8' TEMPLATE template0;
 ALTER DATABASE $BANCO SET timezone TO 'UTC';

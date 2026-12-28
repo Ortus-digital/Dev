@@ -28,6 +28,7 @@ MemoryMax=1000M
 CPUWeight=@PESO@
 
 @TRANCAS@
+@PORTA_RESERVADA@
 # As fotos e os documentos, quando não há R2. É só aqui que ela grava.
 ReadWritePaths=/var/lib/@SISTEMA@/arquivos
 UMask=0077

@@ -22,32 +22,40 @@ passo() { printf '\n== %s\n' "$*"; }
 morrer() { echo "PAREI: $*" >&2; exit 1; }
 # Vale para a esteira e para quem está no terminal. Publicar é um por vez na máquina; voltar uma versão não compila nada, e só
 # espera o que estiver em andamento no próprio ambiente.
-travar() { local fd; exec {fd}> "/run/ortus-$1.trava"; flock -n "$fd" || { echo "esperando $2 terminar"; flock "$fd"; }; }
+# As travas ficam numa pasta só do root: quem consegue abrir o arquivo consegue segurá-lo.
+travar() { local fd; install -d -m 0700 /run/ortus-travas; exec {fd}> "/run/ortus-travas/$1"; flock -n "$fd" || { echo "esperando $2 terminar"; flock "$fd"; }; }
 uma_por_vez() { travar publicar "outra publicação"; }
 so_neste() { travar "ambiente-$S" "o que está em andamento em $S"; }
 variavel() { grep -E "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2- || true; }
+# O que veio de uma branch (saída de programa, assunto de commit) antes de ir para o registro ou para um terminal: sem códigos de
+# controle, que esconderiam linhas, e com teto.
+limpo() { head -c 3000000 | tr -d '\000-\010\013\014\016-\037\177'; }
 
 # As últimas palavras de uma unidade que não subiu, para o registro. O --sync espera o que ela acabou de escrever.
 queixa() { local u=(); for x in "$@"; do u+=(-u "$x"); done; journalctl --sync; journalctl "${u[@]}" -n 25 --no-pager -o cat | cut -c1-300 >&2; }
 
 # Um modelo com os nomes deste sistema no lugar dos @…@. PASTA é a da versão.
 preencher() {
-  local trancas cabecalhos="" exemplo="" peso=100; trancas="$(cat "$MODELOS/trancas.txt")"
+  local trancas cabecalhos="" exemplo="" peso=100 reservada=""; trancas="$(cat "$MODELOS/trancas.txt")"
+  # Porta abaixo de 1024 só abre quem tem licença, e só a produção tem. Assim nenhum outro programa da máquina ocupa o lugar dela
+  # no segundo em que ela reinicia, para receber os logins no lugar dela.
+  [[ "$PORTA_SITE" -ge 1024 ]] || reservada=$'CapabilityBoundingSet=CAP_NET_BIND_SERVICE\nAmbientCapabilities=CAP_NET_BIND_SERVICE'
   if [[ "$EXEMPLO" == 1 ]]; then
     # Dado inventado não é para aparecer em busca, e ambiente de teste cede a vez à produção.
     cabecalhos='add_header X-Robots-Tag "noindex, nofollow" always;'; peso=30
     exemplo="$(sed "s|@PORTA_MENTIRA@|$PORTA_MENTIRA|g" "$MODELOS/nginx-exemplo.txt")"
   fi
   sed -e "s|@SISTEMA@|$S|g; s|@NOME@|$NOME|g; s|@DOMINIO@|$DOMINIO|g; s|@DOMINIOS@|$DOMINIO${OUTROS_DOMINIOS:+ $OUTROS_DOMINIOS}|g; s|@PORTA_SITE@|$PORTA_SITE|g; s|@PORTA_API@|$PORTA_API|g; s|@BANCO@|$BANCO|g; s|@CABECALHOS@|$cabecalhos|g; s|@PASTA@|${PASTA:-}|g; s|@DEPLOY@|$ESTEIRA/deploy|g; s|@PESO@|$peso|g" "$1" \
-    | awk -v t="$trancas" -v e="$exemplo" '$0 == "@TRANCAS@" { print t; next } $0 == "@EXEMPLO@" { if (e != "") print e; next } { print }'
+    | awk -v t="$trancas" -v e="$exemplo" -v r="$reservada" '$0 == "@TRANCAS@" { print t; next } $0 == "@PORTA_RESERVADA@" { if (r != "") print r; next } $0 == "@EXEMPLO@" { if (e != "") print e; next } { print }'
 }
 
 # As mesmas trancas dos serviços, para o que roda fora deles com código de uma versão.
 mapfile -t TRANCAS < <(sed -n 's/^[A-Z][A-Za-z]*=.*/--property=&/p' "$MODELOS/trancas.txt")
-# Um comando avulso, com as variáveis dos arquivos pedidos, num usuário que só existe enquanto ele roda.
+# Um comando avulso, com as variáveis dos arquivos pedidos, num usuário que só existe enquanto ele roda. A saída passa por um cano:
+# ele não toca no registro nem no terminal de quem chamou.
 avulso() { # pasta, "arquivo de variáveis arquivo…", comando…
   local pasta="$1" e variaveis=(); for e in $2; do variaveis+=(-p "EnvironmentFile=$e"); done; shift 2
-  systemd-run --quiet --pipe --wait --collect "${TRANCAS[@]}" -p "${QUEM:-DynamicUser=yes}" -p WorkingDirectory="$pasta" "${variaveis[@]}" "$@"
+  systemd-run --quiet --pipe --wait --collect "${TRANCAS[@]}" -p "${QUEM:-DynamicUser=yes}" -p WorkingDirectory="$pasta" "${variaveis[@]}" "$@" < /dev/null 2>&1 | limpo
 }
 
 # ------------------------------------------------------------------ unidades do systemd
@@ -98,6 +106,7 @@ por_no_ar() { # pasta da versão
   install -d -m 0755 "$RAIZ/estaticos/_next/static"; cp -rl --update=none "$PASTA/ortus/.next/static/." "$RAIZ/estaticos/_next/static/"
   servicos; ligar "$(basename "$PASTA")" || return 1
   ln -sfn "$PASTA" "$RAIZ/atual.novo" && mv -Tf "$RAIZ/atual.novo" "$RAIZ/atual"
+  systemctl try-restart "$S-whatsapp.service" 2>/dev/null || true  # só onde ele foi instalado (docs/WHATSAPP.md)
 }
 
 # O que não sobe não fica tentando para sempre, gastando a máquina dos outros sistemas.
@@ -147,14 +156,30 @@ buscar_codigo() {
     install -d -o ortus-git -g ortus-git -m 0755 "$REPO"
     git_ init --quiet --bare; git_ remote add origin "$REPOSITORIO"
   fi
-  git_ fetch --quiet --prune origin '+refs/heads/*:refs/heads/*' || morrer "não consegui falar com o GitHub"
+  git_ fetch --quiet --prune --no-tags origin '+refs/heads/*:refs/heads/*' || morrer "não consegui falar com o GitHub"
 }
+# O commit de um hash ou de uma branch. Nunca de uma etiqueta: quem tem push cria uma com o nome de uma branch.
+commit_de() { local r="$1"; [[ "$r" =~ ^[0-9a-f]{7,40}$ ]] || r="refs/heads/$r"; git_ rev-parse --verify --quiet "$r^{commit}"; }
 
-# Compilar roda código de centenas de pacotes. Vai num usuário sem poder nenhum, que só grava onde o resultado dele fica, e
-# não enxerga os outros sistemas. A máquina é dividida: ele tem teto, e cede a vez a todos.
+# Compilar roda código de centenas de pacotes. Vai num usuário sem poder nenhum, que só grava onde o resultado dele fica, não
+# enxerga os outros sistemas e não deixa nada para a compilação seguinte: a casa dele é um /tmp que some no fim. A máquina é
+# dividida: ele tem teto, e cede a vez a todos.
 construir() { # pasta, "onde pode gravar", comando… (NOVA é a pasta da versão, só para ler)
   local pasta="$1" gravar="$2"; shift 2
-  systemd-run --quiet --pipe --wait --collect --uid=ortus-build --gid=ortus-build "${TRANCAS[@]}" -p WorkingDirectory="$pasta" \
-    -p TemporaryFileSystem="/opt:ro /var/lib:ro /var/www:ro /srv:ro" -p BindReadOnlyPaths="$NOVA" -p BindPaths="$ESTEIRA/build $gravar" -p ReadWritePaths="$ESTEIRA/build $gravar" -p InaccessiblePaths="-/etc/letsencrypt -/etc/nginx" \
-    -p Nice=10 -p CPUWeight=20 -p IOWeight=20 -p MemoryMax=3500M -p CPUQuota=170% --setenv=HOME="$ESTEIRA/build" --setenv=NEXT_TELEMETRY_DISABLED=1 --setenv=NPM_CONFIG_UPDATE_NOTIFIER=false "$@"
+  systemctl stop ortus-compila.service 2>/dev/null || true  # sobra de uma publicação que foi interrompida
+  systemd-run --quiet --pipe --wait --collect --unit=ortus-compila --uid=ortus-build --gid=ortus-build "${TRANCAS[@]}" -p WorkingDirectory="$pasta" \
+    -p TemporaryFileSystem="/opt:ro /var/lib:ro /var/www:ro /srv:ro" -p BindReadOnlyPaths="$NOVA" -p BindPaths="$gravar" -p ReadWritePaths="$gravar" -p InaccessiblePaths="-/etc/letsencrypt -/etc/nginx" \
+    -p RuntimeMaxSec=900 -p Nice=10 -p CPUWeight=20 -p IOWeight=20 -p MemoryMax=3500M -p CPUQuota=170% --setenv=HOME=/tmp --setenv=NEXT_TELEMETRY_DISABLED=1 "$@" < /dev/null 2>&1 | limpo
 }
+# As dependências de uma pasta, como o package-lock.json manda. Nenhum código delas roda aqui (--ignore-scripts), e o npm confere
+# cada pacote pelo resumo que está no lock: por isso o cache dele pode durar.
+instalar_dependencias() { # pasta, opções…
+  local pasta="$1"; shift
+  install -d -o ortus-build -g ortus-build -m 0755 "$ESTEIRA/npm" "$pasta/node_modules"
+  construir "$pasta" "$ESTEIRA/npm $pasta/node_modules" npm ci --ignore-scripts --cache="$ESTEIRA/npm" --no-update-notifier --no-audit --no-fund --loglevel=error "$@" || return 1
+  do_root "$pasta/node_modules"
+}
+# O que saiu de lá passa a ser do root, sem modo esquisito: ninguém o muda depois.
+do_root() { chown -R root:root "$@"; chmod -R u=rwX,go=rX "$@"; }
+# Do que deu certo, só as últimas linhas; do que deu errado, bem mais.
+resumida() { local n="$1" s; shift; if s="$("$@")"; then [[ -z "$s" ]] || tail -n "$n" <<< "$s"; else tail -n 80 <<< "$s"; return 1; fi; }

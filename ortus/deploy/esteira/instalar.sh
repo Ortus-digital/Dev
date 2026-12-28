@@ -16,15 +16,12 @@ cd /; uma_por_vez
 passo "usuários e pastas"
 usuarios ortus-git ortus-build ortus-envios
 install -d -o root -g root -m 0755 "$ESTEIRA" "$ESTEIRA/programas" "$VERSOES" "$ETC"
-install -d -o ortus-build -g ortus-build -m 0755 "$ESTEIRA/build"
 
 passo "programas"
 NOVA="$ESTEIRA/programas/$(date +%Y%m%d%H%M%S)"
 cp -r "$DEPLOY" "$NOVA"; rm -rf "$NOVA/esteira/node_modules"; echo "$COMMIT" > "$NOVA/INSTALADA"
-chown -R root:root "$NOVA"; chmod -R u=rwX,go=rX "$NOVA"
-install -d -o ortus-build -g ortus-build "$NOVA/esteira/node_modules"
-construir "$NOVA/esteira" "$NOVA/esteira/node_modules" npm ci --ignore-scripts --omit=dev --no-audit --no-fund --loglevel=error | tail -1
-chown -R root:root "$NOVA/esteira/node_modules"
+do_root "$NOVA"
+resumida 1 instalar_dependencias "$NOVA/esteira" --omit=dev || morrer "as dependências da tela não instalaram"
 
 passo "chave do GitHub"
 # Só deste repositório, só para a tela poder levar uma branch à outra. Enquanto ninguém a cadastra lá, nada dela vale.
@@ -43,8 +40,10 @@ if [[ ! -f "$ETC/tela.env" ]]; then
   install -o root -g ortus-envios -m 0640 /dev/stdin "$ETC/tela.env" <<< "DATABASE_URL=postgresql://ortus_envios:$(openssl rand -hex 24)@127.0.0.1:5432/$BANCO"
 fi
 senha="$(sed -nE 's|^DATABASE_URL=[^:]+://[^:]+:([^@]+)@.*$|\1|p' "$ETC/tela.env")"
-# Ela só pode chamar uma função, que diz se um e-mail é de dono da plataforma.
-runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d "$BANCO" <<SQL
+# Ela só pode chamar uma função, que diz se um e-mail é de dono da plataforma. Aqui é o superusuário num banco em que as migrations
+# mandam: com o search_path preso, nenhum nome que elas criem entra no lugar dos do Postgres.
+no_banco() { runuser -u postgres -- env PGOPTIONS='-c search_path=pg_catalog' psql -X -v ON_ERROR_STOP=1 "$@"; }
+no_banco -q -d "$BANCO" <<SQL
 SET log_min_error_statement = panic;
 SELECT 'CREATE ROLE ortus_envios' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ortus_envios') \gexec
 ALTER ROLE ortus_envios LOGIN NOINHERIT CONNECTION LIMIT 5 PASSWORD '$senha';
@@ -52,7 +51,7 @@ GRANT CONNECT ON DATABASE $BANCO TO ortus_envios;
 GRANT USAGE ON SCHEMA auth TO ortus_envios;
 SELECT 'GRANT EXECUTE ON FUNCTION auth.dono_da_plataforma(text) TO ortus_envios' WHERE to_regprocedure('auth.dono_da_plataforma(text)') IS NOT NULL \gexec
 SQL
-[[ "$(runuser -u postgres -- psql -XAtqc "SELECT to_regprocedure('auth.dono_da_plataforma(text)') IS NOT NULL" "$BANCO")" == t ]] \
+[[ "$(no_banco -Atqc "SELECT to_regprocedure('auth.dono_da_plataforma(text)') IS NOT NULL" "$BANCO")" == t ]] \
   || echo "a produção ainda não tem a função do login (migration 20261229_tela_de_envios): publique-a e rode de novo"
 
 passo "ligar"
@@ -65,7 +64,7 @@ systemctl daemon-reload
 systemctl enable --quiet ortus-esteira ortus-envios
 systemctl restart ortus-esteira ortus-envios
 bash "$NOVA/esteira/endereco-da-tela.sh"
-no_ar http://127.0.0.1:3540/ 20 || morrer "a tela não respondeu: journalctl -u ortus-envios -n 30"
+no_ar http://127.0.0.1:840/ 20 || morrer "a tela não respondeu: journalctl -u ortus-envios -n 30"
 ls -1d "$ESTEIRA"/programas/*/ | head -n -4 | xargs -r rm -rf
 
 passo "pronto"

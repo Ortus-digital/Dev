@@ -33,7 +33,7 @@
 #   ROTINA_REPETICOES    quantas chamadas no máximo enquanto a resposta
 #                        trouxer "interrompido_por_tempo": true (padrão 1)
 #   ROTINA_ESPERA_API    segundos esperando a API abrir a porta (padrão 60)
-#   ORTUS_ENV_FILE       outro arquivo de ambiente (a demonstração tem o dela)
+#   ORTUS_ENV_FILE       outro arquivo de ambiente (cada ambiente tem o dele)
 #
 # Códigos de saída:
 #   0  resposta 2xx

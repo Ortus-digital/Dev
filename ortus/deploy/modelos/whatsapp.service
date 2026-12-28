@@ -2,7 +2,7 @@
 # Opcional: só instale se alguma clínica for usar o WhatsApp pelo site.
 #
 # Instalar (docs/WHATSAPP.md, seção 13):
-#   sudo install -o root -g root -m 0644 /opt/ortus/atual/ortus/deploy/modelos/whatsapp.service /etc/systemd/system/ortus-whatsapp.service
+#   sudo install -o root -g root -m 0644 /opt/ortus-esteira/deploy/modelos/whatsapp.service /etc/systemd/system/ortus-whatsapp.service
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now ortus-whatsapp.service
 #

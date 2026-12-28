@@ -222,11 +222,14 @@ function ambiente(a, geral) {
     seguir(a, geral));
 }
 
-const OQUE = { voltar: 'Voltou para', 'banco-do-zero': 'Recomeçou o banco com', endereco: 'Passou para o endereço' };
+/** O que foi feito, em uma linha. */
+const OQUE = {
+  publicar: (h) => h.assunto ?? h.alvo, voltar: (h) => `Voltou para ${h.alvo}: ${h.assunto ?? ''}`,
+  'banco-do-zero': () => 'Recomeçou o banco', endereco: (h) => `Passou para o endereço ${h.alvo}`,
+};
 function linhaDoHistorico(h, ambientes) {
   const a = ambientes.find((x) => x.sistema === h.sistema);
-  const nome = h.assunto ?? h.alvo;
-  const oque = h.acao === 'publicar' ? nome : `${OQUE[h.acao]} ${h.acao === 'voltar' ? `${h.alvo}: ` : ''}${nome}`;
+  const oque = OQUE[h.acao](h);
   return e('li', {}, e('button', { onclick: () => janelaDoRegistro(h.id, `${a?.titulo ?? h.sistema} · ${naHora(h.terminouEm)}`) },
     e('span', { class: 'quando' }, naHora(h.terminouEm)), e('span', { class: 'onde' }, a?.titulo ?? h.sistema),
     e('span', { class: 'oque' }, h.deu ? oque : e('span', { class: 'ruim' }, `Não foi ao ar: ${h.motivo}`)),

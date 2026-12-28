@@ -33,6 +33,17 @@ const GUARDAR_REGISTROS_MS = 60 * 86_400_000;
 const pausa = (ms) => new Promise((seguir) => { setTimeout(seguir, ms); });
 const agora = () => new Date().toISOString();
 const ler = (arquivo) => { try { return fs.readFileSync(arquivo, 'utf8'); } catch { return ''; } };
+/** Só o fim de um registro: quem escreve nele é código das branches, e o tamanho não pode derrubar a esteira. */
+function lerFim(arquivo, maximo = 200_000) {
+  let fd;
+  try {
+    fd = fs.openSync(arquivo, 'r');
+    const { size } = fs.fstatSync(fd);
+    const pedaco = Buffer.alloc(Math.min(size, maximo));
+    fs.readSync(fd, pedaco, 0, pedaco.length, size - pedaco.length);
+    return pedaco.toString('utf8');
+  } catch { return ''; } finally { if (fd !== undefined) fs.closeSync(fd); }
+}
 const anotar = (frase) => console.log(frase);
 
 // ---------------------------------------------------------------- ambientes
@@ -150,8 +161,8 @@ async function olharEnderecos() {
 
 async function olharSaude() {
   await Promise.all(sistemas.map(async ({ sistema, portaApi }) => {
-    const r = await fetch(`http://127.0.0.1:${portaApi}/api/saude/viva`, { signal: AbortSignal.timeout(8_000) }).then((x) => x.json(), () => null);
-    saude[sistema] = r?.ok === true;
+    saude[sistema] = await fetch(`http://127.0.0.1:${portaApi}/api/saude/viva`, { signal: AbortSignal.timeout(8_000), redirect: 'error' })
+      .then(async (x) => { await x.body?.cancel(); return x.ok; }).catch(() => false);
   }));
 }
 
@@ -195,7 +206,7 @@ async function esperar(id) {
 
 function terminar(trabalho, deu) {
   const ambiente = estado.ambientes[trabalho.sistema];
-  const registro = ler(registroDe(trabalho.id));
+  const registro = lerFim(registroDe(trabalho.id));
   const feito = { ...trabalho, terminouEm: agora(), deu, antes: ambiente.noAr?.versao ?? null };
   if (deu && trabalho.acao !== 'endereco') {
     const versao = versaoNoAr(trabalho.sistema);
@@ -267,7 +278,7 @@ async function retrato() {
       situacao: situacaoDe(s, ambiente), pausado: ambiente.pausado, falha: ambiente.falha,
       ponta, noAr: ambiente.noAr && { ...ambiente.noAr, ...noAr },
       esperando: ponta && noAr && ponta.commit !== noAr.commit ? await lembrar('contar', noAr.commit, ponta.commit) : 0,
-      trabalho: trabalho && { id: trabalho.id, acao: trabalho.acao, quem: trabalho.quem, comecouEm: trabalho.comecouEm, ...etapaDe(ler(registroDe(trabalho.id))) },
+      trabalho: trabalho && { id: trabalho.id, acao: trabalho.acao, quem: trabalho.quem, comecouEm: trabalho.comecouEm, ...etapaDe(lerFim(registroDe(trabalho.id))) },
       versoes: await Promise.all(versoesDe(s.sistema).slice(0, 12).map(async (v) => ({ ...v, ...await commitDe(v.versao.split('.')[0]) }))),
       proximo: seguinte && pontas[s.ramo] && pontas[seguinte]
         ? { ramo: seguinte, pronto: podeSeguir(ambiente, pontas[s.ramo]), ...await lembrar('relacao', pontas[s.ramo], pontas[seguinte]) } : null,
@@ -356,7 +367,7 @@ const servidor = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/registro') {
       const id = url.searchParams.get('id') ?? '';
       if (!/^[a-z0-9]{6,16}$/.test(id) || !fs.existsSync(registroDe(id))) throw new Recusa('Esse registro não existe mais.', 404);
-      return responder(200, { texto: ler(registroDe(id)).slice(-200_000) });
+      return responder(200, { texto: lerFim(registroDe(id)) });
     }
     if (req.method === 'GET' && url.pathname === '/contas') return responder(200, contasDe(url.searchParams.get('sistema')));
     if (req.method === 'POST' && url.pathname === '/pedido') {
@@ -374,6 +385,8 @@ const servidor = http.createServer(async (req, res) => {
 });
 
 // ------------------------------------------------------------------ começo
+// Um tropeço que ninguém tratou fica anotado. Derrubar a esteira por ele levaria junto o botão de voltar versão.
+process.on('unhandledRejection', (erro) => anotar(`tropeço: ${erro?.stack ?? erro}`));
 fs.rmSync(SOQUETE, { force: true });
 servidor.listen(SOQUETE, () => { fs.chmodSync(SOQUETE, 0o660); anotar(`esteira no ar: ${sistemas.map((s) => `${s.ramo} → ${enderecoDe(s)}`).join(', ')}`); });
 for (const f of fs.readdirSync(REGISTROS)) if (Date.now() - fs.statSync(path.join(REGISTROS, f)).mtimeMs > GUARDAR_REGISTROS_MS) fs.rmSync(path.join(REGISTROS, f), { force: true });

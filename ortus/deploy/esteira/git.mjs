@@ -20,7 +20,8 @@ export function criarGit({ rodar, enderecos, enderecoDeEnvio }) {
   const git = async (...argumentos) => (await rodar(argumentos)).stdout.trim();
   /** Sim ou não, pelo código de saída. Outro código é erro de verdade. */
   const responde = (...argumentos) => rodar(argumentos).then(() => true, (erro) => { if (erro.code === 1) return false; throw erro; });
-  const sha = (ref) => git('rev-parse', '--verify', '--quiet', `${ref}^{commit}`);
+  /** De um commit ou de uma branch. Nunca de uma etiqueta: quem tem push cria uma com o nome de uma branch. */
+  const sha = (ref) => git('rev-parse', '--verify', '--quiet', `${/^[0-9a-f]{40}$/.test(ref) ? ref : `refs/heads/${ref}`}^{commit}`);
   const dentroDe = (antigo, novo) => responde('merge-base', '--is-ancestor', antigo, novo);
   const ler = (texto) => texto.split('\n').filter(Boolean).map((linha) => {
     const [commit, autor, quando, assunto] = linha.split(SEPARADOR);
@@ -76,7 +77,7 @@ export function criarGit({ rodar, enderecos, enderecoDeEnvio }) {
   };
 
   return {
-    buscar: () => doGitHub((endereco) => git('fetch', '--quiet', '--prune', endereco, '+refs/heads/*:refs/heads/*')),
+    buscar: () => doGitHub((endereco) => git('fetch', '--quiet', '--prune', '--no-tags', endereco, '+refs/heads/*:refs/heads/*')),
     /** Onde cada branch está agora, no GitHub. */
     async pontas(ramos) {
       const texto = await doGitHub((endereco) => git('ls-remote', '--heads', endereco, ...ramos.map((r) => `refs/heads/${r}`)));

@@ -60,7 +60,8 @@ aplicativo de Windows ──► Nginx ──► /api/
 | Rotinas | `<sistema>-rapida`, `-vigia`, `-backup`, `-assinaturas`, `-lembretes`, `-copia` (timers) |
 | A esteira e a tela | `ortus-esteira` e `ortus-envios`; histórico e registros em `/var/lib/ortus-esteira` |
 
-Portas: produção 3501 e 3510, staging 3530 a 3532, develop 3520 a 3522, tela 3540.
+Portas: produção 801 e 810, tela 840, staging 3530 a 3532, develop 3520 a 3522. As da produção e da tela são abaixo de 1024 de
+propósito: só elas têm licença para abri-las, e nenhum outro programa da máquina ocupa o lugar delas enquanto reiniciam.
 
 ## Quem manda no quê
 
@@ -125,7 +126,7 @@ Se é ele mesmo que tem de valer, troque os nomes com o sistema parado:
 ```bash
 sudo systemctl stop ortus-api
 sudo -u postgres psql -c 'ALTER DATABASE ortus RENAME TO ortus_ruim' -c 'ALTER DATABASE ortus_volta RENAME TO ortus' \
-  -c "ALTER DATABASE ortus SET timezone TO 'UTC'" -c 'GRANT CONNECT ON DATABASE ortus TO ortus_api'
+  -c "ALTER DATABASE ortus SET timezone TO 'UTC'" -c 'GRANT CONNECT ON DATABASE ortus TO ortus_api, ortus_envios'
 sudo systemctl start ortus-api
 ```
 

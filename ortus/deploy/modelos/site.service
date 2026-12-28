@@ -13,7 +13,8 @@ User=@SISTEMA@
 Group=@SISTEMA@
 WorkingDirectory=@PASTA@/ortus
 EnvironmentFile=/etc/@SISTEMA@/site.env
-Environment=NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
+# Onde a API escuta. O Nginx já manda /api/ direto para ela; isto é para quando o pedido passa pelo site.
+Environment=NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 ORTUS_API_URL=http://127.0.0.1:@PORTA_API@
 ExecStart=/usr/bin/node @PASTA@/ortus/node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port @PORTA_SITE@
 Restart=always
 # Se não sobe, espera cada vez mais (até 2 minutos) em vez de gastar o processador dos outros sistemas.
@@ -28,6 +29,7 @@ MemoryMax=1200M
 CPUWeight=@PESO@
 
 @TRANCAS@
+@PORTA_RESERVADA@
 # A versão é a mesma pasta para todos os ambientes, e ninguém escreve nela. O cache das páginas e imagens é de cada um.
 CacheDirectory=@SISTEMA@
 BindPaths=/var/cache/@SISTEMA@:@PASTA@/ortus/.next/cache

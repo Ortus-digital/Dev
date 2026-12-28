@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
 import pg from 'pg';
 
-const PORTA = Number(process.env.PORTA || 3540);
+const PORTA = Number(process.env.PORTA || 840);
 const SOQUETE = process.env.ESTEIRA_SOQUETE || '/run/ortus-esteira/esteira.sock';
 const SESSOES = path.join(process.env.STATE_DIRECTORY || '/var/lib/ortus-envios', 'sessoes.json');
 const DIA_MS = 86_400_000;
@@ -26,7 +26,7 @@ const donoDe = async (email) => (await banco.query('SELECT id, nome, resumo FROM
 
 // ------------------------------------------------------------------ sessões
 const resumir = (texto) => crypto.createHash('sha256').update(texto).digest('hex');
-/** resumo do segredo → { email, nome, marca, vence, conferidaEm }. O segredo só existe no navegador da pessoa. */
+/** resumo do segredo → { email, nome, marca, de, vence, conferidaEm }. O segredo só existe no navegador da pessoa. */
 const sessoes = new Map((() => { try { return JSON.parse(fs.readFileSync(SESSOES, 'utf8')); } catch { return []; } })());
 function guardarSessoes() {
   for (const [chave, s] of sessoes) if (s.vence < Date.now()) sessoes.delete(chave);
@@ -34,7 +34,7 @@ function guardarSessoes() {
   fs.renameSync(`${SESSOES}.novo`, SESSOES);
 }
 
-/** Quem é, se ainda é dono e não trocou a senha. Sem banco para perguntar, vale o que já se sabia: é a hora de voltar versão. */
+/** Quem é, se ainda é dono e não trocou a senha. Sem banco para perguntar, vale por um dia o que já se sabia: é a hora de voltar versão. */
 async function quemE(req) {
   const segredo = new RegExp(`(?:^|; )${COOKIE}=([A-Za-z0-9_-]{43})`).exec(req.headers.cookie ?? '')?.[1];
   const chave = segredo && resumir(segredo);
@@ -44,11 +44,12 @@ async function quemE(req) {
     const dono = await donoDe(sessao.email).catch(() => undefined);
     if (dono === null || (dono && resumir(dono.resumo) !== sessao.marca)) { sessoes.delete(chave); guardarSessoes(); return null; }
     if (dono) sessao.conferidaEm = Date.now();
+    else if (Date.now() - sessao.conferidaEm > DIA_MS) return null;
   }
   return { ...sessao, chave };
 }
 
-/** Dez tentativas por 15 minutos em cada endereço. A conta tem teto bem maior: senão, quem soubesse o e-mail trancaria o dono para fora. */
+/** Dez tentativas por 15 minutos em cada endereço. A conta tem teto bem maior, e nenhum para o endereço de onde ela já entrou: senão, quem soubesse o e-mail trancaria o dono para fora. */
 const tentativas = new Map();
 function podeTentar(limites) {
   const agora = Date.now();
@@ -105,13 +106,14 @@ const servidor = http.createServer(async (req, res) => {
       const senha = String(corpo?.senha ?? '');
       if (!email || !senha || email.length > 254 || senha.length > 200) return responder(400, { error: 'Preencha o e-mail e a senha.' });
       const deOnde = `de ${req.headers['x-real-ip']}`;
-      if (!podeTentar({ [deOnde]: 10, [`conta ${email}`]: 60 })) return responder(429, { error: 'Muitas tentativas. Espere 15 minutos.' });
+      const conhecido = [...sessoes.values()].some((s) => s.email === email && s.de === deOnde);
+      if (!podeTentar({ [deOnde]: 10, ...(conhecido ? {} : { [`conta ${email}`]: 60 }) })) return responder(429, { error: 'Muitas tentativas. Espere 15 minutos.' });
       const dono = await donoDe(email).catch((erro) => { console.log(`login: ${erro.message}`); return undefined; });
       if (dono === undefined) return responder(503, { error: 'O banco não respondeu agora. Tente de novo em instantes.' });
       if (!(await bcrypt.compare(senha, dono?.resumo ?? DE_NINGUEM)) || !dono) return responder(401, { error: 'E-mail ou senha incorretos, ou a conta não é de dono da plataforma.' });
       tentativas.delete(deOnde); tentativas.delete(`conta ${email}`);
       const segredo = crypto.randomBytes(32).toString('base64url');
-      sessoes.set(resumir(segredo), { email, nome: dono.nome || email, marca: resumir(dono.resumo), vence: Date.now() + VALE_MS, conferidaEm: Date.now() });
+      sessoes.set(resumir(segredo), { email, nome: dono.nome || email, marca: resumir(dono.resumo), de: deOnde, vence: Date.now() + VALE_MS, conferidaEm: Date.now() });
       guardarSessoes();
       console.log(`${dono.nome} entrou`);
       return responder(200, { nome: dono.nome }, { 'Set-Cookie': `${COOKIE}=${segredo}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${VALE_MS / 1000}` });

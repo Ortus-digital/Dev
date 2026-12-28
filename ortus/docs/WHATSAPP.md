@@ -473,15 +473,11 @@ curl -fsSLo /tmp/google-chrome.deb "https://dl.google.com/linux/direct/google-ch
 sudo apt-get install -y /tmp/google-chrome.deb && google-chrome-stable --version
 ```
 
-**2. Dependências**, só dentro de `services/whatsapp`. `PUPPETEER_SKIP_DOWNLOAD` evita baixar o navegador do Puppeteer. A cada
-publicação a pasta é nova: repita este passo.
+**2. Variáveis.** Em `/etc/ortus/api.env`, `WHATSAPP_GATEWAY_SECRET` (gere com `openssl rand -hex 32`) e
+`WHATSAPP_GATEWAY_URL=http://127.0.0.1:3920`. Em `/etc/ortus/site.env`, `NEXT_PUBLIC_WHATSAPP_ATIVO=1`.
 
-```bash
-sudo env PUPPETEER_SKIP_DOWNLOAD=true npm --prefix /opt/ortus/atual/ortus/services/whatsapp ci --omit=dev
-```
-
-**3. Variáveis.** Em `/etc/ortus/api.env`, `WHATSAPP_GATEWAY_SECRET` (gere com `openssl rand -hex 32`) e
-`WHATSAPP_GATEWAY_URL=http://127.0.0.1:3920`. Em `/etc/ortus/site.env`, `NEXT_PUBLIC_WHATSAPP_ATIVO=1`. Publique de novo.
+**3. Publique de novo.** Com `NEXT_PUBLIC_WHATSAPP_ATIVO=1`, a publicação instala as dependências do serviço junto com as outras, e
+o reinicia a cada versão. Nunca rode `npm` como administrador na pasta das versões.
 
 **4. Serviço.**
 

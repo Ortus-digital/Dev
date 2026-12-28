@@ -1,7 +1,7 @@
 # A tela de envios. Gerado por deploy/esteira/instalar.sh. Não tem poder nenhum na máquina: pede à esteira, pelo soquete.
 
 [Unit]
-Description=Ortus - tela de envios (127.0.0.1:3540)
+Description=Ortus - tela de envios (127.0.0.1:840)
 After=network-online.target postgresql.service ortus-esteira.service
 Wants=network-online.target
 
@@ -9,7 +9,7 @@ Wants=network-online.target
 Type=simple
 User=ortus-envios
 Group=ortus-envios
-Environment=NODE_ENV=production PORTA=3540
+Environment=NODE_ENV=production PORTA=840
 EnvironmentFile=/etc/ortus-esteira/tela.env
 ExecStart=/usr/bin/node /opt/ortus-esteira/deploy/esteira/painel.mjs
 Restart=always
@@ -21,6 +21,9 @@ StateDirectoryMode=0700
 UMask=0077
 
 @TRANCAS@
+# A porta dela só abre quem tem licença: nenhum outro programa da máquina pode ocupar o lugar da tela e receber as senhas.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target
