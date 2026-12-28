@@ -1,7 +1,8 @@
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { accessSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import fs, { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -61,7 +62,7 @@ function acharChrome() {
   return undefined;
 }
 let CHROME = acharChrome();
-let chromeTentado = false;
+let chromeTentativaEm = 0;
 
 /** Onde guardar o Chrome baixado: na pasta persistente da clínica/ambiente, ou no temporário se não houver outra. */
 function pastaDoNavegador() {
@@ -82,11 +83,107 @@ function pastaDoNavegador() {
   return null;
 }
 
+/** Bibliotecas que o Chrome pede no Linux e o pacote Ubuntu que as traz (t64 é o nome novo do 24.04). */
+const BIBLIOTECAS_DO_CHROME = {
+  'libnss3.so': ['libnss3'], 'libnssutil3.so': ['libnss3'], 'libsmime3.so': ['libnss3'],
+  'libnspr4.so': ['libnspr4'], 'libplc4.so': ['libnspr4'], 'libplds4.so': ['libnspr4'],
+  'libatk-1.0.so.0': ['libatk1.0-0t64', 'libatk1.0-0'],
+  'libatk-bridge-2.0.so.0': ['libatk-bridge2.0-0t64', 'libatk-bridge2.0-0'],
+  'libatspi.so.0': ['libatspi2.0-0t64', 'libatspi2.0-0'],
+  'libcups.so.2': ['libcups2t64', 'libcups2'],
+  'libdrm.so.2': ['libdrm2'],
+  'libxkbcommon.so.0': ['libxkbcommon0'],
+  'libXcomposite.so.1': ['libxcomposite1'], 'libXdamage.so.1': ['libxdamage1'],
+  'libXfixes.so.3': ['libxfixes3'], 'libXrandr.so.2': ['libxrandr2'],
+  'libgbm.so.1': ['libgbm1'], 'libxshmfence.so.1': ['libxshmfence1'],
+  'libpango-1.0.so.0': ['libpango-1.0-0'], 'libpangocairo-1.0.so.0': ['libpango-1.0-0'],
+  'libcairo.so.2': ['libcairo2'], 'libasound.so.2': ['libasound2t64', 'libasound2'],
+  'libX11.so.6': ['libx11-6'], 'libX11-xcb.so.1': ['libx11-xcb1'], 'libxcb.so.1': ['libxcb1'],
+  'libxcb-dri3.so.0': ['libxcb-dri3-0'], 'libdbus-1.so.3': ['libdbus-1-3'],
+  'libexpat.so.1': ['libexpat1'], 'libffi.so.8': ['libffi8'],
+  'libglib-2.0.so.0': ['libglib2.0-0t64', 'libglib2.0-0'],
+  'libpng16.so.16': ['libpng16-16t64', 'libpng16-16'],
+  'libfreetype.so.6': ['libfreetype6'], 'libfontconfig.so.1': ['libfontconfig1'],
+  'libpixman-1.so.0': ['libpixman-1-0'], 'libselinux.so.1': ['libselinux1'],
+  'libpcre2-8.so.0': ['libpcre2-8-0'], 'libudev.so.1': ['libudev1'],
+  'libsystemd.so.0': ['libsystemd0'], 'libgcrypt.so.20': ['libgcrypt20'],
+  'liblz4.so.1': ['liblz4-1'], 'liblzma.so.5': ['liblzma5'], 'libzstd.so.1': ['libzstd1'],
+  'libcap.so.2': ['libcap2'], 'libgcc_s.so.1': ['libgcc-s1'], 'libstdc++.so.6': ['libstdc++6'],
+  'libuuid.so.1': ['libuuid1'], 'libXss.so.1': ['libxss1'], 'libXext.so.6': ['libxext6'],
+  'libXi.so.6': ['libxi6'], 'libXtst.so.6': ['libxtst6'], 'libXrender.so.1': ['libxrender1'],
+  'libxcb-shm.so.0': ['libxcb-shm0'], 'libxcb-render.so.0': ['libxcb-render0'],
+  'libxcb-xfixes.so.0': ['libxcb-xfixes0'], 'libGL.so.1': ['libgl1'], 'libEGL.so.1': ['libegl1'],
+  'libgpg-error.so.0': ['libgpg-error0'], 'libcap-ng.so.0': ['libcap-ng0'],
+  'libltdl.so.7': ['libltdl7'], 'libbsd.so.0': ['libbsd0'], 'libmd.so.0': ['libmd0'],
+};
+
+function bibliotecasFaltando(chrome, ambiente) {
+  let saida = '';
+  try {
+    saida = execFileSync('/usr/bin/ldd', [chrome], { encoding: 'utf8', env: ambiente, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (err) {
+    saida = String(err?.stdout || '');
+  }
+  return [...new Set([...saida.matchAll(/^\s*(\S+)\s*=>\s*not found/mg)].map((m) => m[1]))];
+}
+
+/**
+ * Em servidor Linux sem as bibliotecas gráficas do Chrome, baixa os pacotes que
+ * faltam do apt e extrai ao lado do navegador (sem root). Se o apt não existir
+ * ou falhar, fica como está e o erro de abertura aparece na tela.
+ */
+function prepararBibliotecasDoChrome(chrome) {
+  if (process.platform !== 'linux' || !chrome) return;
+  const pasta = pastaDoNavegador();
+  if (!pasta) return;
+  const libs = path.join(pasta, 'libs');
+  const vistos = new Set();
+  let mexeu = false;
+  for (let rodada = 0; rodada < 4; rodada += 1) {
+    const ambiente = { ...process.env, LD_LIBRARY_PATH: [libs, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':') };
+    const faltam = bibliotecasFaltando(chrome, ambiente);
+    if (!faltam.length) break;
+    let baixou = false;
+    for (const soname of faltam) {
+      const pacotes = BIBLIOTECAS_DO_CHROME[soname] || [];
+      for (const pacote of pacotes) {
+        if (vistos.has(pacote)) continue;
+        vistos.add(pacote);
+        let temp = '';
+        try {
+          temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ortus-deb-'));
+          mkdirSync(temp, { recursive: true });
+          try { chmodSync(temp, 0o777); } catch { /* o _apt precisa entrar e baixar */ }
+          execFileSync('/usr/bin/apt-get', ['download', pacote], { cwd: temp, env: { ...process.env, DEBIAN_FRONTEND: 'noninteractive' }, stdio: 'ignore', timeout: 60_000 });
+          const deb = readdirSync(temp).find((nome) => nome.endsWith('.deb'));
+          if (!deb) throw new Error('pacote não baixou');
+          mkdirSync(libs, { recursive: true });
+          execFileSync('/usr/bin/dpkg-deb', ['-x', path.join(temp, deb), libs], { stdio: 'ignore', timeout: 60_000 });
+          baixou = true;
+          mexeu = true;
+          console.log(`Biblioteca do navegador instalada: ${soname} (${pacote}).`);
+          break;
+        } catch {
+          /* tenta o próximo nome de pacote */
+        } finally {
+          if (temp) { try { rmSync(temp, { recursive: true, force: true }); } catch { /* temporário */ } }
+        }
+      }
+    }
+    if (!baixou) break;
+  }
+  if (mexeu) process.env.LD_LIBRARY_PATH = [libs, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':');
+}
+
 /** Sem Chrome/Chromium no sistema, baixa o Chrome for Testing uma vez e usa esse. */
 async function garantirChrome() {
-  if (chromeValido(CHROME)) return CHROME;
-  if (chromeTentado) return CHROME;
-  chromeTentado = true;
+  if (chromeValido(CHROME)) {
+    prepararBibliotecasDoChrome(CHROME);
+    return CHROME;
+  }
+  // Tentativa recente que não deu certo espera um pouco antes de repetir (a internet pode ter oscilado).
+  if (chromeTentativaEm && Date.now() - chromeTentativaEm < 60_000) return CHROME;
+  chromeTentativaEm = Date.now();
   const pasta = pastaDoNavegador();
   if (!pasta) return CHROME;
   try {
@@ -101,6 +198,7 @@ async function garantirChrome() {
   } catch (err) {
     console.warn('Navegador do WhatsApp não baixado:', paraLog(err));
   }
+  prepararBibliotecasDoChrome(CHROME);
   return CHROME;
 }
 
@@ -351,7 +449,7 @@ async function abrirNavegador(sessao, anterior) {
     puppeteer: {
       headless: true,
       executablePath: CHROME,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
+      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-software-rasterizer', '--no-zygote', '--disable-extensions', '--disable-background-networking'],
     },
   });
   sessao.client = client;

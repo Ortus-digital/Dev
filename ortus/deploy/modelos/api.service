@@ -23,13 +23,21 @@ RestartSteps=5
 RestartMaxDelaySec=2min
 TimeoutStopSec=30
 SyslogIdentifier=@SISTEMA@-api
-MemoryHigh=700M
-MemoryMax=1000M
+MemoryHigh=1200M
+MemoryMax=2000M
 CPUWeight=@PESO@
 
 @TRANCAS@
 @PORTA_RESERVADA@
-# As fotos e os documentos, quando não há R2. É só aqui que ela grava.
+# O gateway do WhatsApp sobe como processo filho desta API e abre o Chrome
+# headless: ele precisa de /dev/shm, de trocar o próprio nome de processo e de
+# usar namespaces (com --no-sandbox). O resto das travas continua valendo.
+PrivateDevices=no
+RestrictNamespaces=no
+LockPersonality=no
+ProtectProc=default
+# As fotos e os documentos, quando não há R2. É só aqui que ela grava (inclusive
+# a sessão, o segredo e o Chrome baixado do WhatsApp, em .whatsapp/).
 ReadWritePaths=/var/lib/@SISTEMA@/arquivos
 UMask=0077
 

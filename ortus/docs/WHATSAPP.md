@@ -41,7 +41,10 @@ O passo a passo do modo B está na seção 13.
 O código segue essa tabela (`lib/whatsappGateway.ts`):
 
 - **Sem serviço externo configurado**, a API sobe o gateway como processo filho
-  (inclusive em produção). Com `WHATSAPP_GATEWAY_URL` e
+  (inclusive em produção). No Linux, se o Chrome baixado precisar de bibliotecas
+  gráficas que o servidor não tem, o gateway baixa os pacotes do apt e extrai
+  ao lado do navegador, sem root; e a unidade da API libera `/dev/shm`,
+  namespaces e personality para o Chrome headless funcionar dentro do serviço. Com `WHATSAPP_GATEWAY_URL` e
   `WHATSAPP_GATEWAY_SECRET` definidos, em produção vale o serviço externo
   (systemd), a não ser com `WHATSAPP_GATEWAY_AUTOSTART=1`. A porta do gateway
   filho é `WHATSAPP_GATEWAY_PORT` ou, na falta, `API_PORT + 1000`, para os
