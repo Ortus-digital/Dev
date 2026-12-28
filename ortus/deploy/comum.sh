@@ -139,8 +139,9 @@ por_no_nginx() { # nome, com o conteúdo pela entrada
 # ------------------------------------------------------------------ código
 usuarios() { local u; for u in "$@"; do id "$u" > /dev/null 2>&1 || useradd --system --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$u"; done; }
 
-# O git roda no usuário dele: o que vem do GitHub nunca é aberto pelo root.
-git_() { runuser -u ortus-git -- env HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git -C "$REPO" "$@"; }
+# O git roda no usuário dele: o que vem do GitHub nunca é aberto pelo root. Com setpriv, e não runuser, que anotaria um login na
+# máquina a cada vez.
+git_() { setpriv --reuid=ortus-git --regid=ortus-git --init-groups --no-new-privs --bounding-set=-all --inh-caps=-all env HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git -C "$REPO" "$@"; }
 buscar_codigo() {
   if [[ ! -d "$REPO" ]]; then
     install -d -o ortus-git -g ortus-git -m 0755 "$REPO"

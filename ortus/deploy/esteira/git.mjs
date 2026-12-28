@@ -7,9 +7,9 @@ const executar = promisify(execFile);
 const SEPARADOR = '\x1f';
 const FORMATO = ['%H', '%an', '%aI', '%s'].join(SEPARADOR);
 
-/** Na máquina, o git roda sem poder nenhum. `chave` só existe para quem empurra. */
+/** Na máquina, o git roda sem poder nenhum. Com setpriv, e não runuser, que anotaria um login na máquina a cada vez. */
 export function comoOrtusGit({ pasta, chave, conhecidos }) {
-  return (argumentos, { variaveis = {} } = {}) => executar('/usr/sbin/runuser', ['-u', 'ortus-git', '--', 'env', '-i', 'PATH=/usr/bin:/bin', 'HOME=/nonexistent', 'LC_ALL=C.UTF-8',
+  return (argumentos, { variaveis = {} } = {}) => executar('/usr/bin/setpriv', ['--reuid=ortus-git', '--regid=ortus-git', '--init-groups', '--no-new-privs', '--bounding-set=-all', '--inh-caps=-all', '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', 'HOME=/nonexistent', 'LC_ALL=C.UTF-8',
     'GIT_CONFIG_GLOBAL=/dev/null', 'GIT_TERMINAL_PROMPT=0',
     `GIT_SSH_COMMAND=/usr/bin/ssh -F /dev/null -i ${chave} -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o UserKnownHostsFile=${conhecidos} -o StrictHostKeyChecking=yes`,
     ...Object.entries(variaveis).map(([nome, valor]) => `${nome}=${valor}`), 'git', '-C', pasta, ...argumentos], { maxBuffer: 16 << 20, timeout: 90_000 });
