@@ -26,10 +26,10 @@ const REPOSITORIO = process.env.REPOSITORIO || 'https://github.com/Ortus-digital
 const ENVIO = process.env.REPOSITORIO_ENVIO || 'git@github.com:Ortus-digital/Dev.git';
 const CHAVE = '/etc/ortus-esteira/chave';
 const OLHAR_MS = 20_000;
-const ENDERECOS_MS = 5 * 60_000;
 const MINUTO_MS = 60_000;
 const HORA_MS = 60 * MINUTO_MS;
-const GUARDAR_REGISTROS_MS = 60 * 86_400_000;
+const ENDERECOS_MS = 5 * MINUTO_MS;
+const GUARDAR_REGISTROS_MS = 60 * 24 * HORA_MS;
 
 const pausa = (ms) => new Promise((seguir) => { setTimeout(seguir, ms); });
 const agora = () => new Date().toISOString();
@@ -196,6 +196,8 @@ async function comecar(trabalho) {
   fs.writeFileSync(registroDe(trabalho.id), '', { mode: 0o600 });
   await executar('/usr/bin/systemd-run', ['--quiet', '--collect', `--unit=ortus-envio-${trabalho.id}`, '-p', 'RuntimeMaxSec=1800', '-p', 'KillMode=mixed',
     '-p', `StandardOutput=append:${registroDe(trabalho.id)}`, '-p', 'StandardError=inherit',
+    // Numa esteira de ensaio, os programas têm de trabalhar no canto dela.
+    ...['ESTEIRA', 'REPOSITORIO'].filter((nome) => process.env[nome]).map((nome) => `--setenv=${nome}=${process.env[nome]}`),
     '/usr/bin/bash', path.join(DEPLOY, 'esteira', 'trabalho.sh'), fimDe(trabalho.id), path.join(DEPLOY, programa), ...opcoes]);
 }
 
@@ -403,7 +405,10 @@ const servidor = http.createServer(async (req, res) => {
 process.on('unhandledRejection', (erro) => anotar(`tropeço: ${erro?.stack ?? erro}`));
 fs.rmSync(SOQUETE, { force: true });
 servidor.listen(SOQUETE, () => { fs.chmodSync(SOQUETE, 0o660); anotar(`esteira no ar: ${sistemas.map((s) => `${s.ramo} → ${enderecoDe(s)}`).join(', ')}`); });
-for (const f of fs.readdirSync(REGISTROS)) if (Date.now() - fs.statSync(path.join(REGISTROS, f)).mtimeMs > GUARDAR_REGISTROS_MS) fs.rmSync(path.join(REGISTROS, f), { force: true });
+
+async function limparRegistros() {
+  for (const f of fs.readdirSync(REGISTROS)) if (Date.now() - fs.statSync(path.join(REGISTROS, f)).mtimeMs > GUARDAR_REGISTROS_MS) fs.rmSync(path.join(REGISTROS, f), { force: true });
+}
 
 /** Repete para sempre, uma de cada vez. Um tropeço fica no registro e não para a esteira. */
 async function repetir(fazer, intervalo) {
@@ -418,4 +423,5 @@ trabalhar();
 void repetir(olhar, () => (github.erro ? 3 * OLHAR_MS : OLHAR_MS));
 void repetir(olharSaude, () => OLHAR_MS);
 void repetir(olharEnderecos, () => ENDERECOS_MS);
-void repetir(conferirChave, () => 2 * 60_000);
+void repetir(conferirChave, () => 2 * MINUTO_MS);
+void repetir(limparRegistros, () => 24 * HORA_MS);
