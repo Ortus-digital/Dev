@@ -94,8 +94,26 @@ versao() {
     [[ "$commit" == "$COMMIT" ]] || morrer "já há outro commit compilado que começa com ${COMMIT:0:7}. Faça um commit novo"
     passo "compilação"; echo "a mesma já feita para este commit"; return
   fi
-  extrair; compilar
+  igual_a_outra "$receita" || { extrair; compilar; }
   echo "$receita $COMMIT" > "$NOVA/pronta"
+}
+
+# Um pull request juntado no GitHub é um commit novo com o mesmo conteúdo. Se esse conteúdo já foi compilado, é a mesma compilação que
+# vai ao ar, sem ocupar disco de novo (os arquivos são do root, e ninguém os muda).
+igual_a_outra() { # receita
+  local arvore v outra dela commit; arvore="$(git_ rev-parse "$COMMIT^{tree}")"
+  for v in "$VERSOES"/*/; do
+    outra="${v%/}"; read -r dela commit 2>/dev/null < "$outra/pronta" || continue
+    [[ "$dela" == "$1" && -n "$commit" && "$(git_ rev-parse --verify --quiet "$commit^{tree}" 2>/dev/null)" == "$arvore" ]] || continue
+    rm -rf "$NOVA"; cp -al "$outra" "$NOVA"; rm -f "$NOVA/pronta" "$NOVA/versao.env"
+    echo "ORTUS_COMMIT=${COMMIT:0:7}" > "$NOVA/versao.env"
+    # O Next anota a própria pasta nestes dois. O sed grava arquivos novos: os da outra versão não mudam.
+    sed -i "s|$outra/|$NOVA/|g" "$NOVA"/ortus/.next/required-server-files.{js,json} 2>/dev/null || true
+    # Se ela ainda se referir à outra, que um dia vai ser apagada, não serve: compila de novo.
+    if grep -rqF "$outra/" "$NOVA/ortus/.next" "$NOVA/ortus/api/dist"; then rm -rf "$NOVA"; return 1; fi
+    passo "compilação"; echo "a mesma da $(basename "$outra"), que tem o mesmo conteúdo"; return 0
+  done
+  return 1
 }
 
 extrair() {

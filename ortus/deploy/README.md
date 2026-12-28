@@ -74,7 +74,9 @@ máquina a aceita.
 sudo bash /opt/ortus-esteira/deploy/esteira/atualizar.sh   # mostra o que muda e pergunta
 ```
 
-A tela leva uma branch à outra com uma chave que só vale neste repositório (`/etc/ortus-esteira/chave`, em Settings → Deploy keys).
+A tela leva uma branch à outra com uma chave que só vale neste repositório (`/etc/ortus-esteira/chave`, em Settings → Deploy keys). A
+organização precisa aceitar esse tipo de chave: Settings → Member privileges → Deploy keys → Enabled. Sem a chave, o botão da tela abre
+um pull request já preenchido no GitHub, e quem junta é a pessoa, com o login dela. O resultado é o mesmo.
 
 ## À mão, no servidor
 

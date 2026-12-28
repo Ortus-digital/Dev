@@ -156,6 +156,9 @@ function andamento(t) {
     e('div', { class: 'linha' }, e('span', { class: 'miudo' }, t.quem ? `Pedido por ${t.quem}` : 'Por um push'), e('button', { class: 'texto', onclick: () => janelaDoRegistro(t.id, 'Acompanhar') }, 'Acompanhar')));
 }
 
+/** Enquanto esta máquina não pode escrever no GitHub, quem leva é a pessoa, com o login dela, por um pull request já preenchido. */
+const noGitHub = (geral, de, para) => `${geral.repositorio}/compare/${para}...${de}?expand=1&title=${encodeURIComponent(`${NOMES[de]} → ${NOMES[para]}`)}`;
+
 /** O que está no ar não é o que está na branch. */
 const atrasado = (a) => Boolean(a.noAr && a.ponta && a.noAr.commit !== a.ponta.commit);
 
@@ -181,7 +184,8 @@ function recados(a, geral) {
   if (a.proximo?.proprios.length) {
     const { ramo, proprios } = a.proximo;
     lista.push(e('div', { class: 'recado atencao' }, e('strong', {}, `${NOMES[ramo]} tem ${plural(proprios.length, 'mudança que não passou', 'mudanças que não passaram')} por aqui`), listaDeMudancas(proprios, proprios.length, 4),
-      geral.podeLevar && e('button', { class: 'texto', onclick: agir({ acao: 'trazer', de: ramo, para: 'develop', esperado: a.proximo.para }) }, 'Trazer para o develop')));
+      geral.podeLevar ? e('button', { class: 'texto', onclick: agir({ acao: 'trazer', de: ramo, para: 'develop', esperado: a.proximo.para }) }, 'Trazer para o develop')
+        : e('a', { class: 'texto', href: noGitHub(geral, ramo, 'develop'), target: '_blank', rel: 'noopener' }, 'Trazer para o develop pelo GitHub')));
   }
   return lista;
 }
@@ -205,9 +209,10 @@ function seguir(a, geral) {
     listaDeMudancas(p.envios, p.total, 4),
     p.migrations.length > 0 && e('p', { class: 'miudo' }, `Muda o banco (${plural(p.migrations.length, 'migration', 'migrations')}).`),
     !p.pronto && !a.trabalho && a.situacao !== 'na-fila' && e('p', { class: 'miudo' }, 'Só segue adiante o que está no ar aqui.'),
-    geral.podeLevar
+    geral.podeLevar || !p.pronto || p.modo === 'separados'
       ? e('button', { class: 'botao principal largo', disabled: !p.pronto || p.modo === 'separados', onclick: () => janelaDeEnvio(a.ramo, p) }, `Enviar para ${destino}`)
-      : e('p', { class: 'recado' }, 'Falta autorizar esta máquina no GitHub.', p.modo === 'direto' && [' Até lá, no computador: ', e('code', {}, `git fetch && git push origin origin/${a.ramo}:${p.ramo}`)]));
+      : [e('a', { class: 'botao principal largo', href: noGitHub(geral, a.ramo, p.ramo), target: '_blank', rel: 'noopener' }, `Enviar para ${destino} pelo GitHub`),
+        e('p', { class: 'miudo' }, 'Lá, toque em "Create pull request", "Merge pull request" e "Confirm merge". Publica sozinho em seguida.')]);
 }
 
 function ambiente(a, geral) {
