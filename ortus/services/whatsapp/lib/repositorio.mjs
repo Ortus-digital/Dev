@@ -19,6 +19,7 @@
  *   aceitaEscrita(clinicaId) → boolean      false = modo de consulta: nada sai em nome dela
  *
  *   salvarMensagem(clinicaId, mensagem) → linha|null
+ *   apagarMensagem(clinicaId, mensagemId)          apaga do histórico local ("apagar para mim")
  *   listarMensagens(clinicaId, chatId, limite) → mensagem[]
  *   listarConversas(clinicaId) → conversa[]
  *

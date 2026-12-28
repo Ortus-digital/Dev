@@ -332,6 +332,7 @@ export function criarRepositorioNuvem() {
     aceitaEscrita,
     // O histórico de mensagens continua só em memória.
     salvarMensagem: async () => null,
+    apagarMensagem: async () => {},
     listarMensagens: async () => [],
     listarConversas: async () => [],
     agendadasPendentes,

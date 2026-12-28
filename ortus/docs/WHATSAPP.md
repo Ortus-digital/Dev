@@ -258,6 +258,35 @@ Quando precisa escanear de novo:
 
 Fechar o Ortus ou reiniciar a VM **não** desconecta.
 
+## 7.1 A conversa, no dia a dia
+
+A aba **Conversas** funciona como o WhatsApp Web: lista com busca e filtro de não
+lidas, conversa por conversa, fotos, vídeos, áudios e documentos, confirmação de
+leitura, grupos, busca dentro da conversa e nova conversa por paciente ou número.
+
+Na mensagem, o menu **⋯** permite:
+
+- **Responder** (cita a mensagem na resposta);
+- **Encaminhar** para outra conversa da lista, inclusive mídia;
+- **Copiar** o texto;
+- **Apagar para mim** ou, nas mensagens enviadas, **Apagar para todos**.
+
+O microfone grava e envia áudio como mensagem de voz, e o botão de emoji insere
+emoji no rascunho. Ao responder uma mensagem, a citação aparece acima do campo
+de escrita e pode ser cancelada.
+
+As **mensagens rápidas** ficam no botão de raio (⚡): as respostas padrão podem
+ser editadas, apagadas e novas podem ser criadas pela própria tela. Elas ficam
+guardadas em `configuracoes_clinica` (`whatsapp_respostas_rapidas`) e valem para a
+clínica inteira; os modelos de Configurações → Comunicação aparecem logo abaixo,
+só para leitura. As variáveis `{{paciente_nome}}` e `{{clinica_nome}}` são
+preenchidas na hora de usar.
+
+O botão de calendário no topo da conversa **agenda uma mensagem** para aquela
+pessoa sem sair do chat: escolhe-se data, hora e o texto (já vem com o rascunho).
+A mensagem entra em **Agendadas** e sai pelo número conectado, como as agendadas
+criadas pela aba.
+
 ## 8. Saúde
 
 | O que | Como | O que mostra |
@@ -455,9 +484,11 @@ computador (`desktop/lib/reservaWhatsapp.cjs`). Por isso:
 | `app/api/whatsapp/route.ts` | a mesma rota no aplicativo de computador |
 | `lib/whatsappCliente.ts` | `WHATSAPP_ATIVO`, `situacaoWhatsapp()` (configurado, modo, estado, permissões) e `whatsappConectado()` para as outras telas |
 | `lib/whatsappEnvios.ts`, `lib/whatsappTelefone.ts` | situação de um envio e telefone, do lado da tela |
-| `app/whatsapp/` | a tela (Conversas, Automáticas, Agendadas, Histórico) |
+| `app/whatsapp/` | a tela (Conversas, Automáticas, Agendadas, Histórico; respostas rápidas e agendamento no chat) |
+| `lib/whatsappRespostas.ts` | respostas rápidas padrão e a lista salva pela clínica |
 | `desktop/lib/whatsapp.cjs` | partida do serviço dentro do aplicativo |
 | `testes/whatsapp.test.mjs` | regras, dois computadores, reserva, religação e o serviço inteiro sobre peças de mentira |
+| `banco/migrations/20261230_whatsapp_conversa.sql` | citação, apagada no histórico e respostas rápidas para quem usa a tela |
 | `deploy/modelos/whatsapp.service` | unidade do systemd para a VM |
 
 ## 13. Ligar no servidor (modo B)

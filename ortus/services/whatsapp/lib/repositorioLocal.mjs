@@ -100,6 +100,10 @@ function mensagemDaApi(linha) {
     arquivo: linha.midia_caminho ? nomeArquivo(linha.midia_caminho) : null,
     em: Date.parse(linha.em || '') || 0,
     ack: typeof linha.ack === 'number' ? linha.ack : null,
+    citacao: (linha.citacao_texto || linha.citacao_autor || linha.citacao_de_mim)
+      ? { texto: linha.citacao_texto || '', autor: linha.citacao_autor || null, deMim: !!linha.citacao_de_mim }
+      : null,
+    apagada: !!linha.apagada,
   };
 }
 
@@ -190,6 +194,10 @@ async function salvarMensagem(clinicaId, mensagem) {
     contato_nome: mensagem.contatoNome || null,
     contato_telefone: mensagem.contatoTelefone || null,
     midia_tipo: mensagem.midiaTipo || null,
+    citacao_texto: mensagem.citacao?.texto ?? null,
+    citacao_autor: mensagem.citacao?.autor ?? null,
+    citacao_de_mim: !!mensagem.citacao?.deMim,
+    apagada: !!mensagem.apagada,
     // Mídia pesada fica em arquivo; o banco só guarda o caminho (ainda não usado).
     midia_caminho: null,
   };
@@ -209,12 +217,29 @@ async function salvarMensagem(clinicaId, mensagem) {
     dados.midia_caminho = atual.midia_caminho ?? null;
     // Reabrir uma conversa devolve as mesmas mensagens: não vale regravar (nem
     // criar entrada nova na fila de sincronização) o que não mudou.
-    const mudou = ['chat_id', 'texto', 'tipo', 'de_mim', 'em', 'ack', 'contato_nome', 'contato_telefone', 'midia_tipo']
+    const mudou = ['chat_id', 'texto', 'tipo', 'de_mim', 'em', 'ack', 'contato_nome', 'contato_telefone', 'midia_tipo',
+      'citacao_texto', 'citacao_autor', 'citacao_de_mim', 'apagada']
       .some((coluna) => (atual[coluna] ?? null) !== (dados[coluna] ?? null));
     if (!mudou) return atual;
     return localGravar({ tabela: 'whatsapp_mensagens', op: 'update', id: atual.id, dados });
   }
   return localGravar({ tabela: 'whatsapp_mensagens', op: 'insert', dados });
+}
+
+/** Apaga uma mensagem só deste computador (o "apagar para mim"). */
+async function apagarMensagem(clinicaId, mensagemId) {
+  if (!dbLocalConfigurado()) return;
+  const clinica = idClinica(clinicaId);
+  if (clinica == null || !mensagemId) return;
+  const existentes = await localConsultar('whatsapp_mensagens', {
+    filtros: [
+      { col: 'clinica_id', op: 'eq', valor: clinica },
+      { col: 'wwebjs_id', op: 'eq', valor: mensagemId },
+    ],
+    limite: 1,
+  });
+  const atual = existentes[0];
+  if (atual) await localGravar({ tabela: 'whatsapp_mensagens', op: 'delete', id: atual.id });
 }
 
 async function listarMensagens(clinicaId, chatId, limite = 120) {
@@ -615,6 +640,7 @@ export function criarRepositorioLocal() {
     // na reserva de cada envio e na sincronização. Aqui a clínica sempre "pode gravar".
     aceitaEscrita: async () => true,
     salvarMensagem,
+    apagarMensagem,
     listarMensagens,
     listarConversas,
     agendadasPendentes,

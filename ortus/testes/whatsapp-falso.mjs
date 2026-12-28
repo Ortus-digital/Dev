@@ -241,6 +241,32 @@ class ClienteFalso extends EventEmitter {
   async getNumberId(digitos) { return zap.semWhatsapp.has(digitos) ? null : { _serialized: `${digitos}@c.us` }; }
   async getContactLidAndPhone(ids) { return ids.map((id) => ({ pn: id, lid: `lid-${id.split('@')[0]}@lid` })); }
 
+  async getMessageById(id) {
+    for (const [chatId, lista] of zap.conversa) {
+      const achada = lista.find((m) => (typeof m.id === 'string' ? m.id === id : m.id?._serialized === id));
+      if (!achada) continue;
+      const cliente = this;
+      const mensagem = {
+        ...achada,
+        from: chatId,
+        to: chatId,
+        client: cliente,
+        async delete(paraTodos) {
+          achada.deleted = paraTodos;
+          if (!paraTodos) {
+            zap.conversa.set(chatId, (zap.conversa.get(chatId) || []).filter((m) => m !== achada));
+          } else {
+            achada.type = 'revoked';
+            achada.body = '';
+          }
+          cliente.apagadas = [...(cliente.apagadas || []), { id, paraTodos }];
+        },
+      };
+      return mensagem;
+    }
+    return null;
+  }
+
   /** `conteudo` é o texto, ou o arquivo com a legenda nas opções. */
   async sendMessage(destino, conteudo, opcoes = {}) {
     const numero = destino.split('@')[0];
@@ -248,9 +274,21 @@ class ClienteFalso extends EventEmitter {
     const texto = typeof conteudo === 'string' ? conteudo : opcoes.caption || '';
     const agora = Math.floor(Date.now() / 1000);
     const guardar = () => {
-      zap.enviadas.push({ clinica: this.clinicaId, numero, texto, ...(anexo ? { anexo } : {}) });
+      zap.enviadas.push({
+        clinica: this.clinicaId, numero, texto,
+        ...(anexo ? { anexo } : {}),
+        ...(opcoes.quotedMessageId ? { citacao: opcoes.quotedMessageId } : {}),
+        ...(opcoes.sendAudioAsVoice ? { voz: true } : {}),
+      });
       const id = `lid-${numero}@lid`;
-      const mensagem = { id: `true_${id}_${zap.enviadas.length}`, chatId: id, fromMe: true, from: 'eu', to: id, body: texto, type: anexo ? 'document' : 'chat', hasMedia: Boolean(anexo), timestamp: agora, ack: 1 };
+      const citada = opcoes.quotedMessageId
+        ? [...zap.conversa.values()].flat().find((m) => m.id === opcoes.quotedMessageId)
+        : null;
+      const mensagem = {
+        id: `true_${id}_${zap.enviadas.length}`, chatId: id, fromMe: true, from: 'eu', to: id, body: texto,
+        type: anexo ? 'document' : 'chat', hasMedia: Boolean(anexo), timestamp: agora, ack: 1,
+        ...(citada ? { quotedMsg: { body: citada.body, type: citada.type, fromMe: citada.fromMe } } : {}),
+      };
       zap.conversa.set(id, [...(zap.conversa.get(id) || []), mensagem]);
       return mensagem;
     };

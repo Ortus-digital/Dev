@@ -10,6 +10,7 @@ import { FALHAS_DEFINITIVAS, envioInterrompido, erroDeEnvio, juntarTentativas } 
 import { AUTOMACOES_PADRAO, juntarAutomacoes, normalizarAutomacoes } from '@/lib/whatsappAutomacoes';
 import { ligarGatewayNaApi } from '@/lib/whatsappGateway';
 import { chaveDaClinica, criarRotaWhatsapp } from '@/lib/whatsappRota';
+import { RESPOSTAS_RAPIDAS_PADRAO, normalizarRespostasRapidas } from '@/lib/whatsappRespostas';
 import { chaveTelefone, formatarTelefone, linkWhatsappDoAparelho, numeroWhatsapp, telefoneParaMandar } from '@/lib/whatsappTelefone';
 import { noAplicativo } from './rota-do-next.mjs';
 import { criarNuvem, ligarServico, zap } from './whatsapp-falso.mjs';
@@ -271,6 +272,24 @@ describe('o que a tela usa', () => {
 });
 
 // ---------------------------------------------------------------------
+describe('respostas rápidas da clínica', () => {
+  test('sem nada salvo valem as padrão; lista salva é respeitada, inclusive vazia', () => {
+    assert.deepEqual(normalizarRespostasRapidas(null), RESPOSTAS_RAPIDAS_PADRAO);
+    assert.deepEqual(normalizarRespostasRapidas(undefined), RESPOSTAS_RAPIDAS_PADRAO);
+    assert.deepEqual(normalizarRespostasRapidas([]), []);
+    assert.deepEqual(normalizarRespostasRapidas('troço'), RESPOSTAS_RAPIDAS_PADRAO);
+    assert.deepEqual(
+      normalizarRespostasRapidas([
+        { id: 'minha', nome: '  Bom dia  ', corpo: ' Olá {{paciente_nome}}! ' },
+        { id: 'sem-corpo', nome: 'Vazia', corpo: '   ' },
+        null,
+      ]),
+      [{ id: 'minha', nome: 'Bom dia', corpo: 'Olá {{paciente_nome}}!' }],
+    );
+  });
+});
+
+// ---------------------------------------------------------------------
 describe('a rota /api/whatsapp, igual no site e no aplicativo', () => {
   const DONA = { clinicaId: '7', podeConectar: true, podeConversar: true };
   const RECEPCAO = { ...DONA, podeConectar: false };
@@ -348,6 +367,15 @@ describe('a rota /api/whatsapp, igual no site e no aplicativo', () => {
     emDia = false;
     await assert.rejects(mandar(null), { message: 'modo de consulta' });
     assert.equal(pedidos.length, 2, 'o que foi recusado não chegou ao serviço');
+  });
+
+  test('responder, voz e apagar passam pela rota com o que a tela mandou', async (t) => {
+    const { executar, consultar, pedidos } = ligar(t, () => [200, { ok: true }], { conferirEnvio: async () => {} });
+    await executar(RECEPCAO, { acao: 'enviar', chatId: 'c', texto: 'oi', citacao: 'true_1@c.us_ABC', voz: true });
+    await executar(RECEPCAO, { acao: 'excluir', chatId: 'c', msg: 'm1', paraTodos: true });
+    assert.equal((await executar(SO_OLHA, { acao: 'excluir', chatId: 'c', msg: 'm1' })).status, 403);
+    assert.equal((await consultar(RECEPCAO, { acao: 'mensagens', chat: 'c' })).status, 200);
+    assert.deepEqual(pedidos, ['POST /enviar', 'POST /excluir', 'GET /mensagens?chat=c']);
   });
 
   test('serviço fora do ar ou que responde errado: frase fixa na tela, e o telefone não vai para o registro', async (t) => {
@@ -1608,6 +1636,55 @@ describe('o serviço inteiro', () => {
     assert.deepEqual(zap.enviadas.filter((e) => e.clinica === '24').map((e) => [e.anexo, e.texto]), [
       ['exame.pdf', 'Seu exame'], ['exame.pdf', 'Outro exame'], ['exame.pdf', ''],
     ]);
+  });
+
+  test('responder cita a mensagem, áudio gravado sai como voz, e a citação chega na lista', async () => {
+    await conectada(25);
+    const chat = '5511970000025@c.us';
+    const original = { id: 'true_5511970000025@c.us_ORIG1', chatId: chat, fromMe: false, from: chat, to: 'eu', body: 'mensagem original', type: 'chat', timestamp: Math.floor(T0 / 1000), ack: 1 };
+    zap.conversa.set(chat, [original]);
+    const mandada = await servico.pedir('POST', '/sessoes/25/enviar', { chatId: chat, texto: 'respondendo', citacao: original.id });
+    await avancar(1_000);
+    assert.equal(mandada.status, 200);
+    const ultima = zap.enviadas.filter((e) => e.clinica === '25').at(-1);
+    assert.deepEqual([ultima.texto, ultima.citacao], ['respondendo', original.id]);
+    const comCitacao = { ...original, id: 'true_5511970000025@c.us_ORIG2', body: 'resposta', fromMe: true, quotedMsg: { body: original.body, type: 'chat', fromMe: false, notifyName: 'Rosa' } };
+    zap.conversa.set(chat, [original, comCitacao]);
+    const lista = (await servico.pedir('GET', `/sessoes/25/mensagens?chat=${encodeURIComponent(chat)}`)).dados;
+    const achada = lista.find((m) => m.id === comCitacao.id);
+    assert.deepEqual([achada?.citacao?.texto, achada?.citacao?.autor, achada?.citacao?.deMim], ['mensagem original', 'Rosa', false]);
+
+    const audio = await servico.pedir('POST', '/sessoes/25/enviar', {
+      chatId: chat, texto: '', arquivo: { mimetype: 'audio/ogg', data: 'T2dnUw==', nome: 'audio.ogg' }, voz: true,
+    });
+    await avancar(1_000);
+    assert.equal(audio.status, 200);
+    const voz = zap.enviadas.filter((e) => e.clinica === '25').at(-1);
+    assert.deepEqual([voz.anexo, voz.voz, voz.texto], ['audio.ogg', true, '']);
+  });
+
+  test('apagar: para mim some da conversa; para todos fica como "Mensagem apagada"', async () => {
+    await conectada(26);
+    const chat = '5511970000026@c.us';
+    const minha = { id: 'true_5511970000026@c.us_PARA_MIM', chatId: chat, fromMe: true, from: 'eu', to: chat, body: 'some só aqui', type: 'chat', timestamp: Math.floor(T0 / 1000), ack: 1 };
+    const todos = { id: 'true_5511970000026@c.us_PARA_TODOS', chatId: chat, fromMe: true, from: 'eu', to: chat, body: 'some pra todos', type: 'chat', timestamp: Math.floor(T0 / 1000) + 1, ack: 1 };
+    zap.conversa.set(chat, [minha, todos]);
+    const r1 = await servico.pedir('POST', '/sessoes/26/excluir', { chatId: chat, msg: minha.id, paraTodos: false });
+    assert.equal(r1.status, 200);
+    const lista1 = (await servico.pedir('GET', `/sessoes/26/mensagens?chat=${encodeURIComponent(chat)}`)).dados;
+    assert.ok(!lista1.some((m) => m.id === minha.id));
+    assert.ok(lista1.some((m) => m.id === todos.id));
+    const r2 = await servico.pedir('POST', '/sessoes/26/excluir', { chatId: chat, msg: todos.id, paraTodos: true });
+    assert.equal(r2.status, 200);
+    const lista2 = (await servico.pedir('GET', `/sessoes/26/mensagens?chat=${encodeURIComponent(chat)}`)).dados;
+    const apagada = lista2.find((m) => m.id === todos.id);
+    assert.deepEqual([apagada?.apagada, apagada?.texto, apagada?.temMidia], [true, '', false]);
+    assert.deepEqual(ultimo(26).apagadas, [
+      { id: minha.id, paraTodos: false },
+      { id: todos.id, paraTodos: true },
+    ]);
+    const sumiu = await servico.pedir('POST', '/sessoes/26/excluir', { chatId: chat, msg: 'true_nao@c.us_EXISTE', paraTodos: false });
+    assert.deepEqual([sumiu.status, sumiu.dados.erro], [404, 'Mensagem não encontrada.']);
   });
 
   test('pela rota do site: vê o QR, conecta, manda e desconecta', async () => {

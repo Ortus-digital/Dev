@@ -573,6 +573,7 @@ async function instalarHook(sessao) {
       if (!ident) return null;
       const tipo = msg.type || 'chat';
       const corpo = (typeof msg.body === 'string' && msg.body) || (typeof msg.caption === 'string' && msg.caption) || '';
+      const q = msg.quotedMsg || msg._data?.quotedMsg || null;
       return {
         id: { fromMe: deMim, remote, id: bruto || null, _serialized: ident },
         fromMe: deMim,
@@ -587,6 +588,15 @@ async function instalarHook(sessao) {
         mimetype: typeof msg.mimetype === 'string' ? msg.mimetype : null,
         filename: typeof msg.filename === 'string' ? msg.filename : null,
         notifyName: typeof msg.notifyName === 'string' ? msg.notifyName : null,
+        apagada: tipo === 'revoked' || !!msg.apagada,
+        citacao: q ? {
+          texto: (typeof q.body === 'string' && q.body) || (typeof q.caption === 'string' && q.caption) || '',
+          tipo: q.type || 'chat',
+          deMim: !!q.fromMe,
+          autor: typeof q.notifyName === 'string' && q.notifyName.trim()
+            ? q.notifyName.trim().slice(0, 120)
+            : (typeof q.author === 'string' ? q.author.slice(0, 120) : null),
+        } : null,
       };
     };
     const guardar = (msg) => {
@@ -663,6 +673,13 @@ function guardarMensagem(sessao, msg) {
       const item = listaSalva[indice];
       if (typeof dados.ack === 'number' && (item.ack ?? -1) < dados.ack) item.ack = dados.ack;
       if (!item.autor && dados.contatoNome) item.autor = dados.contatoNome;
+      if (dados.citacao) item.citacao = dados.citacao;
+      if (dados.apagada) {
+        item.apagada = true;
+        item.texto = '';
+        item.temMidia = false;
+        item.arquivo = null;
+      }
       if (chave === dados.chatId) {
         item.deMim = dados.deMim;
         noLugarCerto = true;
@@ -676,6 +693,7 @@ function guardarMensagem(sessao, msg) {
     if (noLugarCerto || lista.some((item) => item.id === dados.id)) {
       lista.sort((a, b) => a.em - b.em);
       sessao.mensagens.set(dados.chatId, lista);
+      if (dados.apagada || dados.citacao) persistirMensagem(sessao, dados);
       return;
     }
   }
@@ -691,6 +709,8 @@ function guardarMensagem(sessao, msg) {
     em: dados.em,
     ack: dados.ack,
     autor: dados.contatoNome || null,
+    citacao: dados.citacao || null,
+    apagada: !!dados.apagada,
   });
   lista.sort((a, b) => a.em - b.em);
   if (lista.length > 120) lista.splice(0, lista.length - 120);
@@ -738,6 +758,22 @@ function idDaMensagem(msg) {
   return null;
 }
 
+function lerCitacao(msg) {
+  const bruta = msg?.citacao || msg?.quotedMsg || msg?._data?.quotedMsg || null;
+  if (!bruta) return null;
+  if (bruta.citacao && typeof bruta.citacao === 'object') return bruta.citacao;
+  if (typeof bruta.texto === 'string' && !('body' in bruta) && !('caption' in bruta)) {
+    return { texto: bruta.texto.slice(0, 1000), tipo: bruta.tipo || 'chat', deMim: !!bruta.deMim, autor: bruta.autor || null };
+  }
+  const tipo = bruta.type || 'chat';
+  const rotulo = { image: 'Foto', video: 'Vídeo', audio: 'Áudio', ptt: 'Áudio', document: 'Documento', sticker: 'Figurinha', location: 'Localização', vcard: 'Contato' }[tipo] || '';
+  const texto = (typeof bruta.body === 'string' && bruta.body) || (typeof bruta.caption === 'string' && bruta.caption) || rotulo;
+  const autor = typeof bruta.notifyName === 'string' && bruta.notifyName.trim()
+    ? bruta.notifyName.trim().slice(0, 120)
+    : (typeof bruta.autor === 'string' && bruta.autor ? bruta.autor.slice(0, 120) : null);
+  return { texto: String(texto || '').slice(0, 1000), tipo, deMim: !!bruta.deMim || !!bruta.fromMe, autor };
+}
+
 function descreverMensagem(msg) {
   if (!msg) return null;
   const idObj = msg.id && typeof msg.id === 'object' ? msg.id : null;
@@ -750,19 +786,23 @@ function descreverMensagem(msg) {
   const segundos = Number(msg.timestamp || msg.t || 0);
   const em = segundos > 1e12 ? segundos : (segundos || Math.floor(Date.now() / 1000)) * 1000;
   const mimetype = typeof msg._data?.mimetype === 'string' ? msg._data.mimetype : (typeof msg.mimetype === 'string' ? msg.mimetype : null);
+  const tipo = msg.type || 'chat';
+  const apagada = !!msg.apagada || tipo === 'revoked';
   return {
     id,
     chatId,
     deMim,
     texto: msg.body || msg.caption || '',
-    tipo: msg.type || 'chat',
-    temMidia: !!(msg.hasMedia || msg.directPath),
-    arquivo: msg._data?.filename || msg.filename || null,
+    tipo,
+    temMidia: !apagada && !!(msg.hasMedia || msg.directPath),
+    arquivo: apagada ? null : (msg._data?.filename || msg.filename || null),
     em,
     ack: typeof msg.ack === 'number' ? msg.ack : null,
     contatoNome: (typeof msg.notifyName === 'string' && msg.notifyName.trim()) ? msg.notifyName.trim().slice(0, 120) : nomeDoContato(msg),
     contatoTelefone: telefoneDoChat(chatId),
     midiaTipo: mimetype,
+    citacao: lerCitacao(msg),
+    apagada,
   };
 }
 
@@ -1054,6 +1094,7 @@ async function buscarMensagens(client, chatId) {
       if (!ident) return null;
       const tipo = msg.type || 'chat';
       const corpo = (typeof msg.body === 'string' && msg.body) || (typeof msg.caption === 'string' && msg.caption) || '';
+      const q = msg.quotedMsg || msg._data?.quotedMsg || null;
       return {
         id: { fromMe: deMim, remote, id: bruto || null, _serialized: ident },
         fromMe: deMim,
@@ -1068,6 +1109,15 @@ async function buscarMensagens(client, chatId) {
         mimetype: typeof msg.mimetype === 'string' ? msg.mimetype : null,
         filename: typeof msg.filename === 'string' ? msg.filename : null,
         notifyName: typeof msg.notifyName === 'string' ? msg.notifyName : null,
+        apagada: tipo === 'revoked' || !!msg.apagada,
+        citacao: q ? {
+          texto: (typeof q.body === 'string' && q.body) || (typeof q.caption === 'string' && q.caption) || '',
+          tipo: q.type || 'chat',
+          deMim: !!q.fromMe,
+          autor: typeof q.notifyName === 'string' && q.notifyName.trim()
+            ? q.notifyName.trim().slice(0, 120)
+            : (typeof q.author === 'string' ? q.author.slice(0, 120) : null),
+        } : null,
       };
     };
     const filtro = (m) => m && m.id && !m.isNotification;
@@ -1251,23 +1301,26 @@ async function estaNaConversa(sessao, chatId, texto, haMs) {
   return textoJaNaConversa(juntarMensagens(sessao, ...ids), texto, haMs);
 }
 
-async function enviar(sessao, { chatId, telefone, texto, arquivo }) {
+async function enviar(sessao, { chatId, telefone, texto, arquivo, citacao, voz }) {
   exigirConectado(sessao);
   await garantirPagina(sessao);
   const origem = chatValido(chatId) ? chatId : '';
   const destino = await destinoEnvio(sessao, origem, telefone);
   const corpo = String(texto || '').trim();
   if (corpo.length > 4000) throw erroHttp(400, 'A mensagem passa de 4000 caracteres.');
+  if (citacao != null && citacao !== '' && !mensagemValida(citacao)) throw erroHttp(400, 'Mensagem inválida.');
+  const responder = typeof citacao === 'string' && citacao ? { quotedMessageId: citacao } : {};
+  const comoVoz = voz === true ? { sendAudioAsVoice: true } : {};
 
   const mandar = () => {
     if (arquivo && typeof arquivo === 'object') {
       const { mimetype, data, nome } = arquivo;
       if (typeof mimetype !== 'string' || typeof data !== 'string' || !data) throw erroHttp(400, 'Arquivo inválido.');
       const midia = new MessageMedia(mimetype, data, typeof nome === 'string' ? nome.slice(0, 120) : undefined);
-      return confirmarEnvio(sessao.client, destino, midia, corpo ? { caption: corpo } : {});
+      return confirmarEnvio(sessao.client, destino, midia, { ...(corpo ? { caption: corpo } : {}), ...responder, ...comoVoz });
     }
     if (!corpo) throw erroHttp(400, 'Escreva uma mensagem.');
-    return confirmarEnvio(sessao.client, destino, corpo, {});
+    return confirmarEnvio(sessao.client, destino, corpo, { ...responder, ...comoVoz });
   };
 
   let msg;
@@ -1305,6 +1358,54 @@ async function enviar(sessao, { chatId, telefone, texto, arquivo }) {
   }
   sessao.conversasEm = 0;
   return { ok: true, chatId: origem || destino };
+}
+
+async function apagar(sessao, { chatId, msg, paraTodos }) {
+  exigirConectado(sessao);
+  await garantirPagina(sessao);
+  const id = typeof msg === 'string' ? msg : '';
+  if (!mensagemValida(id)) throw erroHttp(400, 'Mensagem inválida.');
+  let alvo = null;
+  try {
+    alvo = await sessao.client.getMessageById(id);
+  } catch {
+    alvo = null;
+  }
+  if (!alvo) throw erroHttp(404, 'Mensagem não encontrada.');
+  const todos = paraTodos === true;
+  await alvo.delete(todos);
+  const procurado = chatValido(chatId) ? chatId : '';
+  const existente = [...sessao.mensagens.values()].flat().find((item) => item.id === id);
+  const conversa = procurado || existente?.chatId || normalizarChatId(valorId(alvo.to || alvo.from || ''));
+  if (todos) {
+    for (const [chave, lista] of sessao.mensagens) {
+      const achado = lista.find((item) => item.id === id);
+      if (!achado) continue;
+      Object.assign(achado, { texto: '', tipo: 'chat', temMidia: false, arquivo: null, apagada: true, citacao: null });
+      sessao.mensagens.set(chave, lista);
+    }
+    if (chatValido(conversa)) {
+      guardarMensagem(sessao, {
+        id,
+        chatId: conversa,
+        fromMe: existente?.deMim ?? !!alvo.fromMe,
+        body: '',
+        type: 'revoked',
+        timestamp: Math.floor((existente?.em || Date.now()) / 1000),
+        ack: existente?.ack ?? null,
+        apagada: true,
+      });
+    }
+  } else {
+    for (const [chave, lista] of sessao.mensagens) {
+      if (lista.some((item) => item.id === id)) sessao.mensagens.set(chave, lista.filter((item) => item.id !== id));
+    }
+    await repositorio.apagarMensagem(sessao.clinicaId, id).catch((err) => {
+      console.error(`[${sessao.clinicaId}] mensagem não apagada do histórico:`, paraLog(err));
+    });
+  }
+  sessao.conversasEm = 0;
+  return { ok: true };
 }
 
 // ---------------------------------------------------------------------
@@ -1481,6 +1582,10 @@ const servidor = createServer(async (req, res) => {
       const corpo = await lerCorpo(req, CORPO_MAXIMO_MIDIA);
       if (!corpo.arquivo && JSON.stringify(corpo).length > CORPO_MAXIMO) throw erroHttp(413, 'Mensagem grande demais.');
       return responder(res, 200, await enviar(sessao, corpo));
+    }
+    if (req.method === 'POST' && acao === 'excluir') {
+      const corpo = await lerCorpo(req, CORPO_MAXIMO);
+      return responder(res, 200, await apagar(sessao, corpo));
     }
 
     responder(res, 404, { erro: 'Rota não encontrada.' });

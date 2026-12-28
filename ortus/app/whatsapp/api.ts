@@ -41,6 +41,8 @@ export type Conversa = {
   paciente: { id: string; nome: string } | null;
 };
 
+export type Citacao = { texto: string; autor?: string | null; deMim?: boolean; tipo?: string };
+
 export type Mensagem = {
   id: string;
   chatId: string;
@@ -52,6 +54,10 @@ export type Mensagem = {
   em: number;
   ack: number | null;
   autor?: string | null;
+  /** Mensagem respondida (citação). */
+  citacao?: Citacao | null;
+  /** Apagada para todos. */
+  apagada?: boolean;
 };
 
 export type Midia = { mimetype: string; data: string; nome: string | null };

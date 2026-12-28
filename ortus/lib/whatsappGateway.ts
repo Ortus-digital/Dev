@@ -64,6 +64,7 @@ const FRASES_DO_SERVICO = new Set([
   'A mídia não está mais disponível no celular.',
   'Conversa inválida.',
   'Mensagem inválida.',
+  'Mensagem não encontrada.',
   'Este número não tem WhatsApp.',
   'A mensagem passa de 4000 caracteres.',
   'Escreva uma mensagem.',

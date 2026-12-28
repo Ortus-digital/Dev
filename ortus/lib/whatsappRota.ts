@@ -48,6 +48,12 @@ export type PedidoWhatsapp = {
   telefone?: unknown;
   texto?: unknown;
   arquivo?: { mimetype?: unknown; data?: unknown; nome?: unknown } | null;
+  /** Id da mensagem citada (responder). */
+  citacao?: unknown;
+  /** Áudio gravado sai como mensagem de voz. */
+  voz?: unknown;
+  /** Apagar: para todos (true) ou só nesta tela (false). */
+  paraTodos?: unknown;
 };
 
 const ARQUIVO_MAXIMO_BASE64 = 4_200_000;
@@ -177,10 +183,10 @@ export function criarRotaWhatsapp({ lerPacientes, registrar, conferirEnvio }: Da
   }
 
   async function executar({ clinicaId, ...permissoes }: AcessoWhatsapp, pedido: PedidoWhatsapp): Promise<RespostaWhatsapp> {
-    const { acao, chatId, telefone, texto } = pedido;
-    if (acao !== 'iniciar' && acao !== 'desconectar' && acao !== 'enviar') return recusar(400, 'Ação inválida.');
-    if (acao === 'enviar' && !permissoes.podeConversar) return recusar(403, SEM_ACESSO_AS_CONVERSAS);
-    if (acao !== 'enviar' && !permissoes.podeConectar) return recusar(403, SO_O_ADMINISTRADOR);
+    const { acao, chatId, telefone, texto, msg, citacao, voz, paraTodos } = pedido;
+    if (acao !== 'iniciar' && acao !== 'desconectar' && acao !== 'enviar' && acao !== 'excluir') return recusar(400, 'Ação inválida.');
+    if ((acao === 'enviar' || acao === 'excluir') && !permissoes.podeConversar) return recusar(403, SEM_ACESSO_AS_CONVERSAS);
+    if (acao !== 'enviar' && acao !== 'excluir' && !permissoes.podeConectar) return recusar(403, SO_O_ADMINISTRADOR);
     const modo = modoWhatsapp();
     if (modo === 'indisponivel') return recusar(503, AVISOS_WHATSAPP.nao_configurado);
 
@@ -192,10 +198,23 @@ export function criarRotaWhatsapp({ lerPacientes, registrar, conferirEnvio }: Da
     }
     if (acao === 'desconectar') return responder(await chamarWhatsappGateway(base, { method: 'DELETE' }));
 
+    if (acao === 'excluir') {
+      return responder(await chamarWhatsappGateway(`${base}/excluir`, {
+        method: 'POST',
+        body: { chatId: typeof chatId === 'string' ? chatId : '', msg, paraTodos: paraTodos === true },
+      }));
+    }
     await conferirEnvio?.(clinicaId);
     const arquivo = lerArquivo(pedido.arquivo);
     if (arquivo && 'status' in arquivo) return arquivo;
-    return responder(await chamarWhatsappGateway(`${base}/enviar`, { method: 'POST', body: { chatId, telefone, texto, arquivo } }));
+    return responder(await chamarWhatsappGateway(`${base}/enviar`, {
+      method: 'POST',
+      body: {
+        chatId, telefone, texto, arquivo,
+        ...(typeof citacao === 'string' && citacao ? { citacao } : {}),
+        ...(voz === true ? { voz: true } : {}),
+      },
+    }));
   }
 
   return { consultar, executar, anotar };
