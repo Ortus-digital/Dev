@@ -208,15 +208,15 @@ function WhatsappConteudo() {
     if (clinicaAtual.current === clinicaId) setSessao(nova);
   }
 
-  // Assim que a tela abre e não há sessão ligada, já pede o QR Code para a pessoa escanear.
+  // Assim que a aba Conversas abre e não há sessão ligada, já pede o QR Code para a pessoa escanear.
   useEffect(() => {
-    if (!clinicaId || !sessao) return;
+    if (aba !== 'conversas' || !clinicaId || !sessao) return;
     if (sessao.status === 'conectado' || sessao.status === 'iniciando' || sessao.status === 'qr' || sessao.status === 'offline') return;
     if (sessao.configurado === false || sessao.podeConectar === false || desconectadoManual.current) return;
     if (autoIniciado.current === clinicaId) return;
     void conectar();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clinicaId, sessao?.status, sessao?.configurado, sessao?.podeConectar]);
+  }, [aba, clinicaId, sessao?.status, sessao?.configurado, sessao?.podeConectar]);
 
   /** Mensagem que não saiu: a pessoa confere na conversa e manda ela mesma. */
   function escreverNaConversa(envio: Envio) {

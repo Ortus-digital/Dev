@@ -17,7 +17,7 @@ const [clinica] = await sql(`SELECT id::text AS id, rede_id FROM clinicas WHERE 
 secao('Quem pode o quê');
 const estado = (quem, id = clinica.id) => api(quem, `/api/whatsapp?clinicaId=${encodeURIComponent(id)}`);
 const mandar = (quem, corpo) => api(quem, '/api/whatsapp', { metodo: 'POST', corpo: { clinicaId: clinica.id, ...corpo } });
-// Neste ambiente não há serviço do WhatsApp: a rota diz isso como estado, e a tela explica.
+// Neste ambiente a API sobe o gateway do WhatsApp sozinha; o estado vem configurado.
 for (const [caso, quem, podeConectar, podeConversar] of [
   ['o administrador conecta e conversa', ana, true, true],
   ['a recepção, com o módulo da ficha, só conversa', bia, false, true],
@@ -25,7 +25,9 @@ for (const [caso, quem, podeConectar, podeConversar] of [
   ['o dono da plataforma pode tudo', gabriel, true, true],
 ]) {
   const r = await estado(quem);
-  ok(caso, r.status === 200 && isDeepStrictEqual(r.dados, { configurado: false, modo: 'indisponivel', status: 'desconectado', podeConectar, podeConversar }), JSON.stringify(r.dados));
+  ok(caso, r.status === 200 && r.dados.configurado === true && r.dados.modo === 'servidor'
+    && r.dados.podeConectar === podeConectar && r.dados.podeConversar === podeConversar
+    && ['desconectado', 'iniciando', 'qr', 'conectado', 'falha', 'offline'].includes(r.dados.status), JSON.stringify(r.dados));
 }
 const recusa = (r, status, frase) => r.status === status && r.dados?.erro === frase;
 const deFora = await estado(dani);
@@ -39,9 +41,9 @@ for (const acao of ['conversas', 'mensagens', 'midia', 'resolver']) {
 ok('nem envia', recusa(await mandar(rui, { acao: 'enviar', telefone: '11999990000', texto: 'x' }), 403, 'Você não tem acesso às conversas do WhatsApp desta clínica.'));
 for (const acao of ['iniciar', 'desconectar']) ok(`a recepção não pode ${acao}`, recusa(await mandar(bia, { acao }), 403, 'Só o administrador da clínica conecta ou desconecta o WhatsApp.'));
 ok('ação que não existe', recusa(await mandar(ana, { acao: 'apagar' }), 400, 'Ação inválida.'));
-const semServico = await mandar(ana, { acao: 'iniciar' });
-ok('sem serviço, a frase é fixa, e não vira falha do servidor a cada consulta da tela', recusa(semServico, 503, 'O WhatsApp não está configurado neste servidor.')
-  && (await sql(`SELECT count(*)::int AS n FROM falhas_servidor WHERE origem LIKE '%whatsapp%'`))[0].n === 0, JSON.stringify(semServico));
+const iniciar = await mandar(ana, { acao: 'iniciar' });
+ok('iniciar sobe (ou já deixa subindo) a sessão do WhatsApp', iniciar.status === 200 && iniciar.dados.configurado === true
+  && ['iniciando', 'qr', 'desconectado', 'conectado', 'falha'].includes(iniciar.dados.status), JSON.stringify(iniciar));
 
 secao('O banco do serviço');
 const banco = criarRepositorioNuvem();
