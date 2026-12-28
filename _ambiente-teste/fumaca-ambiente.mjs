@@ -78,12 +78,11 @@ async function fora() {
   ok('rotina rápida sem o segredo: 401', (await fetch(`${SITE}/api/rotinas/rapida`)).status === 401);
   const consentimento = await fetch(`${SITE}/google/o/oauth2/v2/auth?client_id=teste-ortus&redirect_uri=${encodeURIComponent(`${SITE}/api/google/retorno`)}&state=x`);
   ok('consentimento do Google de teste abre pela internet', consentimento.status === 200 && /Permitir/.test(await consentimento.text()));
-  for (const caminho of ['/google/_teste/estado', '/google/calendar/v3/calendars/primary/events', '/google/userinfo']) {
-    const r = await fetch(`${SITE}${caminho}`);
-    ok(`Google de teste fechado para fora: ${caminho}`, r.status === 403 || r.status === 404, String(r.status));
+  // Estes nem chegam ao serviço de mentira: caem no site, que manda quem não entrou para o login.
+  for (const [metodo, caminho] of [['GET', '/google/_teste/estado'], ['GET', '/google/calendar/v3/calendars/primary/events'], ['GET', '/google/userinfo'], ['POST', '/google/token'], ['GET', '/_teste/emails'], ['POST', '/_teste/sql'], ['GET', '/provedor/_teste/estado'], ['POST', '/resend/emails']]) {
+    const r = await fetch(`${SITE}${caminho}`, { method: metodo, redirect: 'manual' });
+    ok(`fechado para fora: ${metodo} ${caminho}`, r.status >= 400 || /\/login/.test(r.headers.get('location') || ''), `${r.status} ${r.headers.get('location')}`);
   }
-  const tokenFora = await fetch(`${SITE}/google/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'grant_type=refresh_token&client_id=teste-ortus&refresh_token=x' });
-  ok('Google de teste fechado para fora: /google/token', tokenFora.status === 403 || tokenFora.status === 404, String(tokenFora.status));
   fim();
 }
 

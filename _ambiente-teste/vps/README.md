@@ -27,7 +27,7 @@ banco" no mesmo menu, ou `sudo bash /opt/ortus-esteira/deploy/publicar.sh ortus-
 
 - Da internet só se chega aos três endereços acima. Controles de teste (`/_teste/*`) e as APIs de mentira nem existem para fora.
 - A caixa das contas de exemplo fica fechada: ninguém toma a conta pelo "Esqueci a senha".
-- `noindex` em tudo, e um selo no canto da tela diz que não é a produção.
+- `noindex` em tudo, e uma aba no topo da tela diz que não é a produção.
 - Banco, segredos e usuários de cada ambiente são só dele: um não alcança o outro, nem a produção.
 
 ## Conferir
