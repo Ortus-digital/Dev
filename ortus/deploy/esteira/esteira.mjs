@@ -14,7 +14,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { comoOrtusGit, criarGit } from './git.mjs';
 import {
-  ambienteVazio, aoVerRamos, CAMINHO, conferirPedido, depoisDe, enfileirar, etapaDe, lerConf, motivoDe, podeSeguir, proximo, Recusa,
+  ambienteVazio, aoVerRamos, CAMINHO, conferirPedido, depoisDe, enfileirar, etapaDe, lerConf, motivoDe, pausarFila, podeSeguir, proximo, Recusa,
 } from './regras.mjs';
 
 const executar = promisify(execFile);
@@ -27,7 +27,8 @@ const ENVIO = process.env.REPOSITORIO_ENVIO || 'git@github.com:Ortus-digital/Dev
 const CHAVE = '/etc/ortus-esteira/chave';
 const OLHAR_MS = 20_000;
 const ENDERECOS_MS = 5 * 60_000;
-const HORA_MS = 60 * 60_000;
+const MINUTO_MS = 60_000;
+const HORA_MS = 60 * MINUTO_MS;
 const GUARDAR_REGISTROS_MS = 60 * 86_400_000;
 
 const pausa = (ms) => new Promise((seguir) => { setTimeout(seguir, ms); });
@@ -49,11 +50,12 @@ const anotar = (frase) => console.log(frase);
 // ---------------------------------------------------------------- ambientes
 const sistemas = fs.readdirSync(path.join(DEPLOY, 'sistemas')).filter((f) => f.endsWith('.conf')).map((f) => {
   const conf = lerConf(ler(path.join(DEPLOY, 'sistemas', f)));
-  return { sistema: f.replace('.conf', ''), titulo: conf.TITULO, ramo: conf.RAMO, dominio: conf.DOMINIO, provisorio: conf.PROVISORIO || null, portaApi: Number(conf.PORTA_API), exemplo: conf.EXEMPLO === '1' };
+  return { sistema: f.replace('.conf', ''), titulo: conf.TITULO, ramo: conf.RAMO, dominio: conf.DOMINIO, provisorio: conf.PROVISORIO || null, portaSite: Number(conf.PORTA_SITE), portaApi: Number(conf.PORTA_API), exemplo: conf.EXEMPLO === '1' };
 }).filter((s) => CAMINHO.includes(s.ramo)).sort((a, b) => CAMINHO.indexOf(a.ramo) - CAMINHO.indexOf(b.ramo));
 
-const temCertificado = (dominio) => fs.existsSync(`/etc/letsencrypt/live/${dominio}/fullchain.pem`);
-const enderecoDe = (s) => (s.provisorio && !temCertificado(s.dominio) ? s.provisorio : s.dominio);
+/** O endereço que vale é o que o Nginx atende. */
+const atende = (arquivo, dominio) => ler(`/etc/nginx/sites-available/${arquivo}`).split('\n').some((l) => /^\s*server_name\s/.test(l) && l.replace(';', ' ').split(/\s+/).includes(dominio));
+const enderecoDe = (s) => (s.provisorio && !atende(s.sistema, s.dominio) ? s.provisorio : s.dominio);
 const pastaDe = (sistema) => path.join('/opt', sistema);
 const versaoNoAr = (sistema) => { try { return path.basename(fs.realpathSync(path.join(pastaDe(sistema), 'atual'))); } catch { return null; } };
 /** As guardadas para voltar, da mais nova para a mais velha, sem a que está no ar. */
@@ -65,14 +67,16 @@ function versoesDe(sistema) {
 }
 
 // ------------------------------------------------------------------ memória
+/** Um arquivo cortado (disco cheio, queda de energia) não pode impedir a esteira de subir. */
+function lerJson(texto) { try { return JSON.parse(texto); } catch { return null; } }
 const ARQUIVO = path.join(DADOS, 'estado.json');
 const HISTORICO = path.join(DADOS, 'historico.jsonl');
 const REGISTROS = path.join(DADOS, 'registros');
 fs.mkdirSync(REGISTROS, { recursive: true, mode: 0o700 });
 /** `fazendo` é o trabalho de cada ambiente agora: { sistema: trabalho }. */
-const estado = { ambientes: {}, fila: [], fazendo: {}, ...JSON.parse(ler(ARQUIVO) || '{}') };
+const estado = { ambientes: {}, fila: [], fazendo: {}, podeLevar: false, ...lerJson(ler(ARQUIVO)) };
 for (const { sistema } of sistemas) estado.ambientes[sistema] = { ...ambienteVazio(), ...estado.ambientes[sistema] };
-let historico = ler(HISTORICO).split('\n').filter(Boolean).slice(-300).map((l) => JSON.parse(l));
+let historico = ler(HISTORICO).split('\n').slice(-300).map(lerJson).filter(Boolean);
 /** O GitHub respondeu na última vez? */
 const github = { desde: null, erro: null };
 const saude = {};
@@ -85,12 +89,10 @@ function guardar() {
 const registroDe = (id) => path.join(REGISTROS, `${id}.txt`);
 const fimDe = (id) => path.join(REGISTROS, `${id}.fim`);
 
-/** O GitHub já deixa esta máquina escrever? */
-let podeLevar = false;
 const git = criarGit({
   rodar: comoOrtusGit({ pasta: path.join(RAIZ, 'repo.git'), chave: CHAVE, conhecidos: '/etc/ortus-esteira/conhecidos' }),
   // O repositório é público e se lê sem chave. Se o GitHub limitar quem não se identifica, a chave serve para ler também.
-  enderecos: () => (podeLevar ? [REPOSITORIO, ENVIO] : [REPOSITORIO]), enderecoDeEnvio: ENVIO,
+  enderecos: () => (estado.podeLevar ? [REPOSITORIO, ENVIO] : [REPOSITORIO]), enderecoDeEnvio: ENVIO,
 });
 
 /** Commit não muda: a mesma pergunta sobre os mesmos commits é feita ao git uma vez só. */
@@ -116,10 +118,15 @@ async function conferirNoAr() {
     if (!versao || versao === ambiente.noAr?.versao || estado.fazendo[sistema]) continue;
     const { commit } = await commitDe(versao.split('.')[0]) ?? { commit: versao };
     ambiente.noAr = { versao, commit, desde: agora(), quem: null, como: 'terminal' };
+    ambiente.falha = null;
   }
 }
 
-async function olhar() {
+/** Uma olhada de cada vez: duas juntas, com a rede lenta, poderiam publicar o commit antigo por último. */
+let olhando = Promise.resolve();
+const olhar = () => { olhando = olhando.then(olharAgora, olharAgora); return olhando; };
+
+async function olharAgora() {
   try {
     const novas = await git.pontas(CAMINHO);
     if (JSON.stringify(novas) !== JSON.stringify(pontas)) await git.buscar();
@@ -135,14 +142,15 @@ async function olhar() {
   for (const trabalho of aoVerRamos({ sistemas, ambientes: estado.ambientes, pontas })) pedir(trabalho);
   guardar();
   trabalhar();
+  if (!chaveConferidaEm) void conferirChave();
 }
 
 const TELA = lerConf(ler(path.join(DEPLOY, 'esteira', 'envios.conf')));
 /** Quando cada endereço foi tentado: o Let's Encrypt tranca quem insiste depois de um erro. */
 const tentados = new Map();
 /** O endereço definitivo passou a apontar para cá? O provisório aponta: basta os dois darem no mesmo lugar. */
-async function chegou({ dominio, provisorio }) {
-  if (!provisorio || temCertificado(dominio) || Date.now() - (tentados.get(dominio) ?? 0) < HORA_MS) return false;
+async function chegou({ arquivo, dominio, provisorio }) {
+  if (!provisorio || atende(arquivo, dominio) || Date.now() - (tentados.get(dominio) ?? 0) < HORA_MS) return false;
   const ip = async (nome) => (await dns.resolve4(nome).catch(() => []))[0] ?? null;
   const definitivo = await ip(dominio);
   if (!definitivo || definitivo !== await ip(provisorio)) return false;
@@ -150,9 +158,9 @@ async function chegou({ dominio, provisorio }) {
   return true;
 }
 async function olharEnderecos() {
-  for (const s of sistemas) if (versaoNoAr(s.sistema) && await chegou(s)) pedir({ sistema: s.sistema, acao: 'endereco', alvo: s.dominio, como: 'dns', quem: null });
+  for (const s of sistemas) if (versaoNoAr(s.sistema) && await chegou({ arquivo: s.sistema, ...s })) pedir({ sistema: s.sistema, acao: 'endereco', alvo: s.dominio, como: 'dns', quem: null });
   trabalhar();
-  if (await chegou({ dominio: TELA.DOMINIO, provisorio: TELA.PROVISORIO })) {
+  if (await chegou({ arquivo: 'ortus-envios', dominio: TELA.DOMINIO, provisorio: TELA.PROVISORIO })) {
     anotar(`a tela de envios vai para ${TELA.DOMINIO}`);
     await executar('/usr/bin/systemd-run', ['--quiet', '--wait', '--pipe', '--collect', '/usr/bin/bash', path.join(DEPLOY, 'esteira', 'endereco-da-tela.sh')], { timeout: 180_000 })
       .catch((erro) => anotar(`não deu: ${String(erro.stderr || erro.message).trim().slice(0, 200)}`));
@@ -160,9 +168,10 @@ async function olharEnderecos() {
 }
 
 async function olharSaude() {
-  await Promise.all(sistemas.map(async ({ sistema, portaApi }) => {
-    saude[sistema] = await fetch(`http://127.0.0.1:${portaApi}/api/saude/viva`, { signal: AbortSignal.timeout(8_000), redirect: 'error' })
-      .then(async (x) => { await x.body?.cancel(); return x.ok; }).catch(() => false);
+  const responde = (endereco) => fetch(endereco, { signal: AbortSignal.timeout(8_000), redirect: 'error' }).then(async (x) => { await x.body?.cancel(); return x.ok; }).catch(() => false);
+  await Promise.all(sistemas.map(async ({ sistema, portaApi, portaSite }) => {
+    const [api, site] = await Promise.all([responde(`http://127.0.0.1:${portaApi}/api/saude/viva`), responde(`http://127.0.0.1:${portaSite}/login`)]);
+    saude[sistema] = api && site;
   }));
 }
 
@@ -218,11 +227,14 @@ function terminar(trabalho, deu) {
     feito.motivo = motivoDe(registro);
     if (trabalho.acao !== 'endereco') ambiente.falha = { id: trabalho.id, acao: trabalho.acao, commit: trabalho.commit ?? trabalho.alvo, motivo: feito.motivo, quando: feito.terminouEm };
   }
-  fs.appendFileSync(HISTORICO, `${JSON.stringify(feito)}\n`, { mode: 0o600 });
   historico = [...historico, feito].slice(-300);
-  fs.rmSync(fimDe(trabalho.id), { force: true });
+  // Primeiro solta a vez, depois grava: um disco cheio não pode prender a fila dos três ambientes.
   delete estado.fazendo[trabalho.sistema];
-  guardar();
+  try {
+    fs.appendFileSync(HISTORICO, `${JSON.stringify(feito)}\n`, { mode: 0o600 });
+    fs.rmSync(fimDe(trabalho.id), { force: true });
+    guardar();
+  } catch (erro) { anotar(`não consegui gravar o histórico: ${erro.message}`); }
   anotar(`${deu ? 'feito' : 'NÃO DEU'}: ${trabalho.acao} ${trabalho.sistema}${deu ? '' : ` — ${feito.motivo}`}`);
 }
 
@@ -247,14 +259,14 @@ async function acompanhar(trabalho, comecou = true) {
 }
 
 // ------------------------------------------------------------------- tela
-/** Só um ensaio de envio responde: a chave pode não existir lá, ou ser só de leitura. */
+/** O GitHub já deixa esta máquina escrever? Só um ensaio de envio responde: a chave pode não existir lá, ou ser só de leitura. */
 let chaveConferidaEm = 0;
 async function conferirChave() {
-  if (!pontas.develop || !fs.existsSync(CHAVE) || Date.now() - chaveConferidaEm < (podeLevar ? HORA_MS : 0)) return;
+  if (!pontas.develop || !fs.existsSync(CHAVE) || Date.now() - chaveConferidaEm < (estado.podeLevar ? HORA_MS : MINUTO_MS)) return;
   chaveConferidaEm = Date.now();
-  const antes = podeLevar;
-  podeLevar = await git.podeEscrever(pontas.develop);
-  if (podeLevar !== antes) anotar(podeLevar ? 'o GitHub aceita a chave desta máquina' : 'o GitHub deixou de aceitar a chave desta máquina');
+  const antes = estado.podeLevar;
+  estado.podeLevar = await git.podeEscrever(pontas.develop);
+  if (estado.podeLevar !== antes) { guardar(); anotar(estado.podeLevar ? 'o GitHub aceita a chave desta máquina' : 'o GitHub deixou de aceitar a chave desta máquina'); }
 }
 
 function situacaoDe({ sistema }, ambiente) {
@@ -277,16 +289,17 @@ async function retrato() {
       definitivo: enderecoDe(s) === s.dominio ? null : s.dominio,
       situacao: situacaoDe(s, ambiente), pausado: ambiente.pausado, falha: ambiente.falha,
       ponta, noAr: ambiente.noAr && { ...ambiente.noAr, ...noAr },
-      esperando: ponta && noAr && ponta.commit !== noAr.commit ? await lembrar('contar', noAr.commit, ponta.commit) : 0,
+      esperando: ponta && noAr && ponta.commit !== noAr.commit ? await lembrar('contar', noAr.commit, ponta.commit).catch(() => 0) : 0,
       trabalho: trabalho && { id: trabalho.id, acao: trabalho.acao, quem: trabalho.quem, comecouEm: trabalho.comecouEm, ...etapaDe(lerFim(registroDe(trabalho.id))) },
       versoes: await Promise.all(versoesDe(s.sistema).slice(0, 12).map(async (v) => ({ ...v, ...await commitDe(v.versao.split('.')[0]) }))),
       proximo: seguinte && pontas[s.ramo] && pontas[seguinte]
-        ? { ramo: seguinte, pronto: podeSeguir(ambiente, pontas[s.ramo]), ...await lembrar('relacao', pontas[s.ramo], pontas[seguinte]) } : null,
+        // Uma conta que falhe num ambiente não pode levar junto a tela, que é por onde se volta uma versão.
+        ? await lembrar('relacao', pontas[s.ramo], pontas[seguinte]).then((r) => ({ ramo: seguinte, pronto: podeSeguir(ambiente, pontas[s.ramo]), ...r }), (erro) => { anotar(`sem comparar ${s.ramo} e ${seguinte}: ${String(erro.stderr || erro.message).trim().slice(0, 200)}`); return null; }) : null,
     };
   }));
   const instalada = ler(path.join(DEPLOY, 'INSTALADA')).trim();
   return {
-    ambientes, github, podeLevar, repositorio: REPOSITORIO.replace(/\.git$/, ''),
+    ambientes, github, podeLevar: estado.podeLevar, repositorio: REPOSITORIO.replace(/\.git$/, ''),
     // Esta pasta não se atualiza sozinha (quem empurra código não manda no root). A tela avisa quando há mudança esperando.
     esteiraVelha: Boolean(instalada && pontas.main && await lembrar('mudou', instalada, pontas.main, 'ortus/deploy').catch(() => false)),
     fila: estado.fila.map(({ id, sistema, acao, quem, como }) => ({ id, sistema, acao, quem, como })),
@@ -307,7 +320,7 @@ async function atender(corpo) {
   switch (p.acao) {
     case 'levar':
     case 'trazer': {
-      if (!podeLevar) throw new Recusa('Esta máquina ainda não tem a chave para escrever no GitHub.');
+      if (!estado.podeLevar) throw new Recusa('Esta máquina ainda não tem a chave para escrever no GitHub.');
       const origem = sistemas.find((s) => s.ramo === p.de);
       if (p.acao === 'levar' && !podeSeguir(estado.ambientes[origem.sistema], p.esperado)) throw new Recusa(`Essa versão não está no ar no ${origem.titulo}. Só segue adiante o que já foi publicado lá.`);
       await git.buscar();
@@ -316,7 +329,7 @@ async function atender(corpo) {
       estado.ambientes[alvo.sistema].enviado = { commit, quem: p.quem, de: p.de };
       anotar(`${p.quem} ${p.acao === 'levar' ? 'levou' : 'trouxe'} ${p.de} → ${p.para} (${commit.slice(0, 7)})`);
       await olhar();
-      return { frase: `Enviado. O ${alvo.titulo} começa a publicar agora.` };
+      return { frase: estado.ambientes[alvo.sistema].pausado ? `Enviado. ${alvo.titulo} está pausado: publica quando alguém retomar.` : `Enviado. ${alvo.titulo} começa a publicar agora.` };
     }
     case 'publicar': {
       const ponta = pontas[sistemas.find((s) => s.sistema === p.sistema).ramo];
@@ -337,6 +350,7 @@ async function atender(corpo) {
     }
     case 'pausar':
       ambiente.pausado = p.pausar ? { quem: p.quem, desde: agora() } : null;
+      if (p.pausar) estado.fila = pausarFila(estado.fila, ambiente, p.sistema);
       guardar();
       anotar(`${p.quem} ${p.pausar ? 'pausou' : 'retomou'} ${p.sistema}`);
       if (!p.pausar) await olhar();

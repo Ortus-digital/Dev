@@ -19,7 +19,7 @@ fi
 while [[ "$SIM" == 0 ]]; do
   [[ -t 0 ]] || morrer "sem teclado para confirmar: rode com --sim"
   read -rp $'\nIsto passa a rodar como root nesta máquina. Continuar? (s = sim, d = ver linha por linha, N = não) ' r
-  case "$r" in [sS]*) SIM=1;; [dD]*) diferenca | less;; *) echo "Nada mudou."; exit 0;; esac
+  case "$r" in [sS]*) SIM=1;; [dD]*) diferenca | less || true;; *) echo "Nada mudou."; exit 0;; esac
 done
 P="$(mktemp -d)"; trap 'rm -rf "$P"' EXIT
 git_ archive "$COMMIT" ortus/deploy | tar -x -C "$P" --no-same-owner --no-same-permissions

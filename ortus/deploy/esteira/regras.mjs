@@ -18,7 +18,8 @@ export const ambienteVazio = () => ({ visto: null, noAr: null, pausado: null, fa
 
 /**
  * O que publicar, dado onde cada branch está agora. Marca em `visto` o que virou trabalho: o mesmo push não publica duas
- * vezes, e voltar uma versão não a traz de novo sozinha.
+ * vezes, e voltar uma versão não a traz de novo sozinha. Sem memória (`visto` nulo) e com algo no ar, só anota onde a branch está:
+ * pode ser uma versão voltada, e quem decide sair dela é uma pessoa.
  */
 export function aoVerRamos({ sistemas, ambientes, pontas }) {
   const trabalhos = [];
@@ -26,9 +27,9 @@ export function aoVerRamos({ sistemas, ambientes, pontas }) {
     const ponta = pontas[ramo];
     const ambiente = ambientes[sistema];
     if (!ponta || ambiente.pausado || ponta === ambiente.visto) continue;
-    const jaNoAr = ambiente.visto === null && ambiente.noAr?.commit === ponta;
+    const semMemoria = ambiente.visto === null && ambiente.noAr !== null;
     ambiente.visto = ponta;
-    if (jaNoAr) continue;
+    if (semMemoria) continue;
     const enviado = ambiente.enviado?.commit === ponta ? ambiente.enviado : null;
     trabalhos.push({ sistema, acao: 'publicar', alvo: ponta, como: enviado ? 'envio' : 'push', quem: enviado?.quem ?? null });
   }
@@ -42,6 +43,16 @@ export function aoVerRamos({ sistemas, ambientes, pontas }) {
 export function enfileirar(fila, trabalho) {
   const substitui = (t) => t.sistema === trabalho.sistema && (t.acao === trabalho.acao || (trabalho.acao === 'voltar' && t.acao === 'publicar'));
   return [...fila.filter((t) => !substitui(t)), trabalho];
+}
+
+/**
+ * Pausar também vale para o que já esperava na fila por um push. Fica o que alguém pediu à mão. Ao retomar, a branch é olhada de
+ * novo e publica a mais nova.
+ */
+export function pausarFila(fila, ambiente, sistema) {
+  const fica = fila.filter((t) => t.sistema !== sistema || t.acao !== 'publicar' || t.como === 'pedido');
+  if (fica.length < fila.length) ambiente.visto = 'esperava na fila';
+  return fica;
 }
 
 /**

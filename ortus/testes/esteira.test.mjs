@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { criarGit } from '../deploy/esteira/git.mjs';
-import { ambienteVazio, aoVerRamos, conferirPedido, enfileirar, etapaDe, lerConf, motivoDe, podeSeguir, proximo, Recusa } from '../deploy/esteira/regras.mjs';
+import { ambienteVazio, aoVerRamos, conferirPedido, enfileirar, etapaDe, lerConf, motivoDe, pausarFila, podeSeguir, proximo, Recusa } from '../deploy/esteira/regras.mjs';
 
 const SISTEMAS = [{ sistema: 'ortus-develop', ramo: 'develop', exemplo: true }, { sistema: 'ortus-staging', ramo: 'staging', exemplo: true }, { sistema: 'ortus', ramo: 'main', exemplo: false }];
 const c = (letra) => letra.repeat(40);
@@ -30,6 +30,23 @@ test('voltar uma versão não é desfeito pela branch, só pelo próximo push', 
   const ver = (main) => aoVerRamos({ sistemas: SISTEMAS, ambientes, pontas: { main } });
   assert.equal(ver(c('b')).length, 0);
   assert.equal(ver(c('e')).length, 1);
+});
+
+test('sem memória e com algo no ar, só anota: pode ser uma versão voltada', () => {
+  const ambientes = novos();
+  ambientes.ortus.noAr = { commit: c('a') };
+  const ver = (main) => aoVerRamos({ sistemas: SISTEMAS, ambientes, pontas: { main } });
+  assert.equal(ver(c('b')).length, 0, 'não publica por cima do que alguém deixou no ar');
+  assert.equal(ver(c('d')).length, 1, 'o próximo push, sim');
+});
+
+test('pausar tira da fila o que entrou por push, e deixa o que alguém pediu', () => {
+  const ambiente = { ...ambienteVazio(), visto: c('b'), noAr: { commit: c('a') } };
+  const fila = [{ id: '1', sistema: 'ortus', acao: 'publicar', como: 'push' }, { id: '2', sistema: 'ortus-develop', acao: 'publicar', como: 'push' }];
+  assert.deepEqual(pausarFila(fila, ambiente, 'ortus').map((x) => x.id), ['2']);
+  const [trabalho] = aoVerRamos({ sistemas: SISTEMAS, ambientes: { ...novos(), ortus: ambiente }, pontas: { main: c('b') } });
+  assert.equal(trabalho.alvo, c('b'), 'ao retomar, o que esperava volta para a fila');
+  assert.equal(pausarFila([{ ...fila[0], como: 'pedido' }], ambiente, 'ortus').length, 1);
 });
 
 test('ambiente pausado espera, e ao retomar publica só o último', () => {
@@ -192,7 +209,14 @@ describe('git', { concurrency: true }, () => {
     assert.equal(await g(aqui, 'fetch', '--quiet').then(() => g(aqui, 'diff', '--stat', 'origin/staging', 'origin/develop')), '', 'o staging fica com o conteúdo do develop');
     assert.equal(await g(aqui, 'log', '-1', '--format=%an|%ae|%s', 'origin/staging'), 'Beto|envios@ortus.digital|Envio do develop para o staging');
     assert.notEqual(await ponta('staging'), dois);
-    assert.equal((await git.relacao('develop', 'staging')).total, 0);
+    const depois = await git.relacao('develop', 'staging');
+    assert.deepEqual([depois.total, depois.proprios], [0, []], 'mesmo conteúdo: nada a levar, e nenhum aviso');
+    const tres = await trabalhar('develop', 'd.txt', 'd', 'três');
+    const seguinte = await git.relacao('develop', 'staging');
+    assert.deepEqual([seguinte.modo, seguinte.envios.map((x) => x.assunto)], ['juntar', ['três']]);
+    await git.levar({ de: 'develop', para: 'staging', esperado: tres, quem: 'Beto' });
+    await g(aqui, 'fetch', '--quiet');
+    assert.equal(await g(aqui, 'diff', '--stat', 'origin/staging', 'origin/develop'), '');
   });
 
   test('conserto feito direto na main: levar não o apaga, e "trazer" o põe no develop', async () => {
@@ -216,6 +240,38 @@ describe('git', { concurrency: true }, () => {
     await git.buscar();
     await git.levar({ de: 'staging', para: 'main', esperado: await ponta('staging'), quem: 'Beto' });
     assert.equal(await ponta('main'), await ponta('develop'));
+  });
+
+  test('"Revert" feito direto na main: o envio seguinte não o desfaz escondido', async () => {
+    // A mudança chegou à main como veio (avançando) ou espremida num commit só (squash): nos dois casos o revert é da main.
+    for (const espremida of [false, true]) {
+      const { git, g, aqui, trabalhar, ponta } = await bancada();
+      const ruim = await trabalhar('develop', 'b.txt', 'com defeito', 'Mudança com defeito');
+      await git.levar({ de: 'develop', para: 'staging', esperado: ruim, quem: 'Beto' });
+      await g(aqui, 'fetch', '--quiet'); await g(aqui, 'checkout', '--quiet', '-B', 'main', 'origin/main');
+      if (espremida) { await g(aqui, 'merge', '--quiet', '--squash', 'origin/staging'); await g(aqui, 'commit', '--quiet', '-m', 'Espremida (#7)'); } else await g(aqui, 'merge', '--quiet', '--ff-only', 'origin/staging');
+      await g(aqui, 'push', '--quiet', 'origin', 'main'); await git.buscar();
+      assert.equal((await git.relacao('staging', 'main')).total, 0, 'a main já tem o conteúdo');
+      await g(aqui, 'revert', '--no-edit', 'HEAD'); await g(aqui, 'push', '--quiet', 'origin', 'main');
+      const revertida = await ponta('main');
+      const outra = await trabalhar('develop', 'c.txt', 'c', 'Outra mudança');
+      await git.levar({ de: 'develop', para: 'staging', esperado: outra, quem: 'Beto' }); await git.buscar();
+      const r = await git.relacao('staging', 'main');
+      assert.equal(r.modo, 'separados', espremida ? 'depois de um squash' : 'depois de um avanço');
+      assert.match(r.proprios.map((x) => x.assunto).join(), /Revert/);
+      await recusado(git.levar({ de: 'staging', para: 'main', esperado: outra, quem: 'Beto' }), /tem mudança que o staging não tem/);
+      assert.equal(await ponta('main'), revertida);
+    }
+  });
+
+  test('branch recriada do zero com --force: a tela continua de pé, e nada é levado por cima', async () => {
+    const { git, g, aqui, trabalhar, ponta } = await bancada();
+    const topo = await trabalhar('develop', 'b.txt', 'b', 'um');
+    await g(aqui, 'checkout', '--quiet', '--orphan', 'nova'); await g(aqui, 'commit', '--quiet', '-m', 'do zero'); await g(aqui, 'push', '--quiet', '--force', 'origin', 'nova:staging'); await git.buscar();
+    const r = await git.relacao('develop', 'staging');
+    assert.deepEqual([r.modo, r.proprios.length > 0], ['separados', true]);
+    await recusado(git.levar({ de: 'develop', para: 'staging', esperado: topo, quem: 'Beto' }), /tem mudança que o develop não tem/);
+    assert.notEqual(await ponta('staging'), topo);
   });
 
   test('trazer com as duas mexendo no mesmo trecho: diz o arquivo, e nada muda', async () => {

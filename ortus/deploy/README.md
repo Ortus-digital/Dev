@@ -90,8 +90,9 @@ sudo systemctl restart ortus-api                       # depois de mudar /etc/or
 segredo. Mudou uma linha `NEXT_PUBLIC_` do `site.env`? Publique de novo. O Nginx não é refeito sozinho: quando o modelo muda, a
 publicação avisa, e `publicar.sh <sistema> --so-nginx` refaz (o arquivo de antes fica ao lado, com `.anterior`).
 
-**Numa máquina nova:** instale Node 22, Postgres 16, Nginx e Certbot; aponte os domínios para ela; ajuste `sistemas/*.conf`; copie a
-pasta `ortus/deploy` e rode `sudo bash publicar.sh ortus`, depois `sudo bash esteira/instalar.sh`. Ele mostra a chave a cadastrar no
+**Numa máquina nova:** instale Node 22, Postgres 16, Nginx e Certbot. Tire o site padrão do Nginx (`sudo rm
+/etc/nginx/sites-enabled/default`) e registre o Certbot uma vez (`sudo certbot register`). Aponte os domínios para ela, ajuste
+`sistemas/*.conf` e `esteira/envios.conf`, copie a pasta `ortus/deploy` e rode `sudo bash publicar.sh ortus`, depois `sudo bash esteira/instalar.sh`. Ele mostra a chave a cadastrar no
 GitHub. A primeira pessoa entra com `comando.sh ortus conta criar-dono --email=voce@exemplo.com --nome="Seu Nome"`, que dá um link.
 
 ## Quando algo dá errado

@@ -156,15 +156,22 @@ function andamento(t) {
     e('div', { class: 'linha' }, e('span', { class: 'miudo' }, t.quem ? `Pedido por ${t.quem}` : 'Por um push'), e('button', { class: 'texto', onclick: () => janelaDoRegistro(t.id, 'Acompanhar') }, 'Acompanhar')));
 }
 
+/** O que está no ar não é o que está na branch. */
+const atrasado = (a) => Boolean(a.noAr && a.ponta && a.noAr.commit !== a.ponta.commit);
+
 function recados(a, geral) {
   const lista = [];
   const cheia = a.trabalho || a.situacao === 'na-fila';
   if (a.falha && !cheia) {
-    lista.push(e('div', { class: 'recado ruim' }, e('strong', {}, a.falha.acao === 'voltar' ? 'Não deu para voltar a versão' : 'O último envio não foi ao ar'), e('span', {}, frase(a.falha.motivo)),
-      e('div', { class: 'linha' }, e('button', { class: 'texto', onclick: () => janelaDoRegistro(a.falha.id, 'O que aconteceu') }, 'Ver o que aconteceu'), e('button', { class: 'texto', onclick: agir({ acao: 'publicar', sistema: a.sistema }) }, 'Tentar de novo'))));
+    // Quem não conseguiu voltar uma versão quer voltar, e não publicar a que está com defeito.
+    const voltando = a.falha.acao === 'voltar';
+    lista.push(e('div', { class: 'recado ruim' }, e('strong', {}, voltando ? 'Não deu para voltar a versão' : 'O último envio não foi ao ar'), e('span', {}, frase(a.falha.motivo)),
+      e('div', { class: 'linha' }, e('button', { class: 'texto', onclick: () => janelaDoRegistro(a.falha.id, 'O que aconteceu') }, 'Ver o que aconteceu'),
+        (!voltando || a.versoes.length > 0) && e('button', { class: 'texto', onclick: voltando ? () => janelaDeVoltar(a) : agir({ acao: 'publicar', sistema: a.sistema }) }, 'Tentar de novo'))));
   }
-  if (a.noAr?.como === 'volta' && a.esperando !== 0 && !cheia) {
-    lista.push(e('div', { class: 'recado atencao' }, e('span', {}, `Voltado ${a.noAr.quem ? `por ${a.noAr.quem} ` : ''}${haQuanto(a.noAr.desde)}. A branch ${a.ramo} está mais adiante.`),
+  if (atrasado(a) && !a.falha && !a.pausado && !cheia) {
+    const comecou = a.noAr.como === 'volta' ? `Voltado ${a.noAr.quem ? `por ${a.noAr.quem} ` : ''}${haQuanto(a.noAr.desde)}. ` : '';
+    lista.push(e('div', { class: 'recado atencao' }, e('span', {}, `${comecou}A branch ${a.ramo} está mais adiante.`),
       e('button', { class: 'texto', onclick: agir({ acao: 'publicar', sistema: a.sistema }) }, 'Publicar a mais nova')));
   }
   if (a.pausado) {
@@ -184,12 +191,13 @@ function guardadas(a) {
   if (!a.versoes.length) return null;
   return e('div', { class: 'seguir' }, e('h3', {}, 'Versões guardadas'),
     e('ul', { class: 'mudancas' }, a.versoes.slice(0, 3).map((v) => e('li', {}, e('span', {}, v.assunto ?? v.versao), e('span', { class: 'miudo' }, `${v.versao} · no ar em ${naHora(v.publicadaEm)}`)))),
-    e('button', { class: 'botao largo', disabled: Boolean(a.trabalho) || a.situacao === 'na-fila', onclick: () => janelaDeVoltar(a) }, 'Voltar versão'));
+    e('button', { class: 'botao largo', disabled: Boolean(a.trabalho), onclick: () => janelaDeVoltar(a) }, 'Voltar versão'));
 }
 
 function seguir(a, geral) {
   const p = a.proximo;
-  if (!p) return guardadas(a);
+  if (a.ramo === 'main') return guardadas(a);
+  if (!p) return e('div', { class: 'seguir' }, e('p', { class: 'miudo' }, 'Não consegui comparar com a branch seguinte. Ela existe no GitHub?'));
   const destino = p.ramo === 'main' ? 'produção' : NOMES[p.ramo];
   if (!p.total) return e('div', { class: 'seguir' }, e('p', { class: 'miudo' }, `${NOMES[p.ramo]} já tem tudo o que está aqui.`));
   return e('div', { class: 'seguir' },
@@ -213,10 +221,10 @@ function ambiente(a, geral) {
     a.trabalho && andamento(a.trabalho),
     recados(a, geral),
     e('div', { class: 'acoes' },
-      a.proximo && a.versoes.length > 0 && e('button', { class: 'texto', disabled: Boolean(cheia), onclick: () => janelaDeVoltar(a) }, 'Voltar versão'),
+      a.proximo && a.versoes.length > 0 && e('button', { class: 'texto', disabled: Boolean(a.trabalho), onclick: () => janelaDeVoltar(a) }, 'Voltar versão'),
       a.exemplo && a.noAr && e('button', { class: 'texto', onclick: () => janelaDasContas(a) }, 'Contas de exemplo'),
       e('details', { class: 'menu', 'data-menu': a.sistema }, e('summary', { class: 'texto suave' }, 'Mais'), e('div', {},
-        a.noAr && e('button', { disabled: Boolean(cheia), onclick: agir({ acao: 'publicar', sistema: a.sistema }) }, 'Publicar de novo'),
+        a.noAr && e('button', { disabled: Boolean(cheia), onclick: agir({ acao: 'publicar', sistema: a.sistema }) }, atrasado(a) ? 'Publicar a mais nova' : 'Publicar de novo'),
         e('button', { onclick: agir({ acao: 'pausar', sistema: a.sistema, pausar: !a.pausado }) }, a.pausado ? 'Retomar os envios' : 'Pausar os envios'),
         a.exemplo && a.noAr && e('button', { disabled: Boolean(cheia), onclick: () => janelaDoBanco(a) }, 'Recomeçar o banco')))),
     seguir(a, geral));
@@ -239,11 +247,15 @@ function linhaDoHistorico(h, ambientes) {
 
 let retrato = null;
 let desenhado = '';
+/** Desde quando a esteira não responde (duas vezes seguidas): a tela não pode passar por verdade o que é antigo. */
+let semResposta = null;
+let faltas = 0;
 function desenhar() {
   const g = retrato;
   const aberto = document.querySelector('.menu[open]')?.dataset.menu;
   document.title = g.ambientes.some((a) => a.trabalho) ? 'Publicando… · Envios' : 'Envios · Ortus';
   raiz.replaceChildren(e('div', { class: 'pagina' },
+    semResposta && e('p', { class: 'recado ruim faixa', role: 'alert' }, `Sem resposta desde ${naHora(semResposta)}. O que aparece aqui embaixo pode ter mudado.`),
     e('div', { class: 'topo' }, e('img', { src: '/marca.svg', alt: '' }), e('h1', {}, 'Envios'),
       e('div', { class: 'pessoa' }, e('span', {}, g.pessoa), e('button', { class: 'texto suave', onclick: async () => { await pedir('sair', {}).catch(() => null); entrar(); } }, 'Sair'))),
     g.github.erro && e('p', { class: 'recado ruim faixa' }, `Sem falar com o GitHub desde ${naHora(g.github.erro)}. Push novo não publica até ele voltar; voltar versão continua funcionando.`),
@@ -262,23 +274,26 @@ async function atualizar(ja = false) {
   if (ja || !document.hidden) {
     try {
       retrato = await pedir('estado');
+      semResposta = null; faltas = 0;
       const texto = JSON.stringify(retrato);
       if (texto !== desenhado || Date.now() - (atualizar.em ?? 0) > 60_000) { desenhar(); desenhado = texto; atualizar.em = Date.now(); }
       trabalhando = retrato.ambientes.some((a) => a.trabalho || a.situacao === 'na-fila');
     } catch (falha) {
       if (!retrato && raiz.querySelector('.entrada') === null) raiz.replaceChildren(e('div', { class: 'entrada' }, e('p', { class: 'erro' }, falha.message), e('button', { class: 'botao', onclick: () => atualizar(true) }, 'Tentar de novo')));
       if (raiz.querySelector('.entrada form')) return;
+      faltas += 1;
+      if (retrato && faltas === 2) { semResposta = new Date().toISOString(); desenhar(); desenhado = ''; }
     }
   }
   clearTimeout(relogio);
   relogio = setTimeout(atualizar, trabalhando ? 2_000 : 7_000);
 }
-setInterval(() => { for (const t of document.querySelectorAll('time[data-desde]')) t.textContent = duracao(t.dataset.desde, new Date()); }, 1000);
+setInterval(() => { if (semResposta) return; for (const t of document.querySelectorAll('time[data-desde]')) t.textContent = duracao(t.dataset.desde, new Date()); }, 1000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && retrato) void atualizar(true); });
 
 function entrar() {
   clearTimeout(relogio);
-  retrato = null; desenhado = '';
+  retrato = null; desenhado = ''; semResposta = null; faltas = 0;
   if (janela.open) janela.close();
   if (raiz.querySelector('.entrada form')) return;
   const erro = e('p', { class: 'erro', role: 'alert', hidden: true });

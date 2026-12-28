@@ -175,7 +175,10 @@ apagar_banco() { runuser -u postgres -- dropdb --if-exists --force "$BANCO"; }
 
 banco() {
   passo "banco"
-  if [[ "$DO_ZERO" == 1 ]]; then systemctl stop "$S-api" 2>/dev/null || true; apagar_banco 2>/dev/null; fi
+  if [[ "$DO_ZERO" == 1 ]]; then
+    systemctl stop "$S-api" 2>/dev/null || true
+    apagar_banco || { systemctl start "$S-api" 2>/dev/null || true; morrer "não consegui apagar o banco $BANCO. Ele continua como estava"; }
+  fi
   if ! existe_banco; then
     criar_banco
     if ! do_dono scripts/instalar-banco.mjs --so-montar "--banco=$BANCO" || { [[ "$EXEMPLO" == 1 ]] && ! semear; }; then
@@ -218,9 +221,9 @@ trocar() {
   local anterior; anterior="$(readlink -f "$RAIZ/atual" 2>/dev/null || true)"; [[ -d "$anterior/ortus" ]] || anterior=""
   if ! por_no_ar "$NOVA"; then
     queixa "$S-api" "$S-site"
-    if [[ -n "$anterior" ]] && por_no_ar "$anterior"; then morrer "a versão $VERSAO não respondeu: voltei para $(basename "$anterior"), que está no ar"; fi
-    desligar
-    morrer "a versão $VERSAO não respondeu${anterior:+, nem a anterior}. Está tudo desligado: veja journalctl -u $S-api -u $S-site"
+    [[ -n "$anterior" ]] || { desligar; morrer "a versão $VERSAO não respondeu, e está desligada: veja journalctl -u $S-api -u $S-site"; }
+    por_no_ar "$anterior" || { insistir; morrer "a versão $VERSAO não respondeu, nem a $(basename "$anterior"), que estava no ar e fica tentando subir. Veja o banco e a memória: journalctl -u $S-api -u $S-site"; }
+    morrer "a versão $VERSAO não respondeu: voltei para $(basename "$anterior"), que está no ar"
   fi
   anotar_publicada "$NOVA"
   systemctl enable --quiet "$S-api" "$S-site"; [[ "$EXEMPLO" != 1 ]] || systemctl enable --quiet "$S-mentira"
@@ -232,13 +235,26 @@ trocar() {
 frente() { # `refazer` = escreve de novo, mesmo que já exista
   passo "Nginx"
   local conf="/etc/nginx/sites-available/$S"
-  if [[ -e "$conf" && "${1:-}" != refazer ]]; then
+  # Portas novas em sistemas/$S.conf: sem refazer, o Nginx mandaria todo mundo para onde não há ninguém.
+  if [[ -e "$conf" && "${1:-}" != refazer ]] && grep -qF "127.0.0.1:$PORTA_SITE;" "$conf" && grep -qF "127.0.0.1:$PORTA_API;" "$conf"; then
     # Só quando o modelo muda é que alguém precisa olhar: pode haver ajuste feito à mão no que está lá.
     nginx_deste_sistema | cmp -s - "$conf" || echo "$conf não é igual ao modelo. Para refazer: publicar.sh $S --so-nginx"
     return
   fi
-  certificado "$DOMINIO" || { echo "ainda não deu para tirar o certificado de $DOMINIO (o endereço aponta para esta máquina?). Depois: publicar.sh $S --so-nginx"; return; }
+  # shellcheck disable=SC2086  # são vários nomes
+  certificado "$DOMINIO" $OUTROS_DOMINIOS || { echo "ainda não deu para tirar o certificado de $DOMINIO (o endereço aponta para esta máquina?). Depois: publicar.sh $S --so-nginx"; return; }
   nginx_deste_sistema | por_no_nginx "$S"
+}
+
+# Quem usa chega pelo Nginx: é por ele que se confere, no fim.
+conferir() {
+  tem_certificado "$DOMINIO" || return 0
+  local i por=(curl -fsS --max-time 15 --resolve "$DOMINIO:443:127.0.0.1")
+  for i in 1 2 3 4 5; do
+    { "${por[@]}" "https://$DOMINIO/api/saude/viva" | grep -F "+${VERSAO%%.*}\"" && "${por[@]}" "https://$DOMINIO/login"; } > /dev/null 2>&1 && return 0
+    sleep 1
+  done
+  morrer "a versão $VERSAO subiu, mas https://$DOMINIO não chega nela. Veja o Nginx, ou refaça: publicar.sh $S --so-nginx"
 }
 
 # Ficam as que estão no ar em algum ambiente, as últimas de cada um, para voltar, e as compiladas agora há pouco.
@@ -255,7 +271,7 @@ arrumar() {
   find "$RAIZ/estaticos" -type f -links 1 -mtime +30 -delete 2>/dev/null || true
 }
 
-if [[ "$SO_NGINX" == 1 ]]; then frente refazer; exit 0; fi
+if [[ "$SO_NGINX" == 1 ]]; then frente refazer; exit; fi
 
 preparar
 variaveis
@@ -266,6 +282,7 @@ banco
 experimentar
 trocar
 frente
+conferir
 arrumar
 passo "pronto"
 echo "https://$DOMINIO  versão $VERSAO"

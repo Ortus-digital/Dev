@@ -9,13 +9,14 @@ DEPLOY="$(cd "$(dirname "$0")" && pwd -P)"
 source "$DEPLOY/comum.sh"
 cd /; so_neste
 atual="$(readlink -f "$RAIZ/atual")"
-guardadas() { cut -d' ' -f1 "$RAIZ/publicadas" 2>/dev/null | grep -vxF "$(basename "$atual")" | while IFS= read -r v; do [[ ! -e "$VERSOES/$v/pronta" ]] || echo "$v"; done; }
-V="${2:-$(guardadas | tail -1)}"
-guardadas | grep -qxF -- "$V" || { echo "Diga para qual versão. Guardadas, da mais nova para a mais velha:" >&2; guardadas | tac >&2; exit 1; }
+guardadas="$(while read -r v _; do [[ "$v" == "$(basename "$atual")" || ! -e "$VERSOES/$v/pronta" ]] || echo "$v"; done < <(cat "$RAIZ/publicadas" 2>/dev/null))"
+[[ -n "$guardadas" ]] || morrer "não há outra versão guardada em $S para voltar"
+V="${2:-$(tail -n 1 <<< "$guardadas")}"
+grep -qxF -- "$V" <<< "$guardadas" || morrer "a versão \"$V\" não está guardada em $S. Estão, da mais nova para a mais velha: $(tac <<< "$guardadas" | tr '\n' ' ')"
 passo "voltar para $V"
 if ! por_no_ar "$VERSOES/$V"; then
   por_no_ar "$atual" && morrer "a $V não respondeu: continua no ar a $(basename "$atual")"
-  desligar; morrer "nem a $V nem a $(basename "$atual") responderam: veja journalctl -u $S-api -u $S-site"
+  insistir; morrer "nem a $V nem a $(basename "$atual"), que estava no ar, responderam. Ela fica tentando subir. Veja o banco e a memória: journalctl -u $S-api -u $S-site"
 fi
-anotar_publicada "$VERSOES/$V"
+anotar_publicada "$VERSOES/$V" "$atual"
 echo "no ar: $V (antes: $(basename "$atual"))"

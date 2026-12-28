@@ -13,10 +13,11 @@ OUTROS_DOMINIOS=""; PROVISORIO=""; PORTA_MENTIRA=""; EXEMPLO=0; GUARDAR=3
 source "$DEPLOY/sistemas/$S.conf"
 RAIZ=/opt/$S; ETC=/etc/$S; DADOS=/var/lib/$S; NOME="${S//-/_}"; MODELOS="$DEPLOY/modelos"
 VERSOES="$ESTEIRA/versoes"; REPO="$ESTEIRA/repo.git"
-# O endereço definitivo vale quando já tem certificado. Até lá, o provisório.
 tem_certificado() { [[ -e "/etc/letsencrypt/live/$1/fullchain.pem" ]]; }
+# O endereço que vale é o que o Nginx atende. Na primeira vez, o definitivo, se já tem certificado; senão, o provisório.
+atende() { sed -nE 's/^[[:space:]]*server_name[[:space:]]+(.*);.*/ \1 /p' "/etc/nginx/sites-available/$S" 2>/dev/null | grep -F " $1 " > /dev/null; }
 DEFINITIVO="$DOMINIO"
-[[ -z "$PROVISORIO" ]] || tem_certificado "$DEFINITIVO" || DOMINIO="$PROVISORIO"
+if [[ -n "$PROVISORIO" ]] && ! atende "$DEFINITIVO" && { atende "$PROVISORIO" || ! tem_certificado "$DEFINITIVO"; }; then DOMINIO="$PROVISORIO"; fi
 
 passo() { printf '\n== %s\n' "$*"; }
 morrer() { echo "PAREI: $*" >&2; exit 1; }
@@ -86,7 +87,7 @@ no_ar() { # endereço, segundos
 
 # A API que responde é a desta versão? O nome da pasta é o commit, às vezes com a receita da compilação depois do ponto.
 responde() { # porta, versão
-  curl -fsS --max-time 8 "http://127.0.0.1:$1/api/saude/viva" 2>/dev/null | grep -qF "+${2%%.*}\""
+  curl -fsS --max-time 8 "http://127.0.0.1:$1/api/saude/viva" 2>/dev/null | grep -F "+${2%%.*}\"" > /dev/null
 }
 
 # Reinicia e confere que quem responde é a versão pedida: se o systemd recusasse a unidade, o processo velho seguiria
@@ -109,18 +110,24 @@ por_no_ar() { # pasta da versão
   systemctl try-restart "$S-whatsapp.service" 2>/dev/null || true  # só onde ele foi instalado (docs/WHATSAPP.md)
 }
 
-# O que não sobe não fica tentando para sempre, gastando a máquina dos outros sistemas.
+# Nem a nova nem a de antes responderam: o defeito não é da versão (o banco caiu, faltou memória). A de antes já funcionou, então
+# fica tentando subir, com intervalos cada vez maiores (modelos/site.service), e volta sozinha quando o resto voltar.
+insistir() { systemctl restart "$S-api" "$S-site" 2>/dev/null || true; }
+# Sem versão anterior não há por que tentar: seria gastar a máquina dos outros sistemas.
 desligar() { systemctl stop "$S-site" "$S-api" 2>/dev/null || true; }
 
-# As que já foram ao ar neste ambiente, da mais antiga para a mais nova: é para uma delas que se volta.
-anotar_publicada() {
-  local v; v="$(basename "$1")"; touch "$RAIZ/publicadas"
-  { awk -v v="$v" '$1 != v' "$RAIZ/publicadas"; echo "$v $(date +%s)"; } > "$RAIZ/publicadas.novo" && mv "$RAIZ/publicadas.novo" "$RAIZ/publicadas"
+# As que já foram ao ar neste ambiente, uma por linha: versão e quando. É para uma delas que se volta, da última para a primeira.
+# A que alguém abandonou vai para o começo: voltar outra vez não pode trazer o defeito de novo.
+anotar_publicada() { # pasta da versão, pasta da que foi abandonada
+  local v ruim=""; v="$(basename "$1")"; [[ -z "${2:-}" ]] || ruim="$(basename "$2")"; touch "$RAIZ/publicadas"
+  { awk -v r="$ruim" '$1 == r' "$RAIZ/publicadas"; awk -v v="$v" -v r="$ruim" '$1 != v && $1 != r' "$RAIZ/publicadas"; echo "$v $(date +%s)"; } > "$RAIZ/publicadas.novo"
+  mv "$RAIZ/publicadas.novo" "$RAIZ/publicadas"
 }
 
 # ------------------------------------------------------------------ Nginx e certificado
-certificado() { # domínio
-  tem_certificado "$1" || certbot certonly --webroot -w /var/www/html -d "$1" --non-interactive --agree-tos --quiet --deploy-hook "systemctl reload nginx"
+certificado() { # domínio, outros nomes do mesmo site…
+  local d nomes=(); for d in "$@"; do nomes+=(-d "$d"); done
+  tem_certificado "$1" || certbot certonly --webroot -w /var/www/html --cert-name "$1" "${nomes[@]}" --non-interactive --agree-tos --quiet --deploy-hook "systemctl reload nginx"
 }
 
 nginx_deste_sistema() {

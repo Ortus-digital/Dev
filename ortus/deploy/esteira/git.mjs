@@ -30,12 +30,36 @@ export function criarGit({ rodar, enderecos, enderecoDeEnvio }) {
   const lista = async (maximo, ...argumentos) => ler(await git('log', `--format=${FORMATO}`, `-n${maximo}`, ...argumentos));
 
   /**
+   * Até onde da origem o destino já foi, pelo conteúdo. Serve quando os históricos se separaram sem ninguém mudar nada lá: um
+   * pull request juntado no GitHub, por exemplo, põe no destino um commit que a origem não tem, com o mesmo conteúdo.
+   *
+   * Os estados por que o destino passou têm de aparecer na origem, e na mesma ordem. Se um deles não aparece, alguém mexeu
+   * direto lá; se aparece fora de ordem, alguém desfez uma mudança lá. Nos dois casos devolve null: levar apagaria isso.
+   */
+  async function atePor(a, b, base) {
+    const linhas = async (...argumentos) => (await git('log', ...argumentos)).split('\n').filter(Boolean).map((l) => l.split(' '));
+    const [daOrigem, daBase, doDestino, nela] = await Promise.all([
+      linhas('--topo-order', '--reverse', '--format=%H %T', '-n2000', `${base}..${a}`), linhas('--format=%H %T', '-n1', base),
+      linhas('--first-parent', '--format=%H %T %P', '-n500', b, `^${base}`), git('rev-list', '-n5000', a),
+    ]);
+    const estados = [...daBase, ...daOrigem];
+    const naOrigem = new Set(nela.split('\n'));
+    // Do mais novo ao mais velho, até a junção que já trouxe a origem para cá: o que veio antes dela está resolvido.
+    const juncao = doDestino.findIndex(([, , , ...outros]) => outros.some((p) => naOrigem.has(p)));
+    let onde = 0;
+    for (const [, arvore] of doDestino.slice(0, juncao < 0 ? undefined : juncao + 1).reverse()) {
+      onde = estados.findIndex(([, outra], n) => n >= onde && outra === arvore);
+      if (onde < 0) return null;
+    }
+    return estados[onde][0];
+  }
+
+  /**
    * O que um ramo tem que o outro ainda não tem.
    *
    *   igual      não há o que levar;
    *   direto     o destino só avança até onde a origem está;
-   *   juntar     os históricos se separaram, mas o conteúdo do destino já passou inteiro pela origem (alguém mandou por um
-   *              pull request no GitHub, por exemplo): um commit de junção resolve, sem perder nada;
+   *   juntar     os históricos se separaram, mas não o conteúdo (atePor): um commit de junção resolve, sem perder nada;
    *   separados  o destino tem mudança que a origem não conhece. Levar agora a apagaria: ela precisa vir antes.
    */
   async function relacao(de, para) {
@@ -43,19 +67,21 @@ export function criarGit({ rodar, enderecos, enderecoDeEnvio }) {
     const vazia = { de: a, para: b, modo: 'igual', envios: [], total: 0, migrations: [], proprios: [] };
     const proprios = () => lista(30, '--no-merges', `${a}..${b}`);
     if (a === b) return vazia;
-    if (await dentroDe(a, b)) return { ...vazia, proprios: await proprios() };
+    if (await dentroDe(a, b)) return await responde('diff', '--quiet', a, b) ? vazia : { ...vazia, proprios: await proprios() };
     let base = b;
     let modo = 'direto';
     if (!(await dentroDe(b, a))) {
-      const arvore = await git('rev-parse', `${b}^{tree}`);
-      const igual = (await git('log', '--format=%H %T', '-n2000', a)).split('\n').find((linha) => linha.endsWith(` ${arvore}`));
-      modo = igual ? 'juntar' : 'separados';
-      base = igual ? igual.slice(0, 40) : await git('merge-base', a, b);
+      // Sem nada em comum: alguém recriou uma das branches do zero.
+      const comum = await git('merge-base', a, b).catch((erro) => { if (erro.code === 1) return null; throw erro; });
+      const ate = comum && await atePor(a, b, comum);
+      modo = ate ? 'juntar' : 'separados';
+      base = ate || comum;
     }
+    const intervalo = base ? `${base}..${a}` : a;
     const [envios, total, migrations] = await Promise.all([
-      lista(60, '--no-merges', `${base}..${a}`),
-      git('rev-list', '--count', '--no-merges', `${base}..${a}`),
-      git('diff', '--name-only', '--diff-filter=AMR', base, a, '--', 'ortus/banco/migrations'),
+      lista(60, '--no-merges', intervalo),
+      git('rev-list', '--count', '--no-merges', intervalo),
+      base ? git('diff', '--name-only', '--diff-filter=AMR', base, a, '--', 'ortus/banco/migrations') : '',
     ]);
     return { ...vazia, modo, envios, total: Number(total), migrations: migrations.split('\n').filter(Boolean).map((m) => m.split('/').at(-1)), proprios: modo === 'separados' ? await proprios() : [] };
   }
@@ -64,7 +90,8 @@ export function criarGit({ rodar, enderecos, enderecoDeEnvio }) {
   const juntar = async (arvore, pais, frase, quem) => (await rodar(['commit-tree', arvore, ...pais.flatMap((p) => ['-p', p]), '-m', frase], { variaveis: autoria(quem) })).stdout.trim();
   /** Sem --force, sempre: se alguém empurrou nesse meio-tempo, o GitHub recusa. */
   const empurrar = (commit, ramo) => rodar(['push', '--quiet', enderecoDeEnvio, `${commit}:refs/heads/${ramo}`]).catch((erro) => {
-    throw new Recusa(/rejected|non-fast-forward|fetch first/.test(erro.stderr ?? '') ? `O ${ramo} mudou agora há pouco. Confira e mande de novo.`
+    throw new Recusa(/remote rejected|protected branch|GH0\d\d/i.test(erro.stderr ?? '') ? `O GitHub não deixou: o ${ramo} está protegido. Libere a chave desta máquina nas regras da branch.`
+      : /rejected|non-fast-forward|fetch first/.test(erro.stderr ?? '') ? `O ${ramo} mudou agora há pouco. Confira e mande de novo.`
       : /denied|not found|read.only|publickey/i.test(erro.stderr ?? '') ? 'O GitHub não aceitou a chave desta máquina. Confira em Settings → Deploy keys se ela existe e pode escrever.'
         : 'Não consegui enviar ao GitHub agora. Tente de novo em instantes.', 502);
   });
