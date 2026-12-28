@@ -30,6 +30,8 @@ export const diasEntre = (de, ate) => Math.round((Date.parse(`${ate}T12:00:00Z`)
 /** 0 = domingo. */
 export const diaDaSemana = (d) => new Date(`${d}T12:00:00Z`).getUTCDay();
 export const instante = (d, hora, minuto = 0) => `${d}T${String(hora).padStart(2, '0')}:${String(minuto).padStart(2, '0')}:00-03:00`;
+/** O que já aconteceu não pode ter hora à frente do relógio. */
+export const ateAgora = (quando) => (new Date(quando) > AGORA ? AGORA.toISOString() : quando);
 export const somarMeses = (d, n) => { const [a, m, x] = d.split('-').map(Number); const ultimo = new Date(Date.UTC(a, m - 1 + n + 1, 0)).getUTCDate(); return new Date(Date.UTC(a, m - 1 + n, Math.min(x, ultimo), 12)).toISOString().slice(0, 10); };
 export const primeiroDoMes = (d) => `${d.slice(0, 7)}-01`;
 export const brl = (v) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -79,6 +81,9 @@ export function criarGente(s) {
 }
 
 // ------------------------------------------------------------------- banco
+/** As datas que podem ser do futuro; as outras são de coisa que já aconteceu. */
+const PODE_SER_DEPOIS = new Set(['data_hora', 'expires_at', 'link_expira_em']);
+
 /** Grava muitas linhas de uma vez, em blocos. As colunas são as da primeira linha; o que falta numa linha vai como nulo. */
 export function criarGravador(sql) {
   const tipos = new Map();
@@ -95,6 +100,8 @@ export function criarGravador(sql) {
       const t = await tiposDe(tabela);
       const colunas = [...new Set(linhas.flatMap((l) => Object.keys(l)))];
       for (const c of colunas) if (!t.has(c)) throw new Error(`${tabela} não tem a coluna ${c}`);
+      const passadas = colunas.filter((c) => t.get(c) === 'timestamp with time zone' && !PODE_SER_DEPOIS.has(c));
+      linhas = linhas.map((l) => ({ ...l, ...Object.fromEntries(passadas.filter((c) => l[c]).map((c) => [c, ateAgora(l[c])])) }));
       for (let i = 0; i < linhas.length; i += bloco) {
         await sql(`INSERT INTO public.${tabela} (${colunas.join(', ')}) SELECT ${colunas.map((c) => `x.${c}`).join(', ')}
           FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS e(linha, ordem),

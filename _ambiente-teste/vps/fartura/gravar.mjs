@@ -12,7 +12,8 @@ export async function gravarHistorias({ grava, clinicas, pessoas, tabela, tudo, 
   for (const c of consultas.filter((x) => x.devendo)) {
     const criado = quandoFoi(c);
     const quando = somarDias(c.dia, s.int(3, 40));
-    const quitou = quando <= HOJE && s.chance(0.62);
+    // Dívida de mais de meio ano já foi resolvida.
+    const quitou = quando <= HOJE && (diasEntre(c.dia, HOJE) > 180 || s.chance(0.62));
     debitos.push({ p: c.p, clinica: c.clinica, descricao: c.nome, consulta: c, prof: c.prof, criado, valor: c.valor_final, status: quitou ? 'pago' : 'pendente', pagamento: quitou ? tudo.pagar(c.valor_final, instante(quando, 11, 20)) : null });
   }
 

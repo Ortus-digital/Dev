@@ -15,6 +15,8 @@ type Props<T extends string> = {
   size?: 'sm' | 'md';
   /** Altura e fonte de um botão h-8 text-sm, largura pelo conteúdo. */
   fit?: boolean;
+  /** Larguras iguais, mas a opção que não cabe na parte dela cresce e as outras dividem o resto: para rótulo com contador. */
+  porConteudo?: boolean;
   className?: string;
 };
 
@@ -24,6 +26,7 @@ export default function SegmentedControl<T extends string>({
   options,
   size = 'md',
   fit = false,
+  porConteudo = false,
   className = '',
 }: Props<T>) {
   const i = Math.max(0, options.findIndex((option) => option.value === value));
@@ -33,24 +36,33 @@ export default function SegmentedControl<T extends string>({
   const altura = fit || size === 'sm' ? 'h-8' : 'h-10';
   const texto = fit || size === 'md' ? 'text-sm' : 'text-xs';
 
+  const medida = fit || porConteudo;
+
   useLayoutEffect(() => {
-    if (!fit) return;
     const pai = trilho.current;
-    const el = pai?.querySelectorAll('button')[i] as HTMLElement | undefined;
-    if (!pai || !el) return;
-    setPill({ x: el.offsetLeft, w: el.offsetWidth });
-  }, [fit, i, n]);
+    if (!medida || !pai) return;
+    const medir = () => {
+      const el = pai.querySelectorAll('button')[i] as HTMLElement | undefined;
+      if (el) setPill({ x: el.offsetLeft, w: el.offsetWidth });
+    };
+    medir();
+    if (!porConteudo) return;
+    // O contador chega depois de a tela abrir, e a janela muda de tamanho.
+    const olho = new ResizeObserver(medir);
+    pai.querySelectorAll('button').forEach((botao) => olho.observe(botao));
+    return () => olho.disconnect();
+  }, [medida, porConteudo, i, n]);
 
   return (
     <div
       ref={trilho}
       className={`relative box-border ${fit ? 'inline-flex overflow-hidden p-0' : 'grid p-0.5'} ${altura} rounded-md border border-neutral-200 ${className}`}
-      style={fit ? undefined : { gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))` }}
+      style={fit ? undefined : { gridTemplateColumns: `repeat(${n}, minmax(${porConteudo ? 'max-content' : 0}, 1fr))` }}
     >
       <span
         aria-hidden
-        className={`pointer-events-none absolute rounded-[5px] bg-neutral-900 duration-200 ease-out ${fit ? 'inset-y-0 left-0 transition-[transform,width]' : 'bottom-0.5 top-0.5 left-0.5 transition-transform'}`}
-        style={fit
+        className={`pointer-events-none absolute rounded-[5px] bg-neutral-900 duration-200 ease-out ${fit ? 'inset-y-0' : 'bottom-0.5 top-0.5'} ${medida ? 'left-0 transition-[transform,width]' : 'left-0.5 transition-transform'}`}
+        style={medida
           ? { width: pill.w, transform: `translateX(${pill.x}px)` }
           : { width: `calc((100% - 0.25rem) / ${n})`, transform: `translateX(${i * 100}%)` }}
       />

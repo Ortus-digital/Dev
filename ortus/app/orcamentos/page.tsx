@@ -425,6 +425,7 @@ export default function OrcamentosPage() {
             },
           ]}
           size="md"
+          porConteudo
           className="lg:w-[25rem]"
         />
         <div className="relative min-w-0 flex-1">

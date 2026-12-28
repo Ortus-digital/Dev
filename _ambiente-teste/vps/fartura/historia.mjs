@@ -1,6 +1,6 @@
 // A história de cada paciente, montada na memória: avaliação, orçamento, tratamento, consultas, pagamentos e prontuário.
 // Uma conta fecha com a outra porque tudo sai da mesma história.
-import { HOJE, HORA_AGORA, br, brl, centavos, dia, diaDaSemana, diasEntre, instante, somarDias, somarMeses } from './base.mjs';
+import { HOJE, HORA_AGORA, ateAgora, br, brl, centavos, dia, diaDaSemana, diasEntre, instante, somarDias, somarMeses } from './base.mjs';
 import { ETAPAS, EVOLUCAO, HOF, PROCEDIMENTOS, PROTESES, PROVAS, SESSOES } from './catalogo.mjs';
 import { QUEM_FAZ } from './equipe.mjs';
 
@@ -151,7 +151,7 @@ export function criarHistorias({ s, g, clinicas, pessoas, agenda, tabela, idsPla
       },
     };
     if (s.chance(0.3) && idsPlanos[clinica].length) { p.plano = s.um(idsPlanos[clinica]); p.linha.plano_id = p.plano.id; }
-    for (const [c, chance, remedios] of CONDICOES) if (s.r() * 100 < (anos > 50 ? chance * 1.7 : anos < 18 ? chance * 0.2 : chance)) { p.ficha.condicoes.push(c); p.ficha.medicamentos.push(...remedios); }
+    for (const [c, chance, remedios] of CONDICOES) if (p.ficha.condicoes.length < 3 && s.r() * 100 < (anos > 50 ? chance * 1.7 : anos < 18 ? chance * 0.2 : chance)) { p.ficha.condicoes.push(c); p.ficha.medicamentos.push(...remedios); }
     if (anos > 30) for (const d of s.varios(DENTES.siso, s.int(0, 3))) p.ficha.odontograma[d] = { cond: 'ausente', faces: {} };
     for (const d of s.varios([...DENTES.molar, ...DENTES.pre], s.int(0, anos < 13 ? 0 : 3))) p.ficha.odontograma[d] ??= { cond: 'normal', faces: { O: 'restaurado' } };
     p.perfil = perfilDe(s, anos, sexo, clinica);
@@ -266,7 +266,7 @@ export function criarHistorias({ s, g, clinicas, pessoas, agenda, tabela, idsPla
     const quando = (d) => instante(d, s.int(9, 18), s.int(0, 59));
     const modo = o.total < 500 ? 'unico' : s.peso([['unico', 38], ['cartao', 30], ['parcelas', 32]]);
     if (modo !== 'parcelas') {
-      const pagou = s.chance(0.94);
+      const pagou = s.chance(0.94) || diasEntre(o.aprovado, HOJE) > 180;
       const quandoPagou = somarDias(o.aprovado, s.peso([[0, 70], [s.int(1, 10), 30]]));
       if (pagou && quandoPagou <= HOJE) tudo.debitos.push({ ...base, valor: o.total, status: 'pago', pagamento: pagamento(s, o.total, quando(quandoPagou), modo === 'cartao' ? 12 : 1) });
       else tudo.debitos.push({ ...base, valor: o.total, status: 'pendente', vencimento: somarDias(o.aprovado, 10) });
@@ -353,7 +353,7 @@ export function criarHistorias({ s, g, clinicas, pessoas, agenda, tabela, idsPla
       for (const angulo of s.varios(['Frontal', 'Perfil E', 'Perfil D', '45° E', '45° D'], s.int(1, 3))) {
         const id = s.uuid();
         const caminho = `pacientes/${p.id}/hof/${Date.parse(`${d}T15:00:00Z`) + s.int(1, 9999)}_${angulo.replace(/[°\s]/g, '')}.jpg`;
-        p.ficha.hof_fotos.push({ id, sessao: d, angulo, storagePath: caminho, criado_em: instante(d, 16) });
+        p.ficha.hof_fotos.push({ id, sessao: d, angulo, storagePath: caminho, criado_em: ateAgora(instante(d, 16)) });
         tudo.arquivos.push({ caminho, p, tipo: 'hof', angulo, sexo: p.sexo });
       }
     }
@@ -369,7 +369,7 @@ export function criarHistorias({ s, g, clinicas, pessoas, agenda, tabela, idsPla
   }
 
   function emitir(p, clinica, prof, tipo, d, texto) {
-    tudo.documentos.push({ p, clinica, tipo: `ortus/${tipo}`, titulo: { receita: 'Receita', atestado: 'Atestado', contrato: 'Contrato' }[tipo], dia: d, quando: instante(d, s.int(9, 18), s.int(0, 59)), prof, texto });
+    tudo.documentos.push({ p, clinica, tipo: `ortus/${tipo}`, titulo: { receita: 'Receita', atestado: 'Atestado', contrato: 'Contrato' }[tipo], dia: d, quando: ateAgora(instante(d, s.int(9, 18), s.int(0, 59))), prof, texto });
   }
 
   function contratar(o) {
