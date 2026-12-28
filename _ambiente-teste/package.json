@@ -2,11 +2,8 @@
   "name": "ortus-ambiente-teste",
   "private": true,
   "type": "module",
-  "dependencies": {
-    "@electric-sql/pglite": "^0.5.16",
-    "@electric-sql/pglite-socket": "^0.2.19"
-  },
   "devDependencies": {
+    "embedded-postgres": "16.16.0-beta.19",
     "puppeteer-core": "^26.3.0"
   }
 }

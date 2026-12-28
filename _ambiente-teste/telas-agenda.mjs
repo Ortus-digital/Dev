@@ -1,7 +1,7 @@
 // Agenda, popup de agendamento, Pacientes, Laboratório, Tarefas e Tratamentos num navegador de verdade. Cada grupo monta a
 // própria rede (clínicas, pessoas e pacientes com um começo de nome só dele) e apaga no fim: não depende de mais ninguém.
 import { sql } from './util.mjs';
-import { aparece, ate, clicar, escolherUnidade, irPara, pessoa, texto, CELULAR } from './navegador.mjs';
+import { esperar, aparece, ate, clicar, escolherUnidade, irPara, pessoa, texto, CELULAR } from './navegador.mjs';
 
 const MODELO = 'ana.admin@maissorriso.test'; // de quem vem a senha das contas daqui
 const FUSO = 'America/Sao_Paulo';
@@ -147,14 +147,20 @@ async function clicarNaLinha(p, trecho, rotulo) {
   await alvo.evaluate((el) => el.scrollIntoView({ block: 'center' }));
   await alvo.click().catch(() => alvo.evaluate((el) => el.click()));
 }
-/** Os pedidos desta página que batem com o trecho caem (como sem internet), demoram, ou chegam e só a resposta se perde. Vale até ela recarregar. */
+/**
+ * Os pedidos desta página que batem com a regra caem (como sem internet), demoram, ou chegam e só a resposta se perde. Vale até ela recarregar.
+ * A regra olha um `trecho` do endereço, a `tabela` que está sendo gravada, ou um texto do `corpo`.
+ */
 const naRede = (p, regra) => p.evaluate((r) => {
   window.__rede ??= { regras: [], original: window.fetch };
   window.__rede.regras.push(r);
   window.fetch = async (entrada, opcoes) => {
     const url = String(entrada?.url || entrada);
     const metodo = opcoes?.method || entrada?.method || 'GET';
-    const vale = window.__rede.regras.find((x) => url.includes(x.trecho) && (!x.metodo || x.metodo === metodo));
+    const corpo = typeof opcoes?.body === 'string' ? opcoes.body : '';
+    const pedido = url.endsWith('/api/dados') && corpo ? JSON.parse(corpo) : {};
+    const vale = window.__rede.regras.find((x) => (!x.trecho || url.includes(x.trecho)) && (!x.metodo || x.metodo === metodo)
+      && (!x.tabela || (pedido.tabela === x.tabela && !['select', 'count'].includes(pedido.op))) && (!x.corpo || corpo.includes(x.corpo)));
     if (vale?.cair) throw new TypeError('Failed to fetch');
     if (vale?.perde) { await window.__rede.original.call(window, entrada, opcoes); throw new TypeError('Failed to fetch'); }
     if (vale?.demora) await new Promise((seguir) => setTimeout(seguir, vale.demora));
@@ -578,17 +584,21 @@ export const grupos = {
     await novaConsulta(p, diaDaqui(2), '10:00');
     await escolher(p, 'Paciente', 'Bento Gravando', 'bento');
     await escrever(p, 'Procedimento', 'Limpeza');
-    await naRede(p, { trecho: '/agendamentos', metodo: 'POST', demora: 2500 });
+    await naRede(p, { tabela: 'agendamentos', demora: 2500 });
     await salvar(p);
     ok('gravando a consulta, Cancelar e o X ficam desligados', Boolean(await ate(async () => (await fechar()).every((x) => x === true), { tempo: 2000 })), JSON.stringify(await fechar()));
+    // O botão apaga um instante antes de a janela travar o Esc: ninguém toca nele tão depressa.
+    await esperar(200);
     await p.keyboard.press('Escape');
-    ok('e o Esc não fecha nem pergunta', (await popup(p)).includes('Paciente, horário e procedimento.') && !(await lido(p)).includes('Fechar sem salvar?'));
+    await esperar(200);
+    const depois = await lido(p);
+    ok('e o Esc não fecha nem pergunta', depois.includes('Paciente, horário e procedimento.') && !depois.includes('Fechar sem salvar?'), depois.slice(-500));
     ok('a consulta é gravada uma vez e o popup fecha', await aparece(p, 'Agendamento salvo.') && Boolean(await semPopup(p)) && (await quantas('agendamentos')) === 1);
 
     await irPara(p, '/tarefas');
     await clicar(p, 'Nova tarefa');
     await escrever(p, 'Título', 'Conferir estoque');
-    await naRede(p, { trecho: '/tarefas', metodo: 'POST', demora: 2500 });
+    await naRede(p, { tabela: 'tarefas', demora: 2500 });
     await clicar(p, 'Salvar', { seletor: '[role=dialog] button' });
     ok('na tarefa, igual', Boolean(await ate(async () => (await fechar()).every((x) => x === true), { tempo: 2000 })), JSON.stringify(await fechar()));
     ok('e ela é criada uma vez', await aparece(p, 'Tarefa criada!') && (await quantas('tarefas')) === 1);
@@ -604,7 +614,7 @@ export const grupos = {
     const p = eu.pagina;
     const quantas = async (tabela) => Number((await um(`SELECT count(*)::int AS n FROM ${tabela} WHERE clinica_id::text = $1`, [String(rede.clinica)])).n);
     const falhar = async (tabela) => {
-      await naRede(p, { trecho: `/rest/v1/${tabela}`, metodo: 'POST', perde: true });
+      await naRede(p, { tabela, perde: true });
       await salvar(p);
       const aviso = () => p.evaluate(() => [...document.querySelectorAll('[role=alertdialog]')].map((d) => d.innerText).join(' | '));
       if (!(await ate(async () => /\bOK\s*$/.test(await aviso()), { tempo: 20000 }))) throw new Error(`a tela não disse que falhou: ${await aviso() || (await popup(p)).slice(0, 500)}`);
@@ -757,7 +767,8 @@ export const grupos = {
     await irPara(p, '/proteses');
     await aparece(p, 'Finalizado / Entregue');
     await clicar(p, 'Novo pedido', { seletor: 'button' });
-    await p.evaluate(() => [...document.querySelectorAll('[role=dialog] button')].find((b) => b.innerText.includes('Buscar paciente')).click());
+    // A janela chega em pedaços: sem esperar o botão, a prova tropeçava nela de vez em quando.
+    await ate(async () => p.evaluate(() => { const b = [...document.querySelectorAll('[role=dialog] button')].find((x) => x.innerText.includes('Buscar paciente')); b?.click(); return Boolean(b); }));
     await ate(async () => p.evaluate(() => { const b = [...document.querySelectorAll('[role=listbox] button')].find((x) => x.innerText.includes('Ivo Ponte')); b?.click(); return Boolean(b); }));
     await clicar(p, 'Fixa', { exato: false, seletor: '[role=dialog] button' });
     await clicar(p, 'Protocolo', { seletor: '[role=dialog] button' });
@@ -849,7 +860,7 @@ export const grupos = {
     await aparece(p, 'Senha 002');
     ok('chamar de novo a mesma consulta repete o número', Boolean(await ate(async () => { const l = (await senhas()).filter((s) => Number(s.agendamento_id) === consulta); return l.length === 2 && l.every((s) => Number(s.senha) === 2); })), JSON.stringify(await senhas()));
 
-    await naRede(p, { trecho: '/rest/v1/chamadas', metodo: 'POST', cair: true });
+    await naRede(p, { trecho: '/api/chamadas', metodo: 'POST', cair: true });
     await clicar(p, 'OK');
     await clicar(p, 'Chamar', { seletor: '[role=dialog] button' });
     ok('sem conexão, a frase é para pessoas', await aparece(p, 'Sem conexão com o servidor.') && !(await lido(p)).includes('Failed to fetch'), (await lido(p)).slice(-300));
@@ -866,7 +877,7 @@ export const grupos = {
     const salvarLigado = () => p.evaluate(() => { const b = [...document.querySelectorAll('button')].find((x) => x.innerText.trim() === 'Salvar' && x.getBoundingClientRect().width > 0); return b ? !b.disabled : false; });
     await irPara(p, '/configuracoes');
     await clicar(p, 'Geral', { exato: false, seletor: 'button' });
-    await naRede(p, { trecho: 'chave=eq.chamada_tv', cair: true });
+    await naRede(p, { corpo: 'chamada_tv', cair: true });
     await clicar(p, 'Chamada na TV', { exato: false, seletor: 'button' });
     ok('a leitura que falha avisa e não mostra o padrão', await aparece(p, 'Tentar de novo') && !(await lido(p)).includes('Consultório 1'), (await lido(p)).slice(0, 900));
     ok('nem deixa salvar', (await salvarLigado()) === false);

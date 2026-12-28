@@ -1,6 +1,6 @@
 // A atualização de um banco que não nasceu aqui, como o de produção.
 //
-// As tabelas-base foram criadas no painel do Supabase, alguém pode ter criado regra de acesso à mão, e já houve
+// As tabelas-base foram criadas à mão, no painel de antes; alguém pode ter criado regra de acesso à mão, e já houve
 // passo a passo que mandava repetir migration antiga. Este teste monta bancos assim até a 20261203, com dados,
 // atualiza pelo comando de verdade (npm run db:pendentes -- --aplicar) e confere:
 //   1. cada tipo de coluna que a conferência (npm run db:conferir) aceita passa nas duas suítes, e o que ela não
@@ -17,12 +17,11 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { COLUNAS_BASE, conferir } from '../ortus/scripts/conferir-antes.mjs';
-import { aplicarMigration, conectar, enderecoLocal, filaDeMigrations, PRIMEIRA_NOVA, refazerBanco } from './montar-postgres.mjs';
+import { aplicarMigration, conectar, enderecoLocal, filaDeMigrations, PRIMEIRA_NOVA, refazerBanco, TABELAS_BASE as BASE } from './montar-postgres.mjs';
 import { semear } from './seed.mjs';
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
 const APP = path.join(AQUI, '..', 'ortus');
-const BASE = fs.readFileSync(path.join(AQUI, 'base.sql'), 'utf8');
 const ULTIMA_ANTIGA = '20261203';
 let alvo;
 try {

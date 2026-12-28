@@ -1,34 +1,39 @@
-// Ambiente local de teste do Ortus: imita o Supabase (auth, dados, storage),
-// o R2 (S3), a Resend e o provedor de pagamento, tudo em 127.0.0.1.
+// Ambiente local de teste do Ortus. Sobe tudo o que o site precisa, em 127.0.0.1:
 //
-//   node servidor.mjs            sobe tudo (HTTP :54321, Postgres :54322)
+//   node servidor.mjs
 //
+//   - o Postgres (postgres.mjs), com o banco refeito e as contas de exemplo;
+//   - a API de verdade (../ortus/api, já compilada com `npm run build`), ligada a ele;
+//   - e imita só o que é de fora: a Resend, o R2 (S3), o provedor de pagamento e o Google.
+//
+// Variáveis: PORTA (54321), PORTA_API (3510), BANCO (ortus), SEM_API=1 (só os de mentira).
 // Nada daqui toca serviço externo nem o banco de produção.
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { abrirBanco } from './banco.mjs';
-import { Rest, respostaDeErro } from './rest.mjs';
-import { CHAVE_ANON, CHAVE_SERVICO, tokenDeUsuario, verificar } from './jwt.mjs';
+import { pg, refazer, subir, urlDaApi, urlDeTeste } from './postgres.mjs';
 import { semear, USUARIOS } from './seed.mjs';
 import { criarProvedorFalso } from './provedor.mjs';
 import { criarGoogleFalso } from './google.mjs';
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
+const PASTA_API = path.join(AQUI, '..', 'ortus', 'api');
 const PORTA = Number(process.env.PORTA || 54321);
-const PORTA_PG = Number(process.env.PORTA_PG || 54322);
+const PORTA_API = Number(process.env.PORTA_API || 3510);
+const BANCO = process.env.BANCO || 'ortus';
+const SEM_API = process.env.SEM_API === '1';
 // Endereço que sai nos links (e-mail, tela de pagamento). Na demonstração
 // pública é o https do proxy; o servidor continua escutando só em 127.0.0.1.
 const BASE = (process.env.BASE_PUBLICA || `http://127.0.0.1:${PORTA}`).replace(/\/$/, '');
 // Demonstração pública (DEMO_PUBLICA=1): sem SQL aberto nem controles de teste,
-// caixa de e-mails só para leitura, memória com teto.
+// caixa de e-mails só para leitura, memória com teto. O banco e a API dela são outros serviços da VM.
 const DEMO = process.env.DEMO_PUBLICA === '1';
-// Os valores fixos do ambiente local (segredo do JWT, senha das contas de
-// exemplo) estão no repositório: a demonstração pública não sobe sem os dela.
 if (DEMO) {
-  const faltam = ['SEGREDO_JWT', 'SENHA_DEMO', 'S3_CHAVE_DEMO', 'S3_SEGREDO_DEMO'].filter((v) => !String(process.env[v] || '').trim());
+  const faltam = ['S3_CHAVE_DEMO', 'S3_SEGREDO_DEMO'].filter((v) => !String(process.env[v] || '').trim());
   if (faltam.length) {
     console.error(`DEMO_PUBLICA=1 exige ${faltam.join(', ')} no ambiente: os valores locais são públicos.`);
     process.exit(1);
@@ -37,56 +42,18 @@ if (DEMO) {
 const APP_URL = (process.env.APP_URL || 'http://localhost:3000').replace(/\/$/, '');
 const LIMITE_OBJETOS = Number(process.env.LIMITE_OBJETOS_MB || 200) * 1024 * 1024;
 
-const { db, erros } = await abrirBanco({ silencioso: true, ate: process.env.ATE || null });
-if (erros.length) {
-  console.error('Migrations com erro:', erros);
-  process.exit(1);
+/** SQL direto como superusuário (semente e utilitários de teste). Na demonstração não existe. */
+let banco = null;
+async function sql(texto, params = []) {
+  const r = await banco.query(texto, params);
+  return { rows: r.rows ?? [], affectedRows: r.rowCount ?? 0 };
 }
-
-// SQL extra do ambiente (migrations novas em teste entram pela pasta do projeto).
-// ---------------------------------------------------------------------------
-// Exclusão mútua: o PGlite atende uma conexão; cada requisição vira uma
-// transação com o papel e as claims aplicados, como faz o PostgREST.
-// ---------------------------------------------------------------------------
-let fila = Promise.resolve();
-function exclusivo(fn) {
-  const p = fila.then(fn, fn);
-  fila = p.catch(() => undefined);
-  return p;
-}
-
-function executar(claims, fn) {
-  return exclusivo(async () => {
-    const papel = claims?.role === 'service_role' ? 'service_role' : claims?.role === 'authenticated' ? 'authenticated' : 'anon';
-    await db.exec('BEGIN');
-    try {
-      await db.exec(`SET LOCAL ROLE ${papel}`);
-      await db.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify(claims || {})]);
-      const r = await fn(db);
-      await db.exec('COMMIT');
-      return r;
-    } catch (e) {
-      await db.exec('ROLLBACK').catch(() => undefined);
-      throw e;
-    }
-  });
-}
-
-/** SQL direto como dono do banco (semente, auth, utilitários de teste). */
-function sql(texto, params = []) {
-  return exclusivo(() => db.query(texto, params));
-}
-
-const rest = new Rest(executar);
-await exclusivo(() => rest.carregarCatalogo(db));
 
 // ---------------------------------------------------------------------------
 // Estado em memória dos serviços falsos
 // ---------------------------------------------------------------------------
 const estado = {
-  emails: [],            // caixa de saída (Resend + e-mails do Auth)
-  refresh: new Map(),    // refresh_token -> user_id
-  convites: new Map(),   // token de verificação -> { user_id, tipo, redirect }
+  emails: [],            // caixa de saída da Resend
   objetos: new Map(),    // `${bucket}/${chave}` -> { bytes, contentType }
   falharResend: null,    // { modo, cabem } quando ligada (ver resendBarrado)
   requisicoes: [],
@@ -100,58 +67,6 @@ function guardarEmail(mensagem) {
   if (DEMO && estado.emails.length > 500) estado.emails.splice(0, estado.emails.length - 500);
 }
 
-/** Como a lista de URLs permitidas do GoTrue: na demonstração, o link só volta para o próprio app. */
-function destinoPermitido(destino) {
-  if (!DEMO) return destino;
-  try {
-    const u = new URL(destino);
-    if (u.origin === new URL(APP_URL).origin) return u.toString();
-  } catch { /* cai no endereço do app */ }
-  return `${APP_URL}/`;
-}
-
-function hashSenha(senha) {
-  return crypto.createHash('sha256').update(`ortus-local:${senha}`).digest('hex');
-}
-
-function usuarioPublico(u) {
-  return {
-    id: u.id,
-    aud: 'authenticated',
-    role: 'authenticated',
-    email: u.email,
-    email_confirmed_at: u.email_confirmed_at,
-    confirmed_at: u.email_confirmed_at,
-    last_sign_in_at: u.last_sign_in_at,
-    app_metadata: { provider: 'email', providers: ['email'], ...(u.raw_app_meta_data || {}) },
-    user_metadata: u.raw_user_meta_data || {},
-    identities: [],
-    created_at: u.created_at,
-    updated_at: u.updated_at,
-  };
-}
-
-function sessao(u) {
-  const refresh = crypto.randomBytes(24).toString('base64url');
-  estado.refresh.set(refresh, u.id);
-  const agora = Math.floor(Date.now() / 1000);
-  return {
-    access_token: tokenDeUsuario(u),
-    token_type: 'bearer',
-    expires_in: 3600,
-    expires_at: agora + 3600,
-    refresh_token: refresh,
-    user: usuarioPublico(u),
-  };
-}
-
-async function usuarioPorId(id) {
-  return (await sql('SELECT * FROM auth.users WHERE id = $1', [id])).rows[0] || null;
-}
-async function usuarioPorEmail(email) {
-  return (await sql('SELECT * FROM auth.users WHERE lower(email) = lower($1)', [email])).rows[0] || null;
-}
-
 function ler(req) {
   return new Promise((resolve, reject) => {
     const partes = [];
@@ -159,13 +74,6 @@ function ler(req) {
     req.on('end', () => resolve(Buffer.concat(partes)));
     req.on('error', reject);
   });
-}
-
-function claimsDe(req) {
-  const auth = String(req.headers.authorization || '');
-  const token = auth.startsWith('Bearer ') ? auth.slice(7) : String(req.headers.apikey || '');
-  const payload = verificar(token);
-  return { token, payload };
 }
 
 function json(res, status, corpo, extra = {}) {
@@ -182,204 +90,8 @@ const CORS = {
 };
 
 // ---------------------------------------------------------------------------
-// Auth (GoTrue)
+// S3 (R2)
 // ---------------------------------------------------------------------------
-async function auth(req, res, url, corpoBruto) {
-  const caminho = url.pathname.replace(/^\/auth\/v1/, '');
-  const corpo = corpoBruto.length ? JSON.parse(corpoBruto.toString('utf8') || '{}') : {};
-  const { payload } = claimsDe(req);
-  const ehServico = payload?.role === 'service_role';
-
-  if (caminho === '/token' && url.searchParams.get('grant_type') === 'password') {
-    const u = await usuarioPorEmail(corpo.email || '');
-    if (!u || u.encrypted_password !== hashSenha(corpo.password || '')) {
-      return json(res, 400, { code: 400, error_code: 'invalid_credentials', msg: 'Invalid login credentials' });
-    }
-    if (!u.email_confirmed_at) return json(res, 400, { code: 400, error_code: 'email_not_confirmed', msg: 'Email not confirmed' });
-    await sql('UPDATE auth.users SET last_sign_in_at = now() WHERE id = $1', [u.id]);
-    return json(res, 200, sessao(u));
-  }
-  if (caminho === '/token' && url.searchParams.get('grant_type') === 'refresh_token') {
-    const id = estado.refresh.get(corpo.refresh_token || '');
-    const u = id ? await usuarioPorId(id) : null;
-    if (!u) return json(res, 400, { code: 400, error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token: Refresh Token Not Found' });
-    estado.refresh.delete(corpo.refresh_token);
-    return json(res, 200, sessao(u));
-  }
-  if (caminho === '/logout') return json(res, 204, null);
-
-  if (caminho === '/user' && req.method === 'GET') {
-    if (payload?.role !== 'authenticated') return json(res, 401, { code: 401, error_code: 'bad_jwt', msg: 'invalid JWT' });
-    const u = await usuarioPorId(payload.sub);
-    if (!u) return json(res, 403, { code: 403, error_code: 'user_not_found', msg: 'User from sub claim in JWT does not exist' });
-    return json(res, 200, usuarioPublico(u));
-  }
-  if (caminho === '/user' && req.method === 'PUT') {
-    if (payload?.role !== 'authenticated') return json(res, 401, { code: 401, msg: 'invalid JWT' });
-    if (corpo.password) {
-      if (String(corpo.password).length < 6) return json(res, 422, { code: 422, error_code: 'weak_password', msg: 'Password should be at least 6 characters.' });
-      await sql('UPDATE auth.users SET encrypted_password = $2, updated_at = now() WHERE id = $1', [payload.sub, hashSenha(corpo.password)]);
-    }
-    if (corpo.data) await sql('UPDATE auth.users SET raw_user_meta_data = raw_user_meta_data || $2::jsonb WHERE id = $1', [payload.sub, JSON.stringify(corpo.data)]);
-    return json(res, 200, usuarioPublico(await usuarioPorId(payload.sub)));
-  }
-  if (caminho === '/recover') {
-    const u = await usuarioPorEmail(corpo.email || '');
-    if (u) {
-      const token = crypto.randomBytes(16).toString('hex');
-      estado.convites.set(token, { user_id: u.id, tipo: 'recovery', redirect: url.searchParams.get('redirect_to') || '' });
-      guardarEmail({ origem: 'supabase-auth', tipo: 'recovery', to: [u.email], subject: 'Redefinir senha', link: `${BASE}/auth/v1/verify?token=${token}&type=recovery`, em: new Date().toISOString() });
-    }
-    return json(res, 200, {});
-  }
-  if (caminho === '/verify' && req.method === 'POST') {
-    // supabase.auth.verifyOtp({ token_hash, type }) — o link de e-mail aberto dentro do próprio app.
-    const token = corpo.token_hash || corpo.token || '';
-    const reg = estado.convites.get(token);
-    if (!reg || (corpo.type && reg.tipo !== corpo.type)) {
-      return json(res, 403, { code: 403, error_code: 'otp_expired', msg: 'Email link is invalid or has expired' });
-    }
-    estado.convites.delete(token);
-    await sql('UPDATE auth.users SET email_confirmed_at = coalesce(email_confirmed_at, now()), last_sign_in_at = now() WHERE id = $1', [reg.user_id]);
-    return json(res, 200, sessao(await usuarioPorId(reg.user_id)));
-  }
-  if (caminho === '/verify' && req.method === 'GET') {
-    const token = url.searchParams.get('token') || '';
-    const reg = estado.convites.get(token);
-    const destino = destinoPermitido(url.searchParams.get('redirect_to') || reg?.redirect || `${APP_URL}/`);
-    if (!reg) {
-      res.writeHead(303, { location: `${destino}#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired` });
-      return res.end();
-    }
-    estado.convites.delete(token);
-    await sql('UPDATE auth.users SET email_confirmed_at = coalesce(email_confirmed_at, now()), last_sign_in_at = now() WHERE id = $1', [reg.user_id]);
-    const s = sessao(await usuarioPorId(reg.user_id));
-    const hash = new URLSearchParams({
-      access_token: s.access_token, refresh_token: s.refresh_token, expires_in: '3600',
-      expires_at: String(s.expires_at), token_type: 'bearer', type: reg.tipo,
-    });
-    res.writeHead(303, { location: `${destino}#${hash.toString()}` });
-    return res.end();
-  }
-
-  // ----- rotas administrativas (service role) -----
-  if (caminho === '/invite' && req.method === 'POST') {
-    if (!ehServico) return json(res, 401, { code: 401, msg: 'not admin' });
-    if (await usuarioPorEmail(corpo.email || '')) {
-      return json(res, 422, { code: 422, error_code: 'email_exists', msg: 'A user with this email address has already been registered' });
-    }
-    const novo = (await sql(
-      `INSERT INTO auth.users (email, encrypted_password, raw_user_meta_data) VALUES (lower($1), $2, $3::jsonb) RETURNING *`,
-      [corpo.email, hashSenha(crypto.randomBytes(12).toString('hex')), JSON.stringify(corpo.data || {})],
-    )).rows[0];
-    const token = crypto.randomBytes(16).toString('hex');
-    const redirect = url.searchParams.get('redirect_to') || '';
-    estado.convites.set(token, { user_id: novo.id, tipo: 'invite', redirect });
-    guardarEmail({
-      origem: 'supabase-auth', tipo: 'invite', to: [novo.email], subject: 'Confirme sua conta',
-      link: `${BASE}/auth/v1/verify?token=${token}&type=invite${redirect ? `&redirect_to=${encodeURIComponent(redirect)}` : ''}`,
-      em: new Date().toISOString(),
-    });
-    return json(res, 200, usuarioPublico(novo));
-  }
-  if (caminho === '/admin/generate_link' && req.method === 'POST') {
-    if (!ehServico) return json(res, 401, { code: 401, msg: 'not admin' });
-    let u = await usuarioPorEmail(corpo.email || '');
-    if (!u && (corpo.type === 'invite' || corpo.type === 'signup')) {
-      u = (await sql(
-        `INSERT INTO auth.users (email, encrypted_password, raw_user_meta_data) VALUES (lower($1), $2, $3::jsonb) RETURNING *`,
-        [corpo.email, hashSenha(corpo.password || crypto.randomBytes(12).toString('hex')), JSON.stringify(corpo.data || {})],
-      )).rows[0];
-    }
-    if (!u) return json(res, 404, { code: 404, error_code: 'user_not_found', msg: 'User not found' });
-    const token = crypto.randomBytes(16).toString('hex');
-    for (const [antigo, reg] of estado.convites) if (reg.user_id === u.id && reg.tipo === corpo.type) estado.convites.delete(antigo);
-    estado.convites.set(token, { user_id: u.id, tipo: corpo.type, redirect: corpo.redirect_to || '' });
-    const link = `${BASE}/auth/v1/verify?token=${token}&type=${corpo.type}${corpo.redirect_to ? `&redirect_to=${encodeURIComponent(corpo.redirect_to)}` : ''}`;
-    return json(res, 200, { ...usuarioPublico(u), action_link: link, email_otp: '000000', hashed_token: token, verification_type: corpo.type, redirect_to: corpo.redirect_to || '' });
-  }
-  const adm = caminho.match(/^\/admin\/users(?:\/([0-9a-f-]{36}))?$/);
-  if (adm) {
-    if (!ehServico) return json(res, 401, { code: 401, error_code: 'not_admin', msg: 'User not allowed' });
-    const id = adm[1];
-    if (!id && req.method === 'POST') {
-      if (await usuarioPorEmail(corpo.email || '')) {
-        return json(res, 422, { code: 422, error_code: 'email_exists', msg: 'A user with this email address has already been registered' });
-      }
-      const novo = (await sql(
-        `INSERT INTO auth.users (email, encrypted_password, raw_user_meta_data, raw_app_meta_data, email_confirmed_at)
-         VALUES (lower($1), $2, $3::jsonb, $5::jsonb, CASE WHEN $4::boolean THEN now() END) RETURNING *`,
-        [corpo.email, hashSenha(corpo.password || crypto.randomBytes(12).toString('hex')), JSON.stringify(corpo.user_metadata || {}), corpo.email_confirm === true,
-          JSON.stringify(corpo.app_metadata || {})],
-      )).rows[0];
-      return json(res, 200, usuarioPublico(novo));
-    }
-    if (!id && req.method === 'GET') {
-      const todos = (await sql('SELECT * FROM auth.users ORDER BY created_at')).rows;
-      return json(res, 200, { users: todos.map(usuarioPublico), aud: 'authenticated' });
-    }
-    const u = id ? await usuarioPorId(id) : null;
-    if (!u) return json(res, 404, { code: 404, error_code: 'user_not_found', msg: 'User not found' });
-    if (req.method === 'GET') return json(res, 200, usuarioPublico(u));
-    if (req.method === 'PUT') {
-      if (corpo.email) await sql('UPDATE auth.users SET email = lower($2) WHERE id = $1', [id, corpo.email]);
-      if (corpo.password) await sql('UPDATE auth.users SET encrypted_password = $2 WHERE id = $1', [id, hashSenha(corpo.password)]);
-      if (corpo.email_confirm) await sql('UPDATE auth.users SET email_confirmed_at = coalesce(email_confirmed_at, now()) WHERE id = $1', [id]);
-      if (corpo.user_metadata) await sql('UPDATE auth.users SET raw_user_meta_data = raw_user_meta_data || $2::jsonb WHERE id = $1', [id, JSON.stringify(corpo.user_metadata)]);
-      if (corpo.app_metadata) await sql('UPDATE auth.users SET raw_app_meta_data = raw_app_meta_data || $2::jsonb WHERE id = $1', [id, JSON.stringify(corpo.app_metadata)]);
-      return json(res, 200, usuarioPublico(await usuarioPorId(id)));
-    }
-    if (req.method === 'DELETE') {
-      await sql('DELETE FROM auth.users WHERE id = $1', [id]);
-      return json(res, 200, {});
-    }
-  }
-  return json(res, 404, { code: 404, msg: `auth: rota não implementada no ambiente de teste (${req.method} ${caminho})` });
-}
-
-// ---------------------------------------------------------------------------
-// Storage do Supabase (só o que o Ortus usa como fallback) e S3 (R2)
-// ---------------------------------------------------------------------------
-async function storage(req, res, url, corpoBruto = Buffer.alloc(0)) {
-  const lerCorpoStorage = async () => corpoBruto.toString('utf8');
-  const caminho = url.pathname.replace(/^\/storage\/v1/, '');
-  const m = caminho.match(/^\/object\/(?:authenticated\/|public\/|sign\/)?([^/]+)\/(.+)$/);
-  if (m && req.method === 'GET') {
-    const obj = estado.objetos.get(`supabase:${m[1]}/${decodeURIComponent(m[2])}`);
-    if (!obj) return json(res, 400, { statusCode: '404', error: 'not_found', message: 'Object not found' });
-    res.writeHead(200, { 'content-type': obj.contentType, ...CORS });
-    return res.end(obj.bytes);
-  }
-  // supabase.storage.from(b).list(prefixo): pastas vêm com id null, arquivos com id e metadata.size
-  const lista = caminho.match(/^\/object\/list\/([^/]+)$/);
-  if (lista && req.method === 'POST') {
-    const corpo = JSON.parse((await lerCorpoStorage(req)) || '{}');
-    const prefixo = String(corpo.prefix || '').replace(/\/$/, '');
-    const base = `supabase:${lista[1]}/${prefixo ? `${prefixo}/` : ''}`;
-    const vistos = new Map();
-    for (const [chave, obj] of estado.objetos) {
-      if (!chave.startsWith(base)) continue;
-      const resto = chave.slice(base.length);
-      const [nome, ...sub] = resto.split('/');
-      if (!nome) continue;
-      if (sub.length) vistos.set(nome, { name: nome, id: null, metadata: null });
-      else vistos.set(nome, { name: nome, id: crypto.createHash('md5').update(chave).digest('hex'), metadata: { size: obj.bytes.length, mimetype: obj.contentType } });
-    }
-    return json(res, 200, [...vistos.values()].slice(0, Number(corpo.limit) || 100));
-  }
-  const apagar = caminho.match(/^\/object\/([^/]+)$/);
-  if (apagar && req.method === 'DELETE') {
-    const corpo = JSON.parse((await lerCorpoStorage(req)) || '{}');
-    const removidos = [];
-    for (const nome of corpo.prefixes || []) {
-      if (estado.objetos.delete(`supabase:${apagar[1]}/${nome}`)) removidos.push({ name: nome });
-    }
-    return json(res, 200, removidos);
-  }
-  if (req.method === 'DELETE') return json(res, 200, []);
-  return json(res, 404, { statusCode: '404', error: 'not_found', message: `storage: ${req.method} ${caminho}` });
-}
-
 function xml(res, status, texto) {
   res.writeHead(status, { 'content-type': 'application/xml', ...CORS });
   res.end(texto);
@@ -561,17 +273,13 @@ async function utilitarios(req, res, url, corpo) {
     }
   }
   if (caminho === '/objetos' && req.method === 'POST') {
-    // semeia um objeto: { chave: 'supabase:<bucket>/<caminho>' ou '<bucket>/<chave>' do S3, conteudo, tipo }
+    // semeia um objeto: { chave: '<bucket>/<chave>', conteudo, tipo }
     const d = JSON.parse(corpo.toString('utf8') || '{}');
     estado.objetos.set(String(d.chave), { bytes: Buffer.from(String(d.conteudo || 'x')), contentType: d.tipo || 'application/octet-stream', em: new Date().toISOString() });
     return json(res, 200, { ok: true });
   }
   if (caminho === '/objetos') {
     return json(res, 200, [...estado.objetos.entries()].map(([k, v]) => ({ chave: k, bytes: v.bytes.length, tipo: v.contentType })));
-  }
-  if (caminho === '/recarregar') {
-    await exclusivo(() => rest.carregarCatalogo(db));
-    return json(res, 200, { ok: true });
   }
   if (caminho === '/requisicoes') return json(res, 200, estado.requisicoes.slice(-200));
   // Imita internet lenta: toda leitura e gravação de dados espera `ms` (0 desliga).
@@ -609,7 +317,7 @@ function caixa(req, res, url) {
       ? `<iframe title="Conteúdo do e-mail" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" loading="lazy" srcdoc="${esc(`<base target="_blank">${e.html}`)}"></iframe>`
       : e.text ? `<pre>${esc(e.text)}</pre>` : '';
     return `<article>
-<p class="meta">${esc(quando(e.em))} · ${e.origem === 'resend' ? 'enviado pelo Ortus' : 'enviado pelo login (Supabase Auth)'}</p>
+<p class="meta">${esc(quando(e.em))} · enviado pelo Ortus</p>
 <h2>${esc(e.subject || '(sem assunto)')}</h2>
 ${links.length ? `<p class="links">${links.map((l) => `<a class="botao" href="${esc(l)}" target="_blank" rel="noopener noreferrer">Abrir link${links.length > 1 ? ` · ${esc(new URL(l).pathname)}` : ''}</a>`).join(' ')}</p>` : ''}
 ${corpo}
@@ -663,10 +371,9 @@ const servidor = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/_teste') || url.pathname.startsWith('/provedor/_teste') || url.pathname.startsWith('/google/_teste')) {
       return json(res, 404, { erro: 'indisponível na demonstração' });
     }
-    // O que só o site usa (e-mail, API do pagamento, administração do login) não atende quem vem de fora.
+    // O que só o site usa (e-mail, API do pagamento) não atende quem vem de fora.
     // Do Google falso, só a tela de consentimento atende o navegador.
-    const soDoSite = ['/resend/', '/provedor/v1/', '/provedor/checkout/', '/auth/v1/admin/', '/auth/v1/invite',
-      '/google/token', '/google/revoke', '/google/userinfo', '/google/calendar/'];
+    const soDoSite = ['/resend/', '/provedor/v1/', '/provedor/checkout/', '/google/token', '/google/revoke', '/google/userinfo', '/google/calendar/'];
     if (!interno(req) && soDoSite.some((p) => url.pathname.startsWith(p))) {
       return json(res, 404, { erro: 'indisponível na demonstração' });
     }
@@ -675,66 +382,127 @@ const servidor = http.createServer(async (req, res) => {
   }
   try {
     const corpo = await ler(req);
-    if (url.pathname.startsWith('/auth/v1')) return await auth(req, res, url, corpo);
-    if (url.pathname.startsWith('/storage/v1')) return await storage(req, res, url, corpo);
     if (url.pathname.startsWith('/s3/')) return await s3(req, res, url, corpo);
     if (url.pathname === '/resend/emails/batch') return await resendLote(req, res, corpo);
     if (url.pathname === '/resend/emails') return await resend(req, res, corpo);
     if (url.pathname.startsWith('/provedor')) return await provedor.tratar(req, res, url, corpo, json);
     if (url.pathname.startsWith('/google')) return await google.tratar(req, res, url, corpo, json);
     if (url.pathname.startsWith('/_teste')) return await utilitarios(req, res, url, corpo);
-    if (url.pathname.startsWith('/rest/v1')) {
-      const { payload, token } = claimsDe(req);
-      if (!payload) return json(res, 401, { code: 'PGRST301', message: token ? 'JWT expired' : 'No API key found in request', details: null, hint: null });
-      const dados = corpo.length ? JSON.parse(corpo.toString('utf8')) : null;
-      estado.requisicoes.push(`${payload.role} ${req.method} ${url.pathname}${url.search}`.slice(0, 300));
-      if (estado.requisicoes.length > 1000) estado.requisicoes.splice(0, estado.requisicoes.length - 1000);
-      if (estado.atrasoMs) await new Promise((seguir) => setTimeout(seguir, estado.atrasoMs));
-      const r = await rest.tratar({
-        metodo: req.method,
-        caminho: url.pathname.replace(/^\/rest\/v1/, ''),
-        busca: url.searchParams,
-        cabecalhos: req.headers,
-        corpo: dados,
-        claims: payload,
-      });
-      return json(res, r.status, r.corpo, r.cabecalhos);
-    }
+    if (url.pathname.startsWith('/api/') && !DEMO) return await repassar(req, res, corpo);
     return json(res, 404, { erro: 'rota desconhecida no ambiente de teste' });
   } catch (e) {
-    const r = respostaDeErro(e);
-    if (r.status >= 500) console.error('ERRO', req.method, url.pathname, e);
-    return json(res, r.status, r.corpo);
+    console.error('ERRO', req.method, url.pathname, e);
+    return json(res, 500, { erro: e.message });
   }
 });
 
-await semear(sql, hashSenha);
-await exclusivo(() => rest.carregarCatalogo(db));
+// ---------------------------------------------------------------------------
+// A API de verdade
+// ---------------------------------------------------------------------------
+/** O Next fala com a API passando por aqui: dá para ver o que foi pedido e imitar internet lenta. */
+async function repassar(req, res, corpo) {
+  const pedido = corpo.length && String(req.headers['content-type'] || '').includes('json') ? corpo.toString('utf8') : '';
+  let resumo = '';
+  if (req.url === '/api/dados') { try { const p = JSON.parse(pedido); resumo = ` ${p.op} ${p.tabela} ${JSON.stringify(p.filtros ?? [])}`; } catch { /* não é JSON */ } }
+  estado.requisicoes.push(`${req.method} ${req.url}${resumo}`.slice(0, 300));
+  if (estado.requisicoes.length > 1000) estado.requisicoes.splice(0, estado.requisicoes.length - 1000);
+  if (estado.atrasoMs) await new Promise((seguir) => setTimeout(seguir, estado.atrasoMs));
+  await new Promise((seguir) => {
+    const ida = http.request({ host: '127.0.0.1', port: PORTA_API, path: req.url, method: req.method, headers: { ...req.headers, 'content-length': String(corpo.length) } }, (volta) => {
+      res.writeHead(volta.statusCode, volta.headers);
+      volta.pipe(res);
+      volta.on('end', seguir);
+      volta.on('error', () => { res.destroy(); seguir(); });
+    });
+    ida.on('error', (e) => { if (!res.headersSent) json(res, 503, { erro: `API fora do ar: ${e.message}` }); seguir(); });
+    res.on('close', () => ida.destroy());
+    ida.end(corpo);
+  });
+}
+
+/** As variáveis que o site e a API usam neste ambiente. Os segredos são de mentira e só valem aqui. */
+export const VARIAVEIS = {
+  DATABASE_URL: urlDaApi(BANCO),
+  API_PORT: String(PORTA_API),
+  ORTUS_API_URL: `http://127.0.0.1:${PORTA}`,
+  ORTUS_JWT_SEGREDO: 'segredo-local-do-login-que-so-vale-neste-ambiente',
+  ORTUS_CHAVE_CIFRA: 'chave-local-de-teste-das-integracoes-0001',
+  ORTUS_HOMOLOGACAO: '1',
+  NEXT_PUBLIC_APP_URL: APP_URL,
+  CRON_SECRET: 'segredo-do-agendador-local',
+  // O vigia confere a cópia diária do banco aqui, e não na pasta de verdade de quem roda o teste no servidor.
+  ORTUS_BACKUP_PASTA: path.join(AQUI, '.copias'),
+  RESEND_API_KEY: 're_teste_local_0001',
+  RESEND_FROM_EMAIL: 'Ortus <nao-responda@ortus.test>',
+  ORTUS_TESTE_URL_RESEND: `${BASE}/resend`,
+  R2_ACCOUNT_ID: 'local',
+  R2_ACCESS_KEY_ID: 'local',
+  R2_SECRET_ACCESS_KEY: 'local',
+  R2_BUCKET_PUBLICO: 'ortus-publico',
+  R2_BUCKET_PRIVADO: 'ortus-privado',
+  ORTUS_TESTE_URL_R2: `${BASE}/s3`,
+  PAGAMENTO_PROVEDOR: 'mercadopago',
+  MERCADOPAGO_ACCESS_TOKEN: 'TEST-token-local-0001',
+  MERCADOPAGO_WEBHOOK_SECRET: 'segredo-do-webhook-local',
+  MERCADOPAGO_ACEITAR_TESTE: '1',
+  ORTUS_TESTE_URL_PAGAMENTO: `${BASE}/provedor`,
+  // Google falso (google.mjs): o servidor e o navegador chegam no mesmo endereço aqui.
+  ORTUS_TESTE_URL_GOOGLE: `${BASE}/google`,
+  ORTUS_TESTE_URL_GOOGLE_PUBLICA: `${BASE}/google`,
+  // Música: o /iniciar só monta o endereço do consentimento, não chama o provedor.
+  SPOTIFY_CLIENT_ID: 'teste-spotify',
+  SPOTIFY_CLIENT_SECRET: 'segredo-spotify-local',
+  YOUTUBE_CLIENT_ID: 'teste-youtube',
+  YOUTUBE_CLIENT_SECRET: 'segredo-youtube-local',
+  NEXT_PUBLIC_SUPORTE_WHATSAPP_1: '5511900000001',
+  NEXT_PUBLIC_SUPORTE_WHATSAPP_2: '5511900000002',
+  NEXT_PUBLIC_WHATSAPP_ATIVO: process.env.NEXT_PUBLIC_WHATSAPP_ATIVO || '1',
+};
+
+let filha = null;
+/** Sobe a API já compilada e espera ela responder. */
+async function subirApi() {
+  const entrada = path.join(PASTA_API, process.env.API_DIST || 'dist', 'api', 'src', 'main.js');
+  if (!fs.existsSync(entrada)) throw new Error('A API não está compilada: rode `npm run build` em ortus/api.');
+  // Só o que está em VARIAVEIS: um .env.local de verdade na máquina não chega aqui.
+  filha = spawn(process.execPath, [entrada], { cwd: PASTA_API, env: { ...process.env, ...VARIAVEIS, NODE_ENV: 'production' }, stdio: 'inherit' });
+  filha.on('exit', (codigo) => { filha = null; if (codigo) { console.error(`a API parou (${codigo})`); process.exit(1); } });
+  for (let i = 0; i < 120; i += 1) {
+    if (await fetch(`http://127.0.0.1:${PORTA_API}/api/login/eu`).then((r) => r.status === 401, () => false)) return;
+    await new Promise((seguir) => setTimeout(seguir, 250));
+  }
+  throw new Error('a API não respondeu em 30 segundos');
+}
+for (const sinal of ['SIGINT', 'SIGTERM', 'exit']) process.on(sinal, () => { filha?.kill(); if (sinal !== 'exit') process.exit(0); });
+
+if (!DEMO) {
+  subir();
+  await refazer(BANCO);
+  // Contagem é número e data é data, como os testes esperam.
+  const LEITORES = { 20: Number, 1082: (v) => new Date(v) };
+  banco = new pg.Pool({
+    connectionString: urlDeTeste(BANCO), max: 4, options: '-c timezone=UTC',
+    types: { getTypeParser: (oid, formato) => LEITORES[oid] ?? pg.types.getTypeParser(oid, formato) },
+  });
+  banco.on('error', () => undefined);
+  const { hashSync } = createRequire(path.join(PASTA_API, 'package.json'))('bcrypt');
+  // Custo baixo: aqui o que importa é o teste andar rápido.
+  await semear(sql, (senha) => hashSync(senha, 4));
+}
 
 servidor.listen(PORTA, '127.0.0.1', async () => {
-  let pg = '';
-  // Na demonstração não há socket: o Postgres sem senha não fica aberto nem para a própria máquina.
-  if (!DEMO) {
-    try {
-      const { PGLiteSocketServer } = await import('@electric-sql/pglite-socket');
-      const socket = new PGLiteSocketServer({ db, port: PORTA_PG, host: '127.0.0.1' });
-      await socket.start();
-      pg = `postgresql://postgres:postgres@127.0.0.1:${PORTA_PG}/postgres`;
-    } catch (e) {
-      console.error('Postgres por socket indisponível:', e.message);
-    }
-  }
   if (DEMO) {
-    console.log(`ambiente de teste no ar (demonstração): ${BASE} -> 127.0.0.1:${PORTA}`);
+    console.log(`serviços de mentira no ar (demonstração): ${BASE} -> 127.0.0.1:${PORTA}`);
     return;
   }
-  const env = [
-    `NEXT_PUBLIC_SUPABASE_URL=${BASE}`,
-    `NEXT_PUBLIC_SUPABASE_ANON_KEY=${CHAVE_ANON}`,
-    `SUPABASE_SERVICE_ROLE_KEY=${CHAVE_SERVICO}`,
-    `DATABASE_URL=${pg}`,
-  ].join('\n');
-  // Só a instância principal grava o arquivo que o app lê; as temporárias usam outro nome.
-  fs.writeFileSync(path.join(AQUI, PORTA === 54321 ? 'env.gerado' : `env-${PORTA}.gerado`), `${env}\n`);
-  console.log(`ambiente de teste no ar: ${BASE}  (postgres: ${pg || 'sem socket'})`);
+  try {
+    if (!SEM_API) await subirApi();
+    // Só a instância principal grava o arquivo que o site lê; as outras usam outro nome.
+    const texto = Object.entries({ ...VARIAVEIS, URL_DO_TESTE: BASE }).map(([nome, valor]) => `${nome}=${valor}`).join('\n');
+    fs.writeFileSync(path.join(AQUI, PORTA === 54321 ? 'env.gerado' : `env-${PORTA}.gerado`), `${texto}\n`);
+    console.log(`ambiente de teste no ar: ${BASE}  (API: 127.0.0.1:${PORTA_API}, banco: ${BANCO})`);
+  } catch (e) {
+    console.error('ERRO ao subir:', e.message);
+    process.exit(1);
+  }
 });

@@ -60,7 +60,7 @@ async function escrever(p, rotulo, valor, { atraso = 0, sair = true } = {}) {
   if (sair) await p.keyboard.press('Tab');
 }
 
-const provedor = async (caminho, corpo) => (await fetch(`${env.NEXT_PUBLIC_SUPABASE_URL}/provedor/_teste/${caminho}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(corpo) })).json();
+const provedor = async (caminho, corpo) => (await fetch(`${env.URL_DO_TESTE}/provedor/_teste/${caminho}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(corpo) })).json();
 
 export const grupos = {
   async servidor_assinatura(nav, ok) {

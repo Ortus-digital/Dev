@@ -1,4 +1,4 @@
-// Roda todas as baterias de ponta a ponta, uma por vez (o banco local tem uma conexão só),
+// Roda todas as baterias de ponta a ponta, uma por vez (elas dividem o mesmo banco e a mesma caixa de e-mails),
 // e no fim diz quais falharam. Uso (ambiente e app no ar): node bateria.mjs [parte-do-nome …]
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';

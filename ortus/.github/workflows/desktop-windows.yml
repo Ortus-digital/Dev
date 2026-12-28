@@ -51,11 +51,8 @@ jobs:
       versao: ${{ steps.versao.outputs.versao }}
 
     env:
-      # Valores PÚBLICOS (vão no bundle). A chave de servidor é recusada por
-      # scripts/desktop-config.mjs e o build para.
-      NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL || secrets.NEXT_PUBLIC_SUPABASE_URL }}
-      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY || secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-      # Endereço do site publicado: arquivos, link de anamnese e aviso de versão passam por ele.
+      # Valores PÚBLICOS (vão no bundle). O endereço do site publicado é com quem o
+      # aplicativo fala: login, sincronização, arquivos, links e aviso de versão.
       NEXT_PUBLIC_APP_URL: ${{ vars.NEXT_PUBLIC_APP_URL }}
       NEXT_PUBLIC_SUPORTE_WHATSAPP_1: ${{ vars.NEXT_PUBLIC_SUPORTE_WHATSAPP_1 }}
       NEXT_PUBLIC_SUPORTE_WHATSAPP_2: ${{ vars.NEXT_PUBLIC_SUPORTE_WHATSAPP_2 }}

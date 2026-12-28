@@ -1,4 +1,4 @@
-// Monta o banco do Ortus num Postgres de verdade (15 ou 17): base.sql, todas as migrations na ordem do
+// Monta o banco do Ortus num Postgres de verdade (15 ou mais novo): base.sql, todas as migrations na ordem do
 // projeto, os dados de exemplo e, por cima, as migrations novas outra vez (reaplicar não pode estragar nada).
 //
 //   DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/ortus node montar-postgres.mjs
@@ -11,10 +11,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { BASE, criarPapeis } from '../ortus/scripts/instalar-banco.mjs';
 import { listarMigrations, ordenar, PASTA } from '../ortus/scripts/_migrations.mjs';
 import { semear } from './seed.mjs';
 
 const AQUI = path.dirname(fileURLToPath(import.meta.url));
+export const TABELAS_BASE = fs.readFileSync(BASE, 'utf8');
 const pg = createRequire(path.join(AQUI, '..', 'ortus', 'package.json'))('pg');
 
 /** A partir daqui as migrations trocam função e policy que já existiam: são as que se provam duas vezes. */
@@ -32,11 +34,13 @@ export function enderecoLocal(url = process.env.DATABASE_URL) {
   if (!/^postgres(ql)?:$/.test(u.protocol) || !LOCAIS.includes(u.hostname)) {
     throw new Error(`Este teste apaga e refaz o banco: só roda em 127.0.0.1 ou localhost, não em "${u.hostname}".`);
   }
+  // Na VM o banco de verdade também está em 127.0.0.1, com outros logins. Só o servidor de teste deixa o superusuário entrar por senha.
+  if (decodeURIComponent(u.username) !== 'postgres') throw new Error('Este teste apaga e refaz o banco: só roda com o usuário postgres de um servidor de teste.');
   const database = decodeURIComponent(u.pathname.replace(/^\//, ''));
   if (!/^[a-z_][a-z0-9_]{0,50}$/.test(database)) throw new Error('Diga o nome do banco na DATABASE_URL (letras minúsculas, números e _).');
   return {
     host: u.hostname === '[::1]' ? '::1' : u.hostname, port: Number(u.port || 5432), database,
-    user: decodeURIComponent(u.username || 'postgres'), password: decodeURIComponent(u.password || ''), ssl: false,
+    user: 'postgres', password: decodeURIComponent(u.password || ''), ssl: false,
   };
 }
 
@@ -52,7 +56,12 @@ export async function refazerBanco(alvo, { criar = true } = {}) {
   const servidor = await conectar({ ...alvo, database: 'postgres' });
   try {
     await servidor.query(`DROP DATABASE IF EXISTS "${alvo.database}" WITH (FORCE)`);
-    if (criar) await servidor.query(`CREATE DATABASE "${alvo.database}"`);
+    if (criar) {
+      // Os mesmos papéis e o mesmo fuso do banco de verdade (ortus/scripts/instalar-banco.mjs).
+      await criarPapeis(servidor, { banco: 'ortus', senhaDono: 'dono-local', senhaApi: 'api-local' });
+      await servidor.query(`CREATE DATABASE "${alvo.database}" TEMPLATE template0 ENCODING 'UTF8'`);
+      await servidor.query(`ALTER DATABASE "${alvo.database}" SET timezone TO 'UTC'`);
+    }
   } finally {
     await servidor.end();
   }
@@ -78,7 +87,7 @@ export function filaDeMigrations({ de = '', ate = null } = {}) {
 export async function montar({ alvo = enderecoLocal(), ate = null, comDados = true, vezes = 2 } = {}) {
   await refazerBanco(alvo);
   const db = await conectar(alvo);
-  await db.query(fs.readFileSync(path.join(AQUI, 'base.sql'), 'utf8'));
+  await db.query(TABELAS_BASE);
   const falhas = [];
   const fila = filaDeMigrations({ ate });
   const aplicar = async (arquivo) => { const f = await aplicarMigration(db, arquivo); if (f) falhas.push(f); };

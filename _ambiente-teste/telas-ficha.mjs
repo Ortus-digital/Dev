@@ -142,7 +142,10 @@ const semSegurarAVolta = (p) => p.evaluateOnNewDocument(() => Object.definePrope
 const gravarDevagar = (p) => p.evaluateOnNewDocument(() => {
   const pedir = window.fetch.bind(window);
   window.fetch = async (alvo, opcoes) => {
-    if (window.__lento && opcoes?.method === 'POST' && /\/(paciente_(anamneses|evolucoes|tratamentos|documentos)|rpc\/ficha_mesclar)/.test(String(alvo?.url || alvo))) await new Promise((seguir) => setTimeout(seguir, window.__lento));
+    const url = String(alvo?.url || alvo);
+    const { tabela, op } = url.endsWith('/api/dados') ? JSON.parse(opcoes?.body || '{}') : {};
+    const grava = url.includes('/api/prontuario/ficha/') || (/^paciente_(anamneses|evolucoes|tratamentos|documentos)$/.test(tabela) && !['select', 'count'].includes(op));
+    if (window.__lento && grava) await new Promise((seguir) => setTimeout(seguir, window.__lento));
     return pedir(alvo, opcoes);
   };
 });
@@ -492,7 +495,7 @@ export const grupos = {
       await (await p.waitForSelector('[role=dialog] textarea', { visible: true })).type('Amoxicilina 500 mg');
       await sair();
       const leituras = [];
-      p.on('request', (r) => { if (r.method() === 'GET' && /\/rest\/v1\/pacientes\?.*paciente_anamneses/.test(r.url())) leituras.push(r.url()); });
+      p.on('request', (r) => { if (r.url().endsWith('/api/dados') && /"tabela":"pacientes".*paciente_anamneses/.test(r.postData() || '')) leituras.push(r.url()); });
       await voltar();
       ok('a receita escrita volta com a pessoa', Boolean(await escrito('Amoxicilina 500 mg')));
       ok('e as alergias são conferidas outra vez, como em Emitir', Boolean(await ate(async () => leituras.length >= 2, { tempo: 8000 })), `${leituras.length} leitura(s)`);

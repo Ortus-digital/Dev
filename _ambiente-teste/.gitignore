@@ -10,3 +10,10 @@ vps/senha-demo.txt
 
 # Scripts avulsos de edição, de sessões antigas
 edicoes/
+
+# Postgres de teste
+.pg/
+
+# O que a API de teste grava em disco
+.copias/
+.arquivos/

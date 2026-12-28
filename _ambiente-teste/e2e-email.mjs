@@ -1,6 +1,6 @@
 // E-mail de convite, de convite aceito, lembretes em lote e rota de anamnese — ponta a ponta.
 import crypto from 'node:crypto';
-import { SEGREDO_CRON, TESTE, api, emails, entrar, fim, limparEmails, ok, resendFalha, secao, sql } from './util.mjs';
+import { api, emails, entrar, env, fim, limparEmails, ok, resendFalha, secao, SEGREDO_CRON, sql, TESTE } from './util.mjs';
 
 const ana = await entrar('ana.admin@maissorriso.test');
 const bia = await entrar('bia.recepcao@maissorriso.test');
@@ -11,9 +11,20 @@ const [clinB] = await sql(`SELECT id FROM clinicas WHERE nome = 'Clínica Bem Es
 
 secao('Convite por e-mail');
 await limparEmails();
-const convite = await ana.c.rpc('equipe_convidar', { p_email: caio.email, p_clinica_ids: [Number(clinA.id)], p_cargo: 'Dentista', p_mensagem: 'Vem trabalhar com a gente às quintas.' });
+const convidar = (quem, email, extra) => quem.c.post('/equipe/convites', { email, clinicas: [Number(clinA.id)], cargo: 'Dentista', mensagem: 'Vem trabalhar com a gente às quintas.', ...extra });
+const responder = (quem, convite, aceitar) => quem.c.post(`/equipe/convites/${convite}/responder`, { aceitar });
+const confirmar = (quem, convite, chave) => quem.c.post(`/equipe/convites/${convite}/confirmar`, { chave });
+const recusas = [await convidar(bia, caio.email), await convidar(caio, dani.email), await convidar(ana, 'ninguem@nao-existe.test'), await convidar(ana, caio.email, { clinicas: [] })];
+ok('membro comum e administrador de outra clínica não convidam', recusas.slice(0, 2).every((r) => r.error?.code === '42501'), JSON.stringify(recusas.slice(0, 2)));
+ok('e-mail sem conta tem código próprio, e a tela segue para o cadastro; sem unidade, a frase diz', recusas[2].error?.code === 'P0002' && /unidade/.test(recusas[3].error?.message || ''), JSON.stringify(recusas.slice(2)));
+const convite = await convidar(ana, caio.email);
 ok('ana convida caio (outra rede)', !convite.error && convite.data?.id, convite.error?.message);
 const id = convite.data?.id;
+const recebidos = [await api(caio, '/api/equipe/convites/recebidos'), await api(dani, '/api/equipe/convites/recebidos')];
+// A lista da tela Equipe, com o mesmo pedido que ela faz.
+const enviados = await Promise.all([ana, bia, dani].map((quem) => quem.c.from('convites_equipe').select('*').overlaps('clinica_ids', [Number(clinA.id)]).order('criado_em', { ascending: false }).limit(50)));
+ok('na tela Equipe, quem administra vê o convite enviado; os outros, não', enviados[0].data?.[0]?.convidado_email === caio.email && enviados.slice(1).every((r) => !r.error && r.data.length === 0), JSON.stringify(enviados.map((r) => r.error || r.data.length)));
+ok('só o caio vê o convite, com a clínica e quem convidou', recebidos[0].dados?.length === 1 && recebidos[0].dados[0].clinicas?.[0]?.nome === 'Mais Sorriso' && recebidos[0].dados[0].convidante_nome === 'Ana Prado' && recebidos[1].dados?.length === 0, JSON.stringify(recebidos.map((r) => r.dados)));
 
 const semLogin = await api(null, '/api/convites/notificar', { metodo: 'POST', corpo: { conviteId: id, evento: 'convite' } });
 ok('sem sessão: 401', semLogin.status === 401, String(semLogin.status));
@@ -36,7 +47,7 @@ ok('dois cliques juntos: os dois dizem que saiu', juntos.every((r) => r.dados?.e
 let caixa = await emails();
 ok('um e-mail para o convidado', caixa.length === 1 && caixa[0].to[0] === caio.email, JSON.stringify(caixa.map((e) => e.to)));
 ok('assunto e texto citam quem convidou e a clínica', /Ana Prado/.test(caixa[0]?.subject || '') && /Mais Sorriso/.test(caixa[0]?.text || '') && /quintas/.test(caixa[0]?.text || ''), caixa[0]?.subject);
-ok('link do e-mail aponta para o endereço configurado, não para o Origin', /http:\/\/localhost:3000\/convite\?id=/.test(caixa[0]?.text || ''), caixa[0]?.text?.slice(0, 400));
+ok('link do e-mail aponta para o endereço configurado, não para o Origin', (caixa[0]?.text || '').includes(`${env.NEXT_PUBLIC_APP_URL}/convite?id=`), caixa[0]?.text?.slice(0, 400));
 const repetido = await api(ana, '/api/convites/notificar', { metodo: 'POST', corpo: { conviteId: id, evento: 'convite' } });
 ok('segundo clique em menos de 10 min não manda outro', repetido.dados?.repetido === true && (await emails()).length === 1, JSON.stringify(repetido.dados));
 
@@ -46,19 +57,23 @@ ok('o e-mail do convite traz o link de confirmação', link && Number(link[1]) =
 const [linhaConvite] = await sql(`SELECT aceite_hash FROM convites_equipe WHERE id = $1`, [id]);
 ok('no banco fica só o resumo da chave, não a chave', linhaConvite?.aceite_hash && link && !String(linhaConvite.aceite_hash).includes(link[2]), JSON.stringify(linhaConvite));
 const chave = link ? link[2] : '';
-const cedoDemais = await caio.c.rpc('equipe_responder_convite', { p_id: id, p_aceitar: true });
+const cedoDemais = await responder(caio, id, true);
 ok('aceitar sem abrir o link é recusado com explicação', /link do convite/.test(cedoDemais.error?.message || ''), cedoDemais.error?.message || 'aceitou');
-const alheia = await dani.c.rpc('equipe_confirmar_email', { p_convite: id, p_chave: chave });
+const alheia = await confirmar(dani, id, chave);
 ok('outra pessoa não usa o link do convite alheio', Boolean(alheia.error), 'confirmou');
-const errada = await caio.c.rpc('equipe_confirmar_email', { p_convite: id, p_chave: 'chave-inventada' });
+const errada = await confirmar(caio, id, 'chave-inventada');
 ok('chave inventada não confirma', Boolean(errada.error), 'confirmou');
-const confirmado = await caio.c.rpc('equipe_confirmar_email', { p_convite: id, p_chave: chave });
+const confirmado = await confirmar(caio, id, chave);
 ok('o convidado confirma pelo link do e-mail', !confirmado.error && confirmado.data?.confirmado === true, confirmado.error?.message);
 
 secao('Aviso de convite aceito');
 const cedo = await api(caio, '/api/convites/notificar', { metodo: 'POST', corpo: { conviteId: id, evento: 'aceito' } });
 ok('aviso de aceite antes de aceitar: recusado', cedo.status === 409, JSON.stringify(cedo.dados));
-const aceite = await caio.c.rpc('equipe_responder_convite', { p_id: id, p_aceitar: true });
+const semDizer = await responder(caio, id, undefined);
+ok('pedido que não diz se aceita não recusa o convite por engano', semDizer.error?.status === 400 && (await sql('SELECT status FROM convites_equipe WHERE id = $1', [id]))[0].status === 'pendente', JSON.stringify(semDizer.error));
+const deOutro = await responder(dani, id, true);
+ok('outra pessoa não aceita no lugar dele', deOutro.error?.code === '42501', JSON.stringify(deOutro));
+const aceite = await responder(caio, id, true);
 ok('caio aceita o convite', !aceite.error && aceite.data?.status === 'aceito', aceite.error?.message);
 const outro = await api(dani, '/api/convites/notificar', { metodo: 'POST', corpo: { conviteId: id, evento: 'aceito' } });
 ok('terceiro não dispara o aviso de aceite', outro.status === 404, String(outro.status));
@@ -68,6 +83,25 @@ caixa = await emails();
 ok('quem convidou recebe o e-mail', caixa.length === 2 && caixa[1].to[0] === ana.email && /aceitou/.test(caixa[1].subject), JSON.stringify(caixa.map((e) => [e.to, e.subject])));
 const denovo = await api(caio, '/api/convites/notificar', { metodo: 'POST', corpo: { conviteId: id, evento: 'aceito' } });
 ok('aviso de aceite sai uma vez só', denovo.dados?.repetido === true && (await emails()).length === 2);
+
+secao('Cancelar e recusar');
+await sql(`DELETE FROM profissionais_clinicas WHERE convidado = true`);
+const outroConvite = (await convidar(ana, caio.email)).data?.id;
+const cancelar = (quem, convite) => quem.c.post(`/equipe/convites/${convite}/cancelar`);
+ok('quem não administra a clínica não cancela o convite', (await cancelar(bia, outroConvite)).error?.code === '42501' && (await cancelar(caio, outroConvite)).error?.code === '42501');
+ok('quem convidou cancela, e aceitar depois não vale', (await cancelar(ana, outroConvite)).data?.status === 'cancelado' && Boolean((await responder(caio, outroConvite, true)).error));
+const recusado2 = (await convidar(ana, caio.email)).data?.id;
+ok('recusar não pede o link do e-mail', (await responder(caio, recusado2, false)).data?.status === 'recusado');
+// Dado antigo pode trazer convite sem a conta gravada. Aí quem diz de quem ele é é só o e-mail.
+const semConta = async (email) => (await sql(`INSERT INTO convites_equipe (rede_id, clinica_ids, convidado_email, cargo, aceite_hash)
+  SELECT rede_id, ARRAY[id], $2, 'Dentista', encode(sha256('chave-certa'), 'hex') FROM clinicas WHERE id = $1 RETURNING id`, [clinA.id, email]))[0].id;
+const deOutraPessoa = await semConta('outra.pessoa@x.test');
+const tentativas = [await confirmar(caio, deOutraPessoa, 'chave-certa'), await responder(caio, deOutraPessoa, true), await responder(caio, deOutraPessoa, false)];
+ok('convite sem a conta gravada não é de quem tem a chave: não confirma, não aceita nem recusa', tentativas.map((r) => r.error?.code).join() === '22023,42501,42501', JSON.stringify(tentativas));
+const dele = await semConta(caio.email);
+ok('e pelo e-mail continua sendo de quem foi convidado', (await confirmar(caio, dele, 'chave-certa')).data?.confirmado === true && (await responder(caio, dele, false)).data?.status === 'recusado');
+await sql('DELETE FROM convites_equipe WHERE id = ANY ($1)', [[deOutraPessoa, dele]]);
+await sql(`INSERT INTO profissionais_clinicas (profissional_id, clinica_id, convidado) SELECT p.id, $1, true FROM profissionais p WHERE p.email = $2`, [clinA.id, caio.email]);
 
 secao('Convidado na clínica que convidou (pelas APIs)');
 const [pacA] = await sql(`SELECT id FROM pacientes WHERE clinica_id = $1 ORDER BY nome LIMIT 1`, [clinA.id]);

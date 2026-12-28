@@ -9,9 +9,11 @@
 // `valor`, em análise com status "in_process", ou `teste` = conta de teste),
 // mudar o estado de um pagamento, reenviar o aviso, e em `config` desligar o
 // webhook, assinar errado, recusar cobrança nova, tirar a API do ar (`fora`),
-// trocar o Access Token que ela aceita (`token`: o antigo passa a ser recusado)
-// ou não abrir a página de pagamento (`pagina: false`: quem clicou em Pagar fica
-// onde estava, como no aplicativo, em que ela abre no navegador).
+// trocar o Access Token que ela aceita (`token`: o antigo passa a ser recusado),
+// demorar para abrir a cobrança (`demora`, em ms), mandar os avisos para outro
+// endereço (`avisarEm`: a API sozinha, sem o site na frente) ou não abrir a
+// página de pagamento (`pagina: false`: quem clicou em Pagar fica onde estava,
+// como no aplicativo, em que ela abre no navegador).
 import crypto from 'node:crypto';
 
 export function criarProvedorFalso({ base, segredo = 'segredo-do-webhook-local', token = 'TEST-token-local-0001' }) {
@@ -19,7 +21,7 @@ export function criarProvedorFalso({ base, segredo = 'segredo-do-webhook-local',
   const porChave = new Map();
   const pagamentos = new Map();
   const avisos = [];
-  const NORMAL = { webhook: true, assinatura: 'certa', recusarPreferencia: false, fora: false, token, pagina: true };
+  const NORMAL = { webhook: true, assinatura: 'certa', recusarPreferencia: false, fora: false, token, pagina: true, demora: 0, avisarEm: null };
   const config = { ...NORMAL };
   let seq = 91000000;
   let seqAviso = 5000;
@@ -56,7 +58,8 @@ export function criarProvedorFalso({ base, segredo = 'segredo-do-webhook-local',
     const pref = preferencias.get(pg.preference_id);
     if (!config.webhook && !forcar) return { enviado: false, motivo: 'webhook desligado no teste' };
     if (!pref?.notification_url) return { enviado: false, motivo: 'preferência sem notification_url' };
-    const destino = new URL(pref.notification_url);
+    const { pathname, origin } = new URL(pref.notification_url);
+    const destino = new URL(pathname, config.avisarEm || origin);
     destino.searchParams.set('data.id', String(pg.id));
     destino.searchParams.set('type', 'payment');
     const ts = String(Date.now());
@@ -135,6 +138,7 @@ ${botao('pendente', 'Deixar pendente (Pix não pago)', '#a16207')}
       if (caminho === '/checkout/preferences' && req.method === 'POST') {
         if (!autorizado(req)) return json(res, 401, { message: 'invalid_token', error: 'unauthorized', status: 401 });
         if (config.recusarPreferencia) return json(res, 500, { message: 'internal_error', error: 'internal_error', status: 500 });
+        if (config.demora) await new Promise((seguir) => setTimeout(seguir, config.demora));
         const chave = String(req.headers['x-idempotency-key'] || '');
         if (chave && porChave.has(chave)) return json(res, 201, preferencias.get(porChave.get(chave)));
         const d = dados();

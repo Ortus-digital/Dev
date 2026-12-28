@@ -43,7 +43,7 @@ for (let i = 0; i < LADOS; i += 1) {
 
 /** Quem chama com a chave do servidor (rotas e rotinas do site). */
 const SERVIDOR = { papel: 'service_role' };
-/** Uma requisição da pessoa: uma transação, no papel `authenticated` (ou no do servidor), como o PostgREST faz. */
+/** Uma requisição da pessoa: uma transação, no papel `authenticated` (ou no do servidor), como a API faz. */
 async function pedido(conexao, quem, sql, params, { segurar = 0, sinal = null } = {}) {
   try {
     const papel = quem.papel || 'authenticated';

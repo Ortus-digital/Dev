@@ -1,10 +1,10 @@
-// Acesso nas telas: menu, "Todas as clínicas", quem não está em clínica nenhuma, conta desligada, a tela Equipe, o foco
-// nas janelas, o seletor de unidade e as janelas no celular pequeno, e Meu perfil.
+// Acesso nas telas: menu, "Todas as clínicas", quem não está em clínica nenhuma, conta desligada, o link do convite, a tela
+// Equipe, o foco nas janelas, o seletor de unidade e as janelas no celular pequeno, e Meu perfil.
 // Cada grupo cria a própria rede, com um começo de nome só dele, e apaga o que criou.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { sql } from './util.mjs';
+import { entrar, sql } from './util.mjs';
 import { aparece, ate, clicar, escolherUnidade, irPara, pessoa, texto, CELULAR } from './navegador.mjs';
 
 const MODULOS = ['agenda', 'configuracoes', 'controle_protese', 'estoque', 'ficha_paciente', 'financeiro', 'inteligencia', 'loja', 'marketing', 'orcamentos', 'conversas'];
@@ -162,6 +162,51 @@ export const grupos = {
     }
   },
 
+  async convite(nav, ok) {
+    const P = 'ConviteA';
+    await apagarRede(P);
+    const r = await criarRede(P);
+    const vera = await r.criarPessoa('Vera', { nivel: 'admin', cargo: 'Gestor', modulos: { [r.norte]: [], [r.sul]: [] } });
+    const nina = await r.criarPessoa('Nina', { modulos: { [r.norte]: ['agenda'] } });
+    const leo = await r.criarPessoa('Leo');
+    const { data } = await (await entrar(vera.email)).c.post('/equipe/convites', { email: leo.email, clinicas: [r.sul], cargo: 'Dentista' });
+    const id = data.id;
+    // A chave vai só no e-mail, e outro grupo pode limpar a caixa de saída no meio: aqui ela é conhecida.
+    await sql(`UPDATE convites_equipe SET aceite_hash = encode(sha256('chave-certa'), 'hex') WHERE id = $1`, [id]);
+    const confirmado = async () => (await um('SELECT email_confirmado_em AS em FROM convites_equipe WHERE id = $1', [id])).em !== null;
+    const janelas = [];
+    try {
+      const n = await pessoa(nav, nina.email); janelas.push(n);
+      await irPara(n.pagina, `/convite?id=${id}&chave=chave-certa`);
+      ok('outra conta não confirma o convite alheio, nem com o link certo', await aparece(n.pagina, 'Link de confirmação inválido') && !(await confirmado()), (await texto(n.pagina)).slice(-300));
+
+      const l = await pessoa(nav, leo.email); janelas.push(l);
+      const p = l.pagina;
+      await irPara(p, `/convite?id=${id}`);
+      ok('link cortado: a tela pede para abrir de novo', await aparece(p, 'O link do convite está incompleto.'), (await texto(p)).slice(-300));
+      await irPara(p, `/convite?id=${id}&chave=chave-errada`);
+      ok('chave errada não confirma', await aparece(p, 'Link de confirmação inválido') && !(await confirmado()), (await texto(p)).slice(-300));
+      const cortar = (pedido) => (pedido.url().endsWith('/confirmar') ? pedido.abort() : pedido.continue());
+      await p.setRequestInterception(true);
+      p.on('request', cortar);
+      await irPara(p, `/convite?id=${id}&chave=chave-certa`);
+      ok('sem internet, a tela diz que é a conexão', await aparece(p, 'Sem conexão com a internet.') && !(await confirmado()), (await texto(p)).slice(-300));
+      p.off('request', cortar);
+      await p.setRequestInterception(false);
+      await irPara(p, `/convite?id=${id}&chave=chave-certa`);
+      ok('o link certo confirma, e a chave sai da barra de endereço', await aparece(p, 'E-mail confirmado') && await confirmado() && !p.url().includes('chave'), p.url());
+      await clicar(p, 'Responder ao convite');
+      await clicar(p, 'Aceitar', { tempo: 15000 });
+      ok('aceito, a tela diz de que equipe a pessoa faz parte', await aparece(p, `Você agora também faz parte da equipe de ${r.nomeSul}.`), (await texto(p)).slice(-300));
+      const vinculos = await sql('SELECT clinica_id FROM profissionais_clinicas WHERE profissional_id = $1', [leo.id]);
+      ok('e entra só na unidade do convite', vinculos.length === 1 && Number(vinculos[0].clinica_id) === r.sul, JSON.stringify(vinculos));
+      ok('nenhum erro de página', janelas.every((j) => j.erros.length === 0), janelas.flatMap((j) => j.erros)[0]);
+    } finally {
+      for (const j of janelas) await j.fechar();
+      await apagarRede(P);
+    }
+  },
+
   async equipe(nav, ok) {
     const P = 'EquipeA';
     await apagarRede(P);
@@ -305,7 +350,10 @@ export const grupos = {
     const v = await pessoa(nav, vera.email);
     const p = v.pagina;
     const inteiras = [];
-    p.on('request', (pedido) => { if (/\/rest\/v1\/profissionais\?.*select=(\*|%2A)/.test(pedido.url())) inteiras.push(pedido.url()); });
+    p.on('request', (pedido) => {
+      const { tabela, op, campos } = pedido.url().endsWith('/api/dados') ? JSON.parse(pedido.postData() || '{}') : {};
+      if (tabela === 'profissionais' && op === 'select' && (!campos || /(^|,)\s*\*/.test(campos))) inteiras.push(pedido.postData());
+    });
     try {
       await irPara(p, '/tarefas');
       await aparece(p, 'Nova tarefa');

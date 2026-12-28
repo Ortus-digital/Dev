@@ -1,17 +1,15 @@
 // Fumaça da demonstração publicada (DEMO_PUBLICA=1).
 //
-//   node fumaca-demo.mjs fora                 compra → pagamento → webhook → conta → e-mail, pela internet, sem senha
-//   node fumaca-demo.mjs preparar             (na VPS) entra como conta de exemplo e pede um link de envio; imprime { url, caminho, tamanho }
-//   node fumaca-demo.mjs confirmar <caminho>  (na VPS) confirma o envio e baixa o arquivo pela rota do app
-//   node fumaca-demo.mjs google               (na VPS) a Ana conecta o Google de teste, a fila vai para lá e ela desliga
+//   node fumaca-demo.mjs fora         compra → pagamento → webhook → conta → e-mail, pela internet, sem senha
+//   sudo node fumaca-demo.mjs dentro  na VPS: a Ana entra, guarda um arquivo e o baixa, liga e desliga o Google de teste
 //
-// Na VPS, as chaves e a senha vêm de /etc/ortus-demo/*.env (rodar como ortusdemo). Nada disso é impresso.
+// Na VPS, a senha das contas de exemplo vem de /etc/ortus-demo/mentira.env e não é impressa.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
 const SITE = process.env.SITE || 'https://ortus.trinityforce.duckdns.org';
 const API = process.env.API || 'https://api.ortus.trinityforce.duckdns.org';
-const [modo, arg] = process.argv.slice(2);
+const [modo] = process.argv.slice(2);
 let falhas = 0;
 const ok = (nome, cond, extra = '') => {
   if (!cond) falhas += 1;
@@ -59,9 +57,9 @@ async function fora() {
   ok('webhook assinado chegou, pagamento relido e conta criada', sit.conta_criada === true && sit.pagamento_status === 'aprovado', JSON.stringify(sit));
 
   const caixa = await fetch(`${API}/caixa?para=${encodeURIComponent(email)}`).then((x) => x.text());
-  const link = (caixa.match(/href="(https:\/\/[^"]+\/(?:primeiro-acesso|acesso|auth\/v1\/verify)[^"]*)"/) || [])[1]?.replace(/&amp;/g, '&') || '';
+  const link = (caixa.match(/href="(https:\/\/[^"]+\/(?:primeiro-acesso|acesso)[^"]*)"/) || [])[1]?.replace(/&amp;/g, '&') || '';
   ok('e-mail de acesso na caixa da demonstração', /Abrir link/.test(caixa) && Boolean(link), caixa.slice(0, 120));
-  ok('link do e-mail aponta para o site publicado', link.startsWith(SITE) || link.startsWith(`${API}/auth/v1/verify`), link.slice(0, 80));
+  ok('link do e-mail aponta para o site publicado', link.startsWith(SITE), link.slice(0, 80));
 
   const fechada = await fetch(`${API}/caixa?para=ana.admin@maissorriso.test`).then((x) => x.text());
   ok('caixa de conta de exemplo fica fechada', /caixa dela fica fechada/.test(fechada));
@@ -79,52 +77,34 @@ async function fora() {
   fim();
 }
 
-function lerEnv(arquivo) {
-  return Object.fromEntries(fs.readFileSync(arquivo, 'utf8').split('\n').filter((l) => /^[A-Z_0-9]+=/.test(l))
-    .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1).replace(/^"(.*)"$/, '$1')]));
-}
-
 async function sessao() {
-  const web = lerEnv('/etc/ortus-demo/web.env');
-  const api = lerEnv('/etc/ortus-demo/api.env');
-  const r = await fetch(`http://127.0.0.1:${api.PORTA}/auth/v1/token?grant_type=password`, {
-    method: 'POST', headers: { apikey: web.NEXT_PUBLIC_SUPABASE_ANON_KEY, 'content-type': 'application/json' },
-    body: JSON.stringify({ email: 'ana.admin@maissorriso.test', password: api.SENHA_DEMO }),
-  });
-  const s = await r.json();
-  if (!s.access_token) throw new Error(`login falhou (${r.status})`);
-  const app = `http://127.0.0.1:${web.PORT}`;
-  const chamar = (caminho, init = {}) => fetch(`${app}${caminho}`, {
-    ...init, headers: { authorization: `Bearer ${s.access_token}`, cookie: 'ortus_auth=1', 'content-type': 'application/json', ...(init.headers || {}) },
-  });
-  const pacientes = await fetch(`http://127.0.0.1:${api.PORTA}/rest/v1/pacientes?select=id,nome&order=nome&limit=1`, {
-    headers: { apikey: web.NEXT_PUBLIC_SUPABASE_ANON_KEY, authorization: `Bearer ${s.access_token}` },
-  }).then((x) => x.json());
-  return { chamar, paciente: pacientes[0] };
+  const [, senha] = /^SENHA_DEMO=(.+)$/m.exec(fs.readFileSync('/etc/ortus-demo/mentira.env', 'utf8')) || [];
+  const chamar = (caminho, init = {}) => fetch(`${SITE}${caminho}`, { ...init, headers: { 'content-type': 'application/json', ...(passe ? { authorization: `Bearer ${passe}` } : {}), ...(init.headers || {}) } });
+  let passe = '';
+  const r = await chamar('/api/login/entrar', { method: 'POST', body: JSON.stringify({ email: 'ana.admin@maissorriso.test', senha }) });
+  passe = (await r.json()).access_token;
+  if (!passe) throw new Error(`login falhou (${r.status})`);
+  return chamar;
 }
 
-async function preparar() {
-  const { chamar, paciente } = await sessao();
+async function arquivo(chamar) {
+  const lidos = await chamar('/api/dados', { method: 'POST', body: JSON.stringify({ tabela: 'pacientes', op: 'select', campos: 'id, nome', ordem: [{ col: 'nome', asc: true }], limite: 1 }) }).then((r) => r.json());
+  ok('a Ana lê os pacientes da clínica dela', lidos.dados?.length === 1, JSON.stringify(lidos).slice(0, 160));
   const conteudo = 'arquivo de fumaca da demonstracao\n';
-  const caminho = `pacientes/${paciente.id}/documentos/fumaca-${crypto.randomBytes(3).toString('hex')}.txt`;
-  const r = await chamar('/api/armazenamento', { method: 'POST', body: JSON.stringify({ acao: 'preparar', caminho, tamanho: Buffer.byteLength(conteudo), contentType: 'text/plain' }) });
-  const d = await r.json();
-  if (d.modo !== 'r2' || !d.url) throw new Error(`preparar: ${r.status} ${JSON.stringify(d).slice(0, 200)}`);
-  process.stdout.write(`${JSON.stringify({ url: d.url, caminho, conteudo })}\n`);
-}
-
-async function confirmar(caminho) {
-  const { chamar } = await sessao();
+  const caminho = `pacientes/${lidos.dados[0].id}/documentos/fumaca-${crypto.randomBytes(3).toString('hex')}.txt`;
+  const p = await chamar('/api/armazenamento', { method: 'POST', body: JSON.stringify({ acao: 'preparar', caminho, tamanho: Buffer.byteLength(conteudo), contentType: 'text/plain' }) });
+  const { modo: destino, url } = await p.json();
+  ok('licença de envio', p.ok && destino === 'r2' && url.startsWith(API), `${p.status} ${destino}`);
+  const envio = await fetch(url, { method: 'PUT', headers: { 'content-type': 'text/plain' }, body: conteudo });
+  ok('o arquivo vai direto para o armazenamento', envio.ok, String(envio.status));
   const c = await chamar('/api/armazenamento', { method: 'POST', body: JSON.stringify({ acao: 'confirmar', caminho }) });
   ok('confirmar o envio (cota registrada)', c.ok, `${c.status} ${(await c.text().catch(() => '')).slice(0, 160)}`);
-  const b = await chamar(`/api/armazenamento/arquivo?caminho=${encodeURIComponent(caminho)}`, { headers: { 'content-type': '' } });
+  const b = await chamar(`/api/armazenamento/arquivo?caminho=${encodeURIComponent(caminho)}`);
   const texto = await b.text();
-  ok('baixar pela rota do app devolve o mesmo conteúdo', b.ok && texto === 'arquivo de fumaca da demonstracao\n', `${b.status} ${texto.slice(0, 80)}`);
-  fim();
+  ok('baixar pela rota do Ortus devolve o mesmo conteúdo', b.ok && texto === conteudo, `${b.status} ${texto.slice(0, 80)}`);
 }
 
-async function google() {
-  const { chamar } = await sessao();
+async function google(chamar) {
   const st = await chamar('/api/google/status').then((r) => r.json());
   ok('perfil: integração do Google ligada', st.integracao === true, JSON.stringify(st));
   if (st.conectado) await chamar('/api/google/desconectar', { method: 'POST', body: '{}' });
@@ -146,11 +126,12 @@ async function google() {
   const des = await chamar('/api/google/desconectar', { method: 'POST', body: '{}' });
   const st3 = await chamar('/api/google/status').then((r) => r.json());
   ok('desligar volta ao estado inicial', des.ok && st3.conectado === false, JSON.stringify(st3));
-  fim();
 }
 
 if (modo === 'fora') await fora();
-else if (modo === 'google') await google();
-else if (modo === 'preparar') await preparar();
-else if (modo === 'confirmar') await confirmar(arg);
-else { console.log('uso: node fumaca-demo.mjs fora | preparar | confirmar <caminho> | google'); process.exit(2); }
+else if (modo === 'dentro') {
+  const chamar = await sessao();
+  await arquivo(chamar);
+  await google(chamar);
+  fim();
+} else { console.log('uso: node fumaca-demo.mjs fora | dentro'); process.exit(2); }

@@ -1,31 +1,36 @@
 // O encontro do aplicativo de Windows com o banco: o motor de sincronização de verdade (ortus/desktop/lib)
-// contra todas as migrations da pasta, com as permissões e os gatilhos valendo. Tudo no mesmo processo:
-// Postgres em memória (PGlite), o mini PostgREST de rest.mjs e um SQLite em memória por computador.
+// contra a API e o Postgres do ambiente, com todas as migrations, as permissões e os gatilhos valendo. Cada computador
+// é um SQLite em memória neste processo.
 //
-//   node aplicativo-banco.mjs
+//   bash reiniciar.sh && node aplicativo-banco.mjs     (ambiente recém-subido: o teste mexe nas contas de exemplo)
 //
 // Migration que muda nome de coluna, regra de gatilho ou permissão usada pelo aplicativo reprova aqui.
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { abrirBanco } from './banco.mjs';
-import { Rest, respostaDeErro } from './rest.mjs';
-import { semear, USUARIOS } from './seed.mjs';
+import { USUARIOS } from './seed.mjs';
+import { API, entrar, sql } from './util.mjs';
 
 const ORTUS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ortus');
 const requerer = createRequire(path.join(ORTUS, 'package.json'));
 const { criarBanco } = requerer('./desktop/lib/sqlite.cjs');
+const { criarNuvem } = requerer('./desktop/lib/nuvem.cjs');
+const { criarLogin } = requerer('./desktop/lib/login.cjs');
 const { criarSync } = requerer('./desktop/lib/sync.cjs');
+const { criarArquivos } = requerer('./desktop/lib/arquivos.cjs');
 const { criarReservaWhatsapp } = requerer('./desktop/lib/reservaWhatsapp.cjs');
 const { AO_EXCLUIR, ORDEM_SYNC, TABELAS } = requerer('./desktop/lib/esquema.cjs');
 
-const URL_NUVEM = 'https://nuvem.local';
 // As funções das telas (lib/…), no modo aplicativo: gravam no SQLite do computador em que a tela está aberta.
-Object.assign(process.env, { NEXT_PUBLIC_ORTUS_APLICATIVO: '1', NEXT_PUBLIC_SUPABASE_URL: URL_NUVEM, NEXT_PUBLIC_SUPABASE_ANON_KEY: 'publica' });
+process.env.NEXT_PUBLIC_ORTUS_APLICATIVO = '1';
 await import(pathToFileURL(path.join(ORTUS, 'testes', 'gancho.mjs')).href);
 const daTela = (nome) => import(pathToFileURL(path.join(ORTUS, `${nome}.ts`)).href);
 const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** O que cada computador guarda em disco. */
+const DISCO = fs.mkdtempSync(path.join(os.tmpdir(), 'ortus-aplicativo-'));
 let bons = 0;
 const falhas = [];
 function ver(nome, ok, detalhe = null) {
@@ -40,36 +45,34 @@ for (const nome of ['warn', 'error', 'info']) console[nome] = () => {};
 console.log = (...args) => { if (!/^\d{4}-\d{2}-\d{2}T\S+ \[/.test(String(args[0]))) mostrar(...args); };
 
 // ------------------------------------------------------------------- nuvem
-const { db, erros } = await abrirBanco({ silencioso: true });
-if (erros.length) {
-  for (const { arquivo, erro } of erros) mostrar(`  FALHA na migration ${arquivo}: ${erro}`);
-  process.exit(1);
-}
-await semear((texto, params = []) => db.query(texto, params), (senha) => crypto.createHash('sha256').update(String(senha)).digest('hex'));
+/** O banco direto, sem passar pela API: é assim que o teste confere, e é assim que "alguém mexe no site". */
+const db = { query: async (texto, params = []) => ({ rows: await sql(texto, params) }) };
+const um = async (texto, params = []) => (await sql(texto, params))[0];
 
 /** `perderResposta`: a próxima gravação entra no banco, mas a conexão cai antes de a resposta voltar. `antesDe`: o que acontece no banco um instante antes do pedido. */
 const nuvem = { fora: false, perderResposta: false, antesDe: null, pedidos: [], recusas: [], daEquipe: new Set() };
-// O PGlite tem uma conexão só: um pedido por vez, senão a transação de um entra na do outro.
-let vez = Promise.resolve();
-const emFila = (fazer) => {
-  const resposta = vez.then(fazer, fazer);
-  vez = resposta.catch(() => {});
-  return resposta;
-};
-const rest = new Rest((claims, fazer) => emFila(async () => {
-  await db.exec('BEGIN');
-  try {
-    await db.exec(`SET LOCAL ROLE ${claims.role}`);
-    await db.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify(claims)]);
-    const resposta = await fazer(db);
-    await db.exec('COMMIT');
-    return resposta;
-  } catch (err) {
-    await db.exec('ROLLBACK').catch(() => {});
-    throw err;
+
+/** A rede entre o computador e a API. */
+async function pedirANuvem(endereco, opcoes) {
+  if (nuvem.fora) throw new TypeError('fetch failed');
+  const caminho = endereco.slice(`${API}/api/`.length);
+  const { tabela, op, campos = '*' } = caminho === 'dados' ? JSON.parse(opcoes.body) : {};
+  const pedido = tabela ? `${op} ${tabela}` : caminho;
+  nuvem.pedidos.push(pedido);
+  if (nuvem.antesDe?.pedido === pedido) {
+    const { fazer } = nuvem.antesDe;
+    nuvem.antesDe = null;
+    await fazer();
   }
-}));
-await rest.carregarCatalogo(db);
+  if (tabela === 'profissionais') nuvem.daEquipe.add(campos);
+  const resposta = await fetch(endereco, opcoes);
+  if (nuvem.perderResposta && tabela && op !== 'select') {
+    nuvem.perderResposta = false;
+    throw new TypeError('fetch failed');
+  }
+  if (!resposta.ok) nuvem.recusas.push({ pedido, status: resposta.status, ...(await resposta.clone().json()) });
+  return resposta;
+}
 
 /** A porta de dados do aplicativo (app/api/local/db/route.ts), no computador em que a tela está aberta. */
 let telaAberta = null;
@@ -85,46 +88,13 @@ function portaLocal({ tabela, op = 'select', filtros, ordem, limite, offset, ope
   }
 }
 
-// O login de cada computador é o e-mail da pessoa: é ele que diz ao banco quem está pedindo.
-globalThis.fetch = async (endereco, opcoes = {}) => {
-  if (endereco === '/api/local/db') return portaLocal(JSON.parse(opcoes.body));
-  if (nuvem.fora) throw new TypeError('fetch failed');
-  const url = new URL(endereco);
-  const metodo = opcoes.method || 'GET';
-  const cabecalhos = Object.fromEntries(Object.entries(opcoes.headers || {}).map(([nome, valor]) => [nome.toLowerCase(), valor]));
-  const quem = pessoas[cabecalhos.authorization.replace('Bearer ', '')];
-  const alvo = url.pathname.replace('/rest/v1', '');
-  nuvem.pedidos.push(`${metodo} ${alvo.slice(1)}`);
-  if (nuvem.antesDe?.pedido === `${metodo} ${alvo.slice(1)}`) {
-    const { fazer } = nuvem.antesDe;
-    nuvem.antesDe = null;
-    await fazer();
-  }
-  if (alvo === '/profissionais') nuvem.daEquipe.add(url.searchParams.get('select') ?? '*');
-  const responder = (status, corpo) => new Response(corpo === null ? null : JSON.stringify(corpo), { status, headers: { 'content-type': 'application/json', date: new Date().toUTCString() } });
-  try {
-    const r = await rest.tratar({
-      metodo, caminho: alvo, busca: url.searchParams, cabecalhos, corpo: opcoes.body ? JSON.parse(opcoes.body) : null,
-      claims: { sub: quem.id, email: quem.email, role: 'authenticated' },
-    });
-    if (nuvem.perderResposta && metodo !== 'GET' && !alvo.startsWith('/rpc/')) {
-      nuvem.perderResposta = false;
-      throw new TypeError('fetch failed');
-    }
-    return responder(r.status, r.corpo);
-  } catch (err) {
-    if (err instanceof TypeError) throw err;
-    const { status, corpo } = respostaDeErro(err);
-    nuvem.recusas.push({ metodo, alvo, status, code: corpo.code, message: corpo.message });
-    return responder(/^PT(\d{3})$/.exec(corpo.code)?.[1] ?? status, corpo);
-  }
-};
+const rede = globalThis.fetch;
+globalThis.fetch = async (endereco, opcoes = {}) => (endereco === '/api/local/db' ? portaLocal(JSON.parse(opcoes.body)) : rede(endereco, opcoes));
 
-const um = async (texto, params = []) => (await db.query(texto, params)).rows[0];
 const pessoas = {};
 for (const [chave, { email }] of Object.entries(USUARIOS)) {
-  const linha = await um('SELECT u.id, p.id AS prof FROM auth.users u JOIN profissionais p ON p.user_id = u.id WHERE u.email = $1', [email]);
-  pessoas[chave] = { chave, email, id: linha.id, prof: Number(linha.prof) };
+  const { token, user } = await entrar(email);
+  pessoas[chave] = { chave, email, token, id: user.id, prof: Number((await um('SELECT id FROM profissionais WHERE user_id = $1', [user.id])).id) };
 }
 const clinicaDe = async (nome) => Number((await um('SELECT id FROM clinicas WHERE nome = $1', [nome])).id);
 const A = await clinicaDe('Mais Sorriso');
@@ -134,15 +104,16 @@ const { ana, bia, caio, dani, fabi } = pessoas;
 // ------------------------------------------------------------- computadores
 function computador(nome, quem) {
   const pc = { quem, desligada: false, perdeu: [] };
-  const sessaoAtual = async () => ({ situacao: nuvem.fora ? 'sem_rede' : 'valida', sessao: { access_token: pc.quem.chave, user: { id: pc.quem.id } } });
-  const obterConfig = () => ({ url: URL_NUVEM, anonKey: 'publica' });
+  const sessaoAtual = async () => ({ situacao: nuvem.fora ? 'sem_rede' : 'valida', sessao: { access_token: pc.quem.token, user: { id: pc.quem.id } } });
   pc.banco = criarBanco(':memory:', { instalacaoId: nome, usuarioAtual: () => pc.quem.id });
+  const daqui = criarNuvem({ banco: pc.banco, site: API, sessaoAtual, buscar: pedirANuvem });
   pc.sync = criarSync({
-    banco: pc.banco, obterConfig, sessaoAtual,
+    banco: pc.banco, nuvem: daqui, sessaoAtual,
     aoDesligar: () => { pc.desligada = true; },
     aoPerderClinica: (clinica, dados) => pc.perdeu.push({ clinica, ...dados }),
   });
-  pc.reserva = criarReservaWhatsapp({ banco: pc.banco, obterConfig, sessaoAtual, buscar: (...args) => globalThis.fetch(...args) });
+  pc.reserva = criarReservaWhatsapp({ banco: pc.banco, nuvem: daqui, sessaoAtual });
+  pc.arquivos = criarArquivos({ banco: pc.banco, nuvem: daqui, site: API, sessaoAtual, pasta: path.join(DISCO, nome) });
   pc.rodar = async (vezes = 1) => {
     let estado = null;
     for (let i = 0; i < vezes; i += 1) estado = await pc.sync.sincronizarAgora({ semEsperar: true });
@@ -228,7 +199,7 @@ const consulta = (pc, mais = {}) => pc.gravar('agendamentos', 'insert', {
 assunto('Agenda');
 {
   ver('a cópia inicial termina sem recusa nenhuma', estado.estado === 'sincronizado' && !nuvem.recusas.length, [estado, nuvem.recusas.slice(0, 3)]);
-  ver('o banco diz onde a pessoa entra', nuvem.pedidos.includes('POST rpc/acesso_do_aplicativo'));
+  ver('o banco diz onde a pessoa entra', nuvem.pedidos.includes('aplicativo/acesso'));
 
   const nova = consulta(pc1);
   await pc1.rodar();
@@ -310,6 +281,7 @@ const { listarAReceber } = await daTela('lib/aReceber');
 const { dividirEmParcelas, montarRecebimento, opcoesDeForma } = await daTela('lib/dinheiro');
 const { TAXAS_MAQUININHA_PADRAO } = await daTela('lib/configDefaults');
 const { excluirTratamento } = await daTela('lib/db/tratamentos');
+const { hojeNoFuso } = await daTela('lib/fuso');
 const { dados: tabelas } = await daTela('lib/local/consulta');
 const { camposDoConflito, textoDoAviso, textosDoConflito } = await daTela('app/configuracoes/sincronizacao/textos');
 
@@ -625,7 +597,7 @@ assunto('Orçamento, cobrança e comissão sem internet');
     await pc1.rodar(2);
     await pc1.naTela(async () => {
       const [comissao] = pc1.todos('comissoes_lancamentos', { paciente_id: pac });
-      await daComissao.pagarComissoes([comissao.id], agora().slice(0, 10));
+      await daComissao.pagarComissoes([comissao.id], hojeNoFuso());
       await debitos.estornarRecebimento({ tabela: 'agendamentos', id }, 'engano');
     });
     await pc1.rodar(2);
@@ -811,12 +783,11 @@ assunto('Orçamento aprovado num lugar e mudado ou recusado no outro');
     const [dono, orc] = await preparar('Assinatura suspensa');
     await pc1.naTela(() => aprovar(orc));
     await casar(pc1, pc2);
-    const rede = globalThis.fetch;
-    globalThis.fetch = async (endereco, opcoes = {}) => (endereco !== '/api/local/db' && (opcoes.method ?? 'GET') !== 'GET' && !String(endereco).includes('/rpc/')
-      ? new Response(JSON.stringify({ code: 'PT402', message: 'Assinatura suspensa.' }), { status: 402, headers: { 'content-type': 'application/json', date: new Date().toUTCString() } }) : rede(endereco, opcoes));
+    const suspender = (sim) => db.query('UPDATE redes SET ativa = $2 WHERE id = (SELECT rede_id FROM clinicas WHERE id = $1)', [A, !sim]);
+    await suspender(true);
     await pc1.naTela(async () => { await orcamentos.desfazerAprovacao(await reler(orc), 'errei o preço'); await orcamentos.reabrirOrcamento(await reler(orc), null); });
     await pc1.rodar(2);
-    globalThis.fetch = rede;
+    await suspender(false);
     const recusadas = pc1.lista().length;
     for (const c of [...pc1.lista()].reverse()) pc1.banco.resolverConflito(c.id, 'local');
     await casar(pc1, pc2);
@@ -889,8 +860,15 @@ assunto('Várias pessoas no mesmo computador');
 assunto('Computador dividido: cada pessoa lê o que leria no site');
 {
   const noSite = async (quem, tabela) => {
-    const r = await rest.tratar({ metodo: 'GET', caminho: `/${tabela}`, busca: new URLSearchParams({ select: 'id', limit: '10000' }), cabecalhos: {}, corpo: null, claims: { sub: quem.id, email: quem.email, role: 'authenticated' } });
-    return r.corpo.map((l) => String(l.id)).sort();
+    const ids = [];
+    for (let offset = 0; ids.length === offset; offset += 1000) {
+      const r = await fetch(`${API}/api/dados`, {
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${quem.token}` },
+        body: JSON.stringify({ tabela, op: 'select', campos: 'id', ordem: [{ col: 'id' }], limite: 1000, offset }),
+      });
+      ids.push(...(await r.json()).dados.map((l) => String(l.id)));
+    }
+    return ids.sort();
   };
   /** As tabelas em que a tela do computador não mostra o mesmo que o site. */
   const diferentes = async (pc) => {
@@ -1116,7 +1094,7 @@ assunto('Troca de unidade e acesso');
     await db.query("INSERT INTO paciente_debitos (paciente_id, clinica_id, descricao, valor, status) VALUES ($1, $2, 'Canal', 300, 'pendente')", [pac, A]);
     await casar(pc1, soA);
     await soA.naTela(() => receberConta(pac, 300));
-    nuvem.antesDe = { pedido: 'PATCH paciente_debitos', fazer: async () => {
+    nuvem.antesDe = { pedido: 'update paciente_debitos', fazer: async () => {
       await db.query('UPDATE pacientes SET clinica_id = $2 WHERE id = $1', [pac, B]);
       await db.query('UPDATE paciente_debitos SET clinica_id = $2 WHERE paciente_id = $1', [pac, B]);
     } };
@@ -1165,7 +1143,7 @@ assunto('Troca de unidade e acesso');
 // ------------------------------------------------------------------ WhatsApp
 assunto('WhatsApp em dois computadores');
 {
-  await db.exec('DELETE FROM whatsapp_envios; DELETE FROM whatsapp_agendadas;');
+  for (const tabela of ['whatsapp_envios', 'whatsapp_agendadas']) await db.query(`DELETE FROM ${tabela}`);
   await db.query("INSERT INTO permissoes_modulos (profissional_id, clinica_id, modulo, pode_acessar) VALUES ($1, $2, 'agenda', true) ON CONFLICT (profissional_id, clinica_id, modulo) DO UPDATE SET pode_acessar = true", [bia.prof, A]);
   const recepcao = computador('recepcao', bia);
   const consultorio = computador('consultorio', bia);
@@ -1193,9 +1171,119 @@ assunto('WhatsApp em dois computadores');
   ver('mensagem agendada: só um pega', pegaram.filter((r) => r.reservada).length === 1, [pegaram, ultimas()]);
 }
 
+// ---------------------------------------------------------------- novidades
+assunto('Quais tabelas têm novidade');
+{
+  const parado = computador('parado', ana);
+  await parado.rodar();
+  /** Um ciclo comum, e o que ele pediu. */
+  const ciclo = async () => {
+    nuvem.pedidos.length = 0;
+    await parado.sync.sincronizarAgora();
+    return nuvem.pedidos.join(', ');
+  };
+  const incluir = (titulo, demora = 0) => db.query('INSERT INTO tarefas (clinica_id, titulo) SELECT $1::bigint, $2 FROM pg_sleep($3)', [A, titulo, demora]);
+  const tem = (titulo) => parado.todos('tarefas', { titulo }).length === 1;
+  let pediu = await ciclo();
+  ver('computador parado: um pedido por ciclo', pediu === 'dados/novidades', pediu);
+  await incluir('Novidade');
+  pediu = await ciclo();
+  ver('novidade numa tabela: só ela é lida', pediu === 'dados/novidades, select tarefas' && tem('Novidade'), pediu);
+
+  // O carimbo é o da hora em que a gravação começou: quando esta aparece, a posição já passou dele.
+  const demorada = incluir('Começou antes', 2);
+  await esperar(300);
+  await incluir('Começou depois');
+  await ciclo();
+  const [antes, depois] = [tem('Começou antes'), tem('Começou depois')];
+  await demorada;
+  await ciclo();
+  const semReler = tem('Começou antes');
+  await parado.rodar();
+  ver('gravação que começou antes de outra e apareceu depois: chega na releitura', !antes && depois && !semReler && tem('Começou antes'), [antes, depois, semReler]);
+}
+
+// ------------------------------------------------------------ fichas pesadas
+assunto('Fichas que não cabem numa resposta da API');
+{
+  // Foto antiga embutida na ficha: 30 de 1 MB, e uma que sozinha passa do teto.
+  const pesada = (nome, mega) => um(`INSERT INTO pacientes (id, nome, clinica_id, ficha_medica) VALUES (gen_random_uuid(), $1, $2, jsonb_build_object('texto_livre', repeat('x', $3::int * 1048576))) RETURNING id`, [nome, A, mega]);
+  for (let i = 0; i < 30; i += 1) await pesada('Pesada', 1);
+  const { id: gigante } = await pesada('Gigante', 21);
+  const seguinte = await novoPaciente('Depois da gigante');
+  const novo = computador('pesado', ana);
+  const { estado: fim } = await novo.rodar();
+  const pesadas = novo.todos('pacientes', { nome: 'Pesada' });
+  ver('instalação nova: a cópia termina, com as 30 inteiras', fim === 'sincronizado' && pesadas.length === 30 && pesadas.every((p) => p.ficha_medica.texto_livre.length === 1048576), [fim, pesadas.length, ultimas()]);
+  ver('…e só a que não cabe nem sozinha fica de fora', !novo.obter('pacientes', gigante) && Boolean(novo.obter('pacientes', seguinte)));
+  await db.query("DELETE FROM pacientes WHERE nome IN ('Pesada', 'Gigante')");
+}
+
+// ------------------------------------------------------------------ arquivos
+assunto('Documentos entre computadores');
+{
+  const [daqui, dela, soAgenda] = [computador('anexa', ana), computador('abre', ana), computador('só agenda', fabi)];
+  const laudo = `pacientes/${await novoPaciente('Com documento')}/documentos/1_laudo.pdf`;
+  const naFilial = `pacientes/${await novoPaciente('Com documento na filial', B)}/documentos/2_exame.pdf`;
+  await casar(daqui, dela, soAgenda);
+  const anexar = async (pc, caminho) => {
+    await pc.arquivos.guardar(caminho, '%PDF-1.4 laudo');
+    pc.arquivos.enfileirar({ caminho, op: 'enviar', tipo: 'application/pdf' });
+    await pc.arquivos.rodar();
+  };
+
+  await anexar(daqui, laudo);
+  ver('o documento anexado aqui vai para o site e abre no outro computador', !daqui.arquivos.listar().length && await dela.arquivos.buscar(laudo) && fs.readFileSync(path.join(DISCO, 'abre', laudo), 'utf8') === '%PDF-1.4 laudo', daqui.arquivos.listar());
+  await anexar(daqui, laudo);
+  ver('a confirmação se perdeu e ele vai de novo: o site diz que já tem, e a fila anda', !daqui.arquivos.listar().length, daqui.arquivos.listar());
+  await anexar(soAgenda, naFilial);
+  const [recusado] = soAgenda.arquivos.listar();
+  ver('quem não entra na ficha não anexa, e a tela mostra a frase do site', recusado?.parado && /não tem acesso à ficha/.test(recusado.frase), recusado);
+  daqui.arquivos.enfileirar({ caminho: laudo, op: 'apagar' });
+  await daqui.arquivos.rodar();
+  ver('apagado aqui, não abre mais em lugar nenhum', !daqui.arquivos.listar().length && !(await computador('depois', ana).arquivos.buscar(laudo)), daqui.arquivos.listar());
+}
+
+// --------------------------------------------------------------------- login
+assunto('O login do computador, na API de verdade');
+{
+  const arquivo = path.join(DISCO, 'sessao.json');
+  const banco = criarBanco(':memory:', { instalacaoId: 'login', usuarioAtual: () => caio.id });
+  let recusas = 0;
+  const daqui = criarNuvem({ banco, site: API, sessaoAtual: (opcoes) => login.sessaoAtual(opcoes) });
+  const login = criarLogin({ arquivo, desvioMs: daqui.desvio, renovar: daqui.renovar, aoRecusar: () => { recusas += 1; } });
+  const novoLogin = async () => (await entrar(caio.email)).c;
+  const conta = await novoLogin();
+  login.guardar({ ...conta.sessao, entrou: true });
+  const primeira = login.ler();
+  const lerPacientes = () => daqui.ler(login.ler(), 'pacientes', { campos: 'id', limite: 1 }).then((linhas) => linhas.length, (err) => err.status);
+
+  const { situacao, sessao: segunda } = await login.sessaoAtual({ forcar: true });
+  ver('renova: outro passe e outra chave, da mesma pessoa', situacao === 'renovada' && segunda.refresh_token !== primeira.refresh_token && segunda.user.id === caio.id && segunda.expires_at > Date.now() / 1000 + 3000 && await lerPacientes() === 1, [situacao, segunda?.user]);
+  login.gravar(primeira);
+  const recuperada = await login.sessaoAtual({ forcar: true });
+  ver('a resposta da renovação se perdeu: a chave de antes ainda serve', recuperada.situacao === 'renovada' && await lerPacientes() === 1, recuperada.situacao);
+  login.gravar({ ...login.ler(), expires_at: 0 });
+  const daJanela = await login.renovarParaJanela();
+  ver('a janela recebe pelo programa o mesmo que a API daria', daJanela.status === 200 && JSON.stringify(Object.keys(daJanela.corpo).sort()) === JSON.stringify(Object.keys(conta.sessao).sort()) && daJanela.corpo.user.email === caio.email, daJanela);
+
+  // Em outro aparelho, a pessoa sai de todos.
+  const { situacao: antes } = await login.sessaoAtual();
+  await (await novoLogin()).post('/login/sair', { todos: true });
+  let depois = 1;
+  // A API lembra por alguns segundos que a sessão valia.
+  for (let i = 0; i < 25 && depois !== 401; i += 1) {
+    await esperar(500);
+    depois = await lerPacientes();
+  }
+  ver('acesso encerrado em outro aparelho: o pedido seguinte descobre, e o computador pede para entrar de novo', antes === 'valida' && depois === 401 && recusas === 1 && (await login.sessaoAtual()).situacao === 'recusada' && login.ler().user.id === caio.id, [antes, depois, recusas]);
+  login.guardar({ ...(await novoLogin()).sessao, entrou: true });
+  ver('…e entrar com a senha resolve', (await login.sessaoAtual()).situacao === 'valida' && await lerPacientes() === 1);
+}
+
 const internos = nuvem.recusas.filter((r) => r.status >= 500);
 ver('nenhum erro interno do banco no caminho todo', !internos.length, internos.slice(0, 3));
 
 mostrar(`\n${bons} de ${bons + falhas.length} verificações passaram`);
-await db.close();
+fs.rmSync(DISCO, { recursive: true, force: true });
 process.exit(falhas.length ? 1 : 0);

@@ -8,7 +8,7 @@ const gabriel = await entrar('gabriel@ortus.test');
 const ana = await entrar('ana.admin@maissorriso.test');
 
 secao('Integrações — Mercado Pago');
-// Nasce sem a linha do painel: valem as variáveis de ambiente do dev.mjs.
+// Nasce sem a linha do painel: valem as variáveis de ambiente do servidor de teste.
 await sql(`DELETE FROM plataforma_integracoes WHERE chave = 'mercadopago'`);
 const antes = await api(gabriel, '/api/super-admin/integracoes');
 ok('GET traz o bloco do Mercado Pago usando o ambiente',
@@ -73,7 +73,7 @@ ok('desligado volta a usar o ambiente',
   && off.dados.mercadopago.painelTokenDefinido === true, JSON.stringify(off.dados?.mercadopago));
 
 // O token vale quando é salvo e é revogado depois, com uma clínica já em modo de consulta e a fatura em aberto.
-const provedor = (corpo) => fetch(`${env.NEXT_PUBLIC_SUPABASE_URL}/provedor/_teste/config`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(corpo) });
+const provedor = (corpo) => fetch(`${env.URL_DO_TESTE}/provedor/_teste/config`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(corpo) });
 const rotina = async () => (await api(null, '/api/assinaturas/processar', { cabecalhos: { authorization: `Bearer ${SEGREDO_CRON}` } })).dados;
 const comprar = async (n) => { await sql(`DELETE FROM limites_publicos`); return api(null, '/api/public/assinatura/checkout', { metodo: 'POST', corpo: { plano: 'basico', clinica: 'Clínica Teste MP', responsavel: 'Testador', email: `mp.teste${n}@x.test`, telefone: '(11) 98888-7777', aceite: true } }); };
 const [redeMP] = await sql(`INSERT INTO redes (nome, plano, valor_mensal_centavos, dia_vencimento, cobranca_automatica, contato_email) VALUES ('E2E Mercado Pago', 'basico', 9700, 10, true, 'e2e.mp@x.test') RETURNING id`);

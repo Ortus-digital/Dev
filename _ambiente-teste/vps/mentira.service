@@ -1,0 +1,29 @@
+# @SISTEMA@: os serviços de mentira da demonstração. Gerado na publicação.
+
+[Unit]
+Description=@SISTEMA@ - serviços de mentira
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@SISTEMA@
+Group=@SISTEMA@
+WorkingDirectory=/opt/@SISTEMA@/atual/_ambiente-teste
+EnvironmentFile=/etc/@SISTEMA@/mentira.env
+ExecStart=/usr/bin/node /opt/@SISTEMA@/atual/_ambiente-teste/servidor.mjs
+Restart=always
+# Se não sobe, espera cada vez mais (até 2 minutos) em vez de gastar o processador dos outros sistemas.
+RestartSec=3
+RestartSteps=5
+RestartMaxDelaySec=2min
+SyslogIdentifier=@SISTEMA@-mentira
+MemoryHigh=400M
+MemoryMax=600M
+CPUQuota=80%
+
+@TRANCAS@
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
