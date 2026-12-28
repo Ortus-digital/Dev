@@ -14,8 +14,8 @@ const log = require('./log.cjs');
  *    próprio binário do Electron (ELECTRON_RUN_AS_NODE), então a máquina da
  *    clínica não precisa ter Node instalado.
  *
- * A janela e o WhatsApp nunca falam com a Vercel: todos os `/api/*` rodam
- * aqui dentro.
+ * A janela só fala com este servidor. O que é do computador ele mesmo atende; o
+ * resto de `/api` repassa ao site (lib/local/site.ts).
  */
 
 function esperarHttp(porta, { timeoutMs = 120_000, intervaloMs = 300, caminho = '/' } = {}) {

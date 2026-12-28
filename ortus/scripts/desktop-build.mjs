@@ -2,7 +2,7 @@
 /**
  * Build do desktop.
  *
- * 1. gera `desktop/config.json` (Supabase, chave anônima e endereço do site);
+ * 1. gera `desktop/config.json` (o endereço do site);
  * 2. roda `next build` com `output: 'standalone'`, num ambiente que só tem
  *    o que o aplicativo precisa (nenhum segredo do servidor do site);
  * 3. copia `public/` e `.next/static/` para dentro do standalone, como o
@@ -66,14 +66,9 @@ const removidos = removerArquivosDeAmbiente(standalone);
 if (removidos.length) {
   console.log(`    cópias de arquivo de ambiente retiradas do standalone: ${removidos.join(', ')}`);
 }
-// O Next copia a pasta scripts/ para o standalone. Ela é ferramenta de
-// desenvolvimento (auditoria, migração) e não roda dentro do aplicativo.
-const scriptsNoPacote = path.join(standalone, 'scripts');
-if (fs.existsSync(scriptsNoPacote)) {
-  fs.rmSync(scriptsNoPacote, { recursive: true, force: true });
-  console.log('    scripts de desenvolvimento retirados do standalone.');
-}
-for (const nome of ['dist-desktop', 'build', 'docs']) {
+// O Next copia para o standalone o que acha na raiz. Ferramenta de desenvolvimento e o que é
+// do servidor (a API, o banco) não rodam dentro do aplicativo.
+for (const nome of ['scripts', 'testes', 'docs', 'build', 'dist-desktop', 'api', 'banco', 'deploy']) {
   const pasta = path.join(standalone, nome);
   if (!fs.existsSync(pasta)) continue;
   fs.rmSync(pasta, { recursive: true, force: true });

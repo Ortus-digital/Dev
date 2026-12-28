@@ -2,9 +2,6 @@ import { NextResponse } from 'next/server';
 import { recusarForaDaJanela } from '@/lib/local/janela';
 import { comandoYtMusicLocal, desktopAtivo, estadoYtMusicLocal, type AcaoYtMusic } from '@/lib/local/ponte';
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
-
 const ACOES = new Set<string>([
   'tocar', 'pausar', 'retomar', 'alternar', 'buscar', 'volume', 'mostrar', 'fechar', 'entrar', 'proxima', 'anterior',
 ] satisfies AcaoYtMusic[]);

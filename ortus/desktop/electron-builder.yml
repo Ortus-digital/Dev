@@ -6,9 +6,9 @@
 #   - o servidor Next autocontido (extraResources/app)
 #   - o serviço do WhatsApp com node_modules próprio (extraResources/whatsapp)
 #   - o Chromium do Puppeteer (extraResources/chromium)
-#   - a configuração pública do Supabase (config.json)
+#   - o endereço do site (config.json)
 #
-# O que NÃO vai: SUPABASE_SERVICE_ROLE_KEY, DATABASE_URL e nenhum .env.
+# O que NÃO vai: a API, DATABASE_URL, ORTUS_JWT_SEGREDO e nenhum .env.
 # Quem garante é o desktop/afterpack.cjs, que varre a pasta final com o
 # scripts/desktop-verificar.mjs e derruba o build se achar segredo.
 # =====================================================================

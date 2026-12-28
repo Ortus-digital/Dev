@@ -8,9 +8,8 @@ const log = require('./log.cjs');
 /**
  * Arquivos da clínica (documentos, fotos, logo) entre este computador e o site.
  *
- * O armazenamento da nuvem só abre para quem tem a chave do servidor, e ela não
- * vem no aplicativo. Tudo passa pelas rotas do site, com o login da pessoa: é lá
- * que se confere a permissão, a cota e o tipo do arquivo.
+ * Tudo passa pelas rotas do site, com o login da pessoa: é lá que se confere a
+ * permissão, a cota e o tipo do arquivo.
  *
  * - `enfileirar`: o arquivo já está no disco; sobe quando houver internet.
  * - `buscar`: o que veio do site é guardado aqui na primeira vez que alguém abre.
@@ -22,7 +21,6 @@ const ESPERAS_MIN = [1, 5, 15, 60, 240];
 const DESISTE_DEPOIS = 12;
 /** O site limita os envios por pessoa. Quando ele pede calma, a fila inteira espera: não é culpa do arquivo da vez. */
 const PAUSA_MS = 5 * 60_000;
-const TEMPO_PEDIDO_MS = 30_000;
 const TEMPO_ARQUIVO_MS = 5 * 60_000;
 /** Ao baixar, o site tem de começar a responder logo; o arquivo pode ser grande e a internet, lenta. */
 const TEMPO_RESPOSTA_MS = 15_000;
@@ -57,14 +55,14 @@ const semPontos = (caminho) => caminho.split('/').every((parte) => parte && part
  * @param {object} ctx
  * @param {object} ctx.banco  instância de criarBanco()
  * @param {string} ctx.pasta  onde os arquivos ficam neste computador
- * @param {() => { site: string, url: string, anonKey: string }} ctx.obterConfig
+ * @param {object} ctx.nuvem  instância de criarNuvem()
+ * @param {string} ctx.site  o endereço do site, sem barra no fim
  * @param {() => Promise<{ situacao: string, sessao: object|null }>} ctx.sessaoAtual
  */
-function criarArquivos({ banco, pasta, obterConfig, sessaoAtual, buscarHttp = (url, opcoes) => fetch(url, opcoes), tempoRespostaMs = TEMPO_RESPOSTA_MS }) {
+function criarArquivos({ banco, pasta, nuvem, site, sessaoAtual, buscarHttp = (url, opcoes) => fetch(url, opcoes), tempoRespostaMs = TEMPO_RESPOSTA_MS }) {
   const db = banco.bruto;
   const agora = () => new Date().toISOString();
   const noDisco = (caminho) => path.join(pasta, ...caminho.split('/'));
-  const cabecalho = (sessao) => ({ Authorization: `Bearer ${sessao.access_token}`, Cookie: 'ortus_auth=1' });
 
   function conferirCaminho(caminho) {
     if (typeof caminho === 'string' && VALIDO.test(caminho) && semPontos(caminho)) return;
@@ -177,25 +175,7 @@ function criarArquivos({ banco, pasta, obterConfig, sessaoAtual, buscarHttp = (u
   }
 
   // ----------------------------------------------------------------- envio
-  async function pedirAoSite(sessao, corpo) {
-    const resposta = await buscarHttp(`${obterConfig().site}/api/armazenamento`, {
-      method: 'POST',
-      headers: { ...cabecalho(sessao), 'Content-Type': 'application/json' },
-      body: JSON.stringify(corpo),
-      redirect: 'manual',
-      signal: AbortSignal.timeout(TEMPO_PEDIDO_MS),
-    });
-    const dados = await resposta.json().catch(() => null);
-    if (resposta.ok && dados) return dados;
-    // Página HTML ou redirecionamento não é resposta da rota (site com defeito, bloqueio da rede): passa, e tenta depois.
-    const status = dados && resposta.status >= 400 ? resposta.status : 502;
-    throw Object.assign(new Error(`armazenamento: ${resposta.status}`), { status, frase: typeof dados?.erro === 'string' ? dados.erro : null });
-  }
-
-  async function subirBytes(url, metodo, cabecalhos, bytes) {
-    const resposta = await buscarHttp(url, { method: metodo, headers: cabecalhos, body: bytes, signal: AbortSignal.timeout(TEMPO_ARQUIVO_MS) });
-    if (!resposta.ok) throw Object.assign(new Error(`envio: ${resposta.status}`), { status: 502 });
-  }
+  const pedirAoSite = (sessao, corpo) => nuvem.chamar(sessao, '/armazenamento', corpo);
 
   async function enviar(sessao, item) {
     const bytes = await fs.readFile(noDisco(item.caminho)).catch(() => {
@@ -210,20 +190,11 @@ function criarArquivos({ banco, pasta, obterConfig, sessaoAtual, buscarHttp = (u
       if (err.status === 409 && !troca) return;
       throw err;
     }
-    if (licenca.modo === 'r2') {
-      await subirBytes(licenca.url, 'PUT', { 'Content-Type': item.tipo }, bytes);
-      await pedirAoSite(sessao, { acao: 'confirmar', caminho: item.caminho, tamanho: bytes.length });
-      return;
-    }
-    const { url, anonKey } = obterConfig();
-    const comum = { apikey: anonKey, 'Content-Type': item.tipo, 'x-upsert': String(troca) };
-    if (licenca.modo === 'supabase') {
-      await subirBytes(`${url}/storage/v1/object/upload/sign/arquivos_ortus/${licenca.caminho}?token=${encodeURIComponent(licenca.token)}`, 'PUT', comum, bytes);
-    } else if (licenca.modo === 'supabase-avatar') {
-      await subirBytes(`${url}/storage/v1/object/avatars/${item.caminho.slice('avatares/'.length)}`, 'POST', { ...comum, Authorization: `Bearer ${sessao.access_token}` }, bytes);
-    } else {
-      throw Object.assign(new Error(`modo de envio desconhecido: ${licenca.modo}`), { status: 502 });
-    }
+    // No R2 ou no disco do servidor é igual: o arquivo vai para o endereço da licença, e só vale depois de confirmado.
+    if (!['r2', 'disco'].includes(licenca.modo)) throw Object.assign(new Error(`modo de envio desconhecido: ${licenca.modo}`), { status: 502 });
+    const envio = await buscarHttp(licenca.url, { method: 'PUT', headers: { 'Content-Type': item.tipo }, body: bytes, signal: AbortSignal.timeout(TEMPO_ARQUIVO_MS) });
+    if (!envio.ok) throw Object.assign(new Error(`envio: ${envio.status}`), { status: 502 });
+    await pedirAoSite(sessao, { acao: 'confirmar', caminho: item.caminho, tamanho: bytes.length });
   }
 
   async function apagar(sessao, item) {
@@ -269,7 +240,7 @@ function criarArquivos({ banco, pasta, obterConfig, sessaoAtual, buscarHttp = (u
 
   async function subirFila() {
     let feitos = 0;
-    if (!obterConfig().site || Date.now() < pausaAte) return feitos;
+    if (Date.now() < pausaAte) return feitos;
     const prontos = db.prepare('SELECT * FROM arquivos_fila WHERE parado = 0 AND (proxima_em IS NULL OR proxima_em <= ?) ORDER BY criado_em').all(agora());
     for (const item of prontos) {
       const { situacao, sessao } = await sessaoAtual();
@@ -328,9 +299,8 @@ function criarArquivos({ banco, pasta, obterConfig, sessaoAtual, buscarHttp = (u
   }
 
   async function baixar(caminho, versao) {
-    const { site } = obterConfig();
     const { situacao, sessao } = await sessaoAtual();
-    if (!site || !sessao || situacao === 'sem_rede' || Date.now() < semRespostaAte) return false;
+    if (!sessao || situacao === 'sem_rede' || Date.now() < semRespostaAte) return false;
     const publico = PUBLICO.test(caminho);
     const url = publico
       ? `${site}/api/public/midia/${caminho.split('/').map(encodeURIComponent).join('/')}${versao ? `?v=${encodeURIComponent(versao)}` : ''}`
@@ -341,7 +311,7 @@ function criarArquivos({ banco, pasta, obterConfig, sessaoAtual, buscarHttp = (u
       corte.abort(new Error('sem resposta do site'));
     }, tempoRespostaMs);
     try {
-      const resposta = await buscarHttp(url, { headers: publico ? {} : cabecalho(sessao), redirect: 'manual', signal: corte.signal });
+      const resposta = await buscarHttp(url, { headers: publico ? {} : { Authorization: `Bearer ${sessao.access_token}` }, redirect: 'manual', signal: corte.signal });
       clearTimeout(relogio);
       relogio = setTimeout(() => corte.abort(new Error('demorou demais')), TEMPO_BAIXAR_MS);
       // Página de bloqueio da rede também responde "ok", e ficaria no lugar do documento para sempre.

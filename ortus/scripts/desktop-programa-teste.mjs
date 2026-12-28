@@ -68,26 +68,28 @@ const servidor = http.createServer((req, res) => {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(dados));
     };
-    const { pathname, searchParams } = new URL(req.url, 'http://127.0.0.1');
+    const { pathname } = new URL(req.url, 'http://127.0.0.1');
     const corpo = () => JSON.parse(Buffer.concat(partes).toString() || 'null');
     if (pathname === '/assets/aplicativo.json') return json(200, { versao: '99.0.0', minima: '0.1.0', baixar: 'https://exemplo.com/a.exe', novidades: ['Uma novidade'] });
-    if (pathname === '/auth/v1/token') return nuvem.recusarLogin ? json(400, { error_code: 'refresh_token_not_found' }) : json(200, { ...sessaoDe(ANA), expires_in: 3600 });
+    if (pathname === '/api/login/renovar') return nuvem.recusarLogin ? json(400, { code: 'refresh_token_not_found', message: 'Seu acesso terminou. Entre de novo.' }) : json(200, { ...sessaoDe(ANA), expires_in: 3600 });
     if (pathname === '/api/armazenamento') {
       if (!corpo().acao) nuvem.arquivos.push(corpo().caminho);
       return json(200, corpo().acao ? {} : { modo: 'r2', url: `http://127.0.0.1:${servidor.address().port}/r2` });
     }
     if (pathname === '/r2') return json(200, {});
     const quem = JSON.parse(Buffer.from(String(req.headers.authorization).split('.')[1], 'base64url')).sub;
-    if (pathname === '/rest/v1/rpc/acesso_do_aplicativo') return json(200, nuvem.acesso[quem]);
-    if (nuvem.semGravar && req.method !== 'GET') return json(503, { message: 'fora' });
-    const tabela = pathname.split('/').pop();
-    if (req.method === 'POST') {
-      const linhas = corpo().map((linha) => ({ ...linha, updated_at: new Date().toISOString() }));
-      nuvem.gravadas.push(...linhas.map((linha) => ({ tabela, ...linha })));
-      return json(201, linhas);
+    if (pathname === '/api/aplicativo/acesso') return json(200, nuvem.acesso[quem]);
+    if (pathname !== '/api/dados') return json(404, { message: 'Endereço não encontrado.' });
+    const { tabela, op, filtros = [], dados } = corpo();
+    if (nuvem.semGravar && op !== 'select') return json(503, { message: 'fora' });
+    if (op === 'insert') {
+      const linha = { ...dados, updated_at: new Date().toISOString() };
+      nuvem.gravadas.push({ tabela, ...linha });
+      return json(200, { dados: [linha] });
     }
     const visiveis = (nuvem.linhas[tabela] || []).filter((linha) => String(linha.clinica_id ?? linha.id) in nuvem.acesso[quem].clinicas).map((linha) => ({ ...linha, updated_at: carimbo }));
-    return json(200, searchParams.has('or') ? [] : visiveis);
+    // Leitura que continua de onde a anterior parou: não há nada novo.
+    return json(200, { dados: filtros.some((f) => f.op === 'or') ? [] : visiveis });
   });
 });
 await new Promise((resolve) => servidor.listen(0, '127.0.0.1', resolve));
@@ -96,7 +98,7 @@ const ENDERECO = `http://127.0.0.1:${servidor.address().port}`;
 // ---------------------------------------------------- Electron de mentira
 const dados = fs.mkdtempSync(path.join(os.tmpdir(), 'ortus-programa-'));
 const recursos = fs.mkdtempSync(path.join(os.tmpdir(), 'ortus-recursos-'));
-fs.writeFileSync(path.join(recursos, 'config.json'), JSON.stringify({ supabaseUrl: ENDERECO, supabaseAnonKey: 'publica', siteUrl: ENDERECO }));
+fs.writeFileSync(path.join(recursos, 'config.json'), JSON.stringify({ siteUrl: ENDERECO }));
 
 const anotado = { dialogos: [], daJanela: [], enderecos: [], whatsapp: [], saiu: null };
 function montarElectron() {
@@ -140,7 +142,8 @@ const pecas = {
 };
 const carregar = Module._load;
 Object.defineProperty(process, 'resourcesPath', { value: recursos });
-delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+// No programa instalado vale o endereço que veio no instalador, e não o do ambiente do Windows.
+process.env.NEXT_PUBLIC_APP_URL = 'https://outro-endereco.example';
 
 /** Abre o programa como na máquina da clínica: cada abertura carrega os módulos de novo. */
 async function abrir() {
@@ -241,6 +244,10 @@ try {
   check('banco danificado: a pessoa é avisada, o programa abre e a clínica desce de novo', anotado.dialogos.some((d) => /danificado e foi refeito/.test(d)) && await pc.contar('pacientes') === 2, JSON.stringify(anotado.dialogos));
 
   await pc.fechar();
+  fs.writeFileSync(path.join(recursos, 'config.json'), JSON.stringify({ siteUrl: 'http://ortus.example' }));
+  await abrir();
+  check('instalador sem o endereço do site, ou com um sem https: diz o que fazer e fecha', anotado.dialogos.some((d) => /não veio com o endereço do Ortus/.test(d)) && await ate(() => anotado.saiu !== null), JSON.stringify(anotado.dialogos));
+
   check('nenhum erro inesperado no caminho todo', !registro.some((l) => /uncaughtException|unhandledRejection|inicialização falhou/.test(l)), registro.find((l) => /uncaughtException|unhandledRejection|inicialização falhou/.test(l)));
 } catch (err) {
   falhaGeral = err;

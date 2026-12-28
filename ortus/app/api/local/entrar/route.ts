@@ -3,9 +3,6 @@ import { conferirVerificadorSenha } from '@/desktop/lib/verificadorSenha.cjs';
 import { lerSessaoLocal } from '@/lib/local/ponte';
 import { exigirJanelaLocal } from '@/lib/local/rota';
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
-
 /**
  * Login do aplicativo sem internet.
  *
@@ -14,7 +11,7 @@ export const dynamic = 'force-dynamic';
  * o programa já abre o painel com essa sessão quando ela existe.
  */
 export async function POST(req: Request) {
-  // Esta rota devolve os tokens do Supabase: só a janela do aplicativo chega aqui.
+  // Esta rota devolve o login inteiro (passe e chave): só a janela do aplicativo chega aqui.
   const fora = exigirJanelaLocal(req, { json: true });
   if (fora) return fora;
 

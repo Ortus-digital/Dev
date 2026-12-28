@@ -3,9 +3,9 @@ import 'server-only';
 /**
  * Ponte entre o Next local e a API de dados do processo principal do Electron.
  *
- * No navegador (Vercel) nada disso existe: `desktopAtivo()` é false e as telas
- * seguem falando direto com o Supabase. Dentro do .exe, o SQLite é a fonte de
- * verdade e a nuvem só recebe o que o sincronizador empurrar.
+ * No site nada disso existe: `desktopAtivo()` é false e as telas falam com a
+ * API. Dentro do .exe, o SQLite é a fonte de verdade e a nuvem só recebe o que
+ * o sincronizador empurrar.
  */
 
 const URL_DADOS = (process.env.ORTUS_DB_URL || '').replace(/\/$/, '');
@@ -185,10 +185,7 @@ export async function salvarSessaoLocal(sessao: SessaoLocal | null): Promise<voi
   await chamar('/sessao', { method: 'POST', body: { dados: sessao } });
 }
 
-/**
- * O login deste computador em dia, no formato da resposta do Supabase. Só o programa renova: a janela e a
- * sincronização usam o mesmo.
- */
+/** O login deste computador em dia, como a API o daria. Só o programa renova: a janela e a sincronização usam o mesmo. */
 export async function renovarSessaoLocal(): Promise<{ status: number; corpo: Record<string, unknown> }> {
   return chamar('/sessao/renovar', { method: 'POST' });
 }

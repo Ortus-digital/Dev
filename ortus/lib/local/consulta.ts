@@ -1,16 +1,22 @@
-import { supabase } from '@/lib/supabase';
+import { api } from '@/lib/api';
+import type { Filtro, Operador, Ordem, Pedido } from '@/lib/dados/pedido';
 import { chamarLocal, modoDados } from '@/lib/local/cliente';
+import { login } from '@/lib/login';
 
 /**
- * Mesma cara do `supabase.from()`, com dois destinos.
+ * A porta de dados das telas:
  *
- * No site, repete a cadeia no Supabase. No aplicativo, lê e grava o SQLite.
- * As telas não escolhem: se o programa está sem rede, a clínica continua
- * no banco local.
+ *   const { data, error } = await dados.from('pacientes').select('id, nome').eq('clinica_id', 3);
+ *
+ * A cadeia vira um pedido (lib/dados/pedido.ts), e o pedido tem dois destinos.
+ * No site vai para a API, que o transforma em SQL no Postgres. No aplicativo
+ * vai para o SQLite do computador. As telas não escolhem: se o programa está
+ * sem internet, a clínica continua no banco local.
+ *
+ * Serve para ler e gravar tabelas. O que precisa de conta, de mais de uma
+ * gravação junta ou de regra própria é uma rota da API com o SQL dela.
  */
 
-type Filtro = { col: string; op: string; valor?: unknown };
-type Ordem = { col: string; asc?: boolean; nulosPrimeiro?: boolean };
 type Chamada = { metodo: string; args: unknown[] };
 type Linha = Record<string, unknown>;
 
@@ -69,8 +75,8 @@ function parseOr(texto: string): Filtro[] {
     }
     const simples = parte.match(/^([a-z_][a-z0-9_]*)\.(eq|neq|gt|gte|lt|lte|like|ilike)\.(.*)$/i);
     // Pular o que não se entende mudaria a pergunta sem ninguém saber.
-    if (!simples) throw new Error(`Filtro que o banco do computador não conhece: ${parte}`);
-    filtros.push({ col: simples[1], op: simples[2].toLowerCase(), valor: simples[3] });
+    if (!simples) throw new Error(`Filtro que não conheço: ${parte}`);
+    filtros.push({ col: simples[1], op: simples[2].toLowerCase() as Operador, valor: simples[3] });
   }
   return filtros;
 }
@@ -205,45 +211,55 @@ async function tarefasCompletas(filtros: Filtro[], ordem: Ordem[], limite?: numb
   });
 }
 
-function finalizar(linhas: Record<string, unknown>[], cardinalidade: 'many' | 'one' | 'maybe'): Resultado {
+type Cardinalidade = 'many' | 'one' | 'maybe';
+
+function finalizar(linhas: Linha[], cardinalidade: Cardinalidade): Resultado {
   if (cardinalidade === 'many') return { data: linhas, error: null };
   if (linhas.length === 1) return { data: linhas[0], error: null };
   if (cardinalidade === 'maybe' && linhas.length === 0) return { data: null, error: null };
-  return { data: null, error: { message: 'A consulta não devolveu uma única linha.', code: 'PGRST116' } };
+  return { data: null, error: { message: 'A consulta não devolveu uma única linha.', code: SEM_LINHA_UNICA } };
 }
 
-class Consulta implements PromiseLike<Resultado> {
-  private chamadas: Chamada[] = [];
+/** `.single()` achou nenhuma linha, ou mais de uma. */
+export const SEM_LINHA_UNICA = 'sem_linha_unica';
 
-  private tabela: string;
+class Consulta implements PromiseLike<Resultado> {
+  private readonly tabela: string;
+
+  private chamadas: Chamada[] = [];
 
   constructor(tabela: string) {
     this.tabela = tabela;
   }
 
-  select(...args: unknown[]) { this.chamadas.push({ metodo: 'select', args }); return this; }
-  insert(...args: unknown[]) { this.chamadas.push({ metodo: 'insert', args }); return this; }
-  update(...args: unknown[]) { this.chamadas.push({ metodo: 'update', args }); return this; }
-  upsert(...args: unknown[]) { this.chamadas.push({ metodo: 'upsert', args }); return this; }
-  delete(...args: unknown[]) { this.chamadas.push({ metodo: 'delete', args }); return this; }
-  eq(...args: unknown[]) { this.chamadas.push({ metodo: 'eq', args }); return this; }
-  neq(...args: unknown[]) { this.chamadas.push({ metodo: 'neq', args }); return this; }
-  in(...args: unknown[]) { this.chamadas.push({ metodo: 'in', args }); return this; }
-  is(...args: unknown[]) { this.chamadas.push({ metodo: 'is', args }); return this; }
-  gte(...args: unknown[]) { this.chamadas.push({ metodo: 'gte', args }); return this; }
-  lte(...args: unknown[]) { this.chamadas.push({ metodo: 'lte', args }); return this; }
-  gt(...args: unknown[]) { this.chamadas.push({ metodo: 'gt', args }); return this; }
-  lt(...args: unknown[]) { this.chamadas.push({ metodo: 'lt', args }); return this; }
-  like(...args: unknown[]) { this.chamadas.push({ metodo: 'like', args }); return this; }
-  ilike(...args: unknown[]) { this.chamadas.push({ metodo: 'ilike', args }); return this; }
-  not(...args: unknown[]) { this.chamadas.push({ metodo: 'not', args }); return this; }
-  or(...args: unknown[]) { this.chamadas.push({ metodo: 'or', args }); return this; }
-  overlaps(...args: unknown[]) { this.chamadas.push({ metodo: 'overlaps', args }); return this; }
-  order(...args: unknown[]) { this.chamadas.push({ metodo: 'order', args }); return this; }
-  limit(...args: unknown[]) { this.chamadas.push({ metodo: 'limit', args }); return this; }
-  range(...args: unknown[]) { this.chamadas.push({ metodo: 'range', args }); return this; }
-  single(...args: unknown[]) { this.chamadas.push({ metodo: 'single', args }); return this; }
-  maybeSingle(...args: unknown[]) { this.chamadas.push({ metodo: 'maybeSingle', args }); return this; }
+  private anotar(metodo: string, args: unknown[]) { this.chamadas.push({ metodo, args }); return this; }
+
+  select(...args: unknown[]) { return this.anotar('select', args); }
+  insert(...args: unknown[]) { return this.anotar('insert', args); }
+  update(...args: unknown[]) { return this.anotar('update', args); }
+  upsert(...args: unknown[]) { return this.anotar('upsert', args); }
+  delete(...args: unknown[]) { return this.anotar('delete', args); }
+  eq(...args: unknown[]) { return this.anotar('eq', args); }
+  neq(...args: unknown[]) { return this.anotar('neq', args); }
+  in(...args: unknown[]) { return this.anotar('in', args); }
+  is(...args: unknown[]) { return this.anotar('is', args); }
+  gte(...args: unknown[]) { return this.anotar('gte', args); }
+  lte(...args: unknown[]) { return this.anotar('lte', args); }
+  gt(...args: unknown[]) { return this.anotar('gt', args); }
+  lt(...args: unknown[]) { return this.anotar('lt', args); }
+  like(...args: unknown[]) { return this.anotar('like', args); }
+  ilike(...args: unknown[]) { return this.anotar('ilike', args); }
+  not(...args: unknown[]) { return this.anotar('not', args); }
+  or(...args: unknown[]) { return this.anotar('or', args); }
+  /** A lista da coluna tem algum destes. */
+  overlaps(...args: unknown[]) { return this.anotar('overlaps', args); }
+  /** A lista da coluna tem todos estes. */
+  contains(...args: unknown[]) { return this.anotar('contains', args); }
+  order(...args: unknown[]) { return this.anotar('order', args); }
+  limit(...args: unknown[]) { return this.anotar('limit', args); }
+  range(...args: unknown[]) { return this.anotar('range', args); }
+  single() { return this.anotar('single', []); }
+  maybeSingle() { return this.anotar('maybeSingle', []); }
 
   then<TResult1 = Resultado, TResult2 = never>(
     onfulfilled?: ((value: Resultado) => TResult1 | PromiseLike<TResult1>) | null,
@@ -253,65 +269,45 @@ class Consulta implements PromiseLike<Resultado> {
   }
 
   private async executar(): Promise<Resultado> {
-    const modo = await modoDados();
-    if (modo !== 'local') return this.naNuvem();
     try {
-      return await this.noLocal();
+      const { pedido, cardinalidade } = this.interpretar();
+      return (await modoDados()) === 'local' ? await this.noLocal(pedido, cardinalidade) : await this.naApi(pedido, cardinalidade);
     } catch (err) {
-      return { data: null, error: { message: err instanceof Error ? err.message : 'Falha no banco local.', code: (err as { code?: string }).code } };
+      return { data: null, error: { message: err instanceof Error ? err.message : 'Falha ao ler os dados.', code: (err as { code?: string }).code } };
     }
   }
 
-  private async naNuvem(): Promise<Resultado> {
-    let consulta: any = supabase.from(this.tabela);
-    for (const chamada of this.chamadas) {
-      const retorno = consulta[chamada.metodo](...chamada.args);
-      if (retorno && typeof retorno === 'object') consulta = retorno;
-    }
-    return consulta;
-  }
-
-  private async noLocal(): Promise<Resultado> {
-    let acao: 'select' | 'insert' | 'update' | 'delete' | 'upsert' = 'select';
-    let payload: unknown = null;
-    let conflito: string | null = null;
-    let ignorarRepetidos = false;
-    let select = '*';
-    let pediuSelect = false;
-    let soContagem = false;
-    let comContagem = false;
+  /** Da cadeia ao pedido. */
+  private interpretar(): { pedido: Pedido; cardinalidade: Cardinalidade } {
+    const pedido: Pedido = { tabela: this.tabela, op: 'select' };
     const filtros: Filtro[] = [];
     const ordem: Ordem[] = [];
-    let limite: number | undefined;
-    let offset: number | undefined;
-    let cardinalidade: 'many' | 'one' | 'maybe' = 'many';
-    const sobreposicoes: { col: string; valor: unknown[] }[] = [];
+    let cardinalidade: Cardinalidade = 'many';
+    let soContagem = false;
 
-    for (const chamada of this.chamadas) {
-      const [a, b] = chamada.args;
-      switch (chamada.metodo) {
-        case 'select':
-          pediuSelect = true;
-          select = typeof a === 'string' && a.trim() ? a : '*';
-          soContagem = Boolean((b as { head?: boolean } | undefined)?.head);
-          comContagem = Boolean((b as { count?: string } | undefined)?.count);
+    for (const { metodo, args } of this.chamadas) {
+      const [a, b] = args;
+      switch (metodo) {
+        case 'select': {
+          const opcoes = (b || {}) as { head?: boolean; count?: string };
+          pedido.campos = typeof a === 'string' && a.trim() ? a : '*';
+          pedido.volta = true;
+          soContagem = Boolean(opcoes.head);
+          if (opcoes.count) pedido.contar = true;
           break;
+        }
         case 'insert':
-          acao = 'insert';
-          payload = a;
-          break;
         case 'update':
-          acao = 'update';
-          payload = a;
+        case 'upsert': {
+          const opcoes = (b || {}) as { onConflict?: string; ignoreDuplicates?: boolean };
+          pedido.op = metodo;
+          pedido.dados = (a && typeof a === 'object' ? a : {}) as Pedido['dados'];
+          if (opcoes.onConflict) pedido.chaves = opcoes.onConflict.split(',').map((item) => item.trim()).filter(Boolean);
+          if (opcoes.ignoreDuplicates) pedido.ignorarRepetidos = true;
           break;
-        case 'upsert':
-          acao = 'upsert';
-          payload = a;
-          conflito = (b as { onConflict?: string } | undefined)?.onConflict || null;
-          ignorarRepetidos = Boolean((b as { ignoreDuplicates?: boolean } | undefined)?.ignoreDuplicates);
-          break;
+        }
         case 'delete':
-          acao = 'delete';
+          pedido.op = 'delete';
           break;
         case 'eq':
         case 'neq':
@@ -323,32 +319,33 @@ class Consulta implements PromiseLike<Resultado> {
         case 'lt':
         case 'like':
         case 'ilike':
-          filtros.push({ col: String(a), op: chamada.metodo, valor: b });
+          filtros.push({ col: String(a), op: metodo, valor: b });
           break;
         case 'not':
-          if (b === 'is' && (chamada.args[2] == null)) filtros.push({ col: String(a), op: 'notnull' });
-          else if (b === 'eq') filtros.push({ col: String(a), op: 'neq', valor: chamada.args[2] });
-          else throw new Error(`Filtro que o banco do computador não conhece: not.${String(b)}`);
+          if (b === 'is' && args[2] == null) filtros.push({ col: String(a), op: 'notnull' });
+          else if (b === 'eq') filtros.push({ col: String(a), op: 'neq', valor: args[2] });
+          else throw new Error(`Filtro que não conheço: not.${String(b)}`);
           break;
         case 'or':
           filtros.push({ col: 'or', op: 'or', valor: parseOr(String(a || '')) });
           break;
         case 'overlaps':
-          sobreposicoes.push({ col: String(a), valor: Array.isArray(b) ? b : [] });
+          filtros.push({ col: String(a), op: 'cruza', valor: Array.isArray(b) ? b : [] });
           break;
-        case 'order':
-          ordem.push({
-            col: String(a),
-            asc: (b as { ascending?: boolean } | undefined)?.ascending !== false,
-            nulosPrimeiro: (b as { nullsFirst?: boolean } | undefined)?.nullsFirst,
-          });
+        case 'contains':
+          filtros.push({ col: String(a), op: 'contem', valor: Array.isArray(b) ? b : [] });
           break;
+        case 'order': {
+          const opcoes = (b || {}) as { ascending?: boolean; nullsFirst?: boolean };
+          ordem.push({ col: String(a), asc: opcoes.ascending !== false, nulosPrimeiro: opcoes.nullsFirst });
+          break;
+        }
         case 'limit':
-          limite = Number(a);
+          pedido.limite = Number(a);
           break;
         case 'range':
-          offset = Number(a);
-          limite = Number(b) - Number(a) + 1;
+          pedido.offset = Number(a);
+          pedido.limite = Number(b) - Number(a) + 1;
           break;
         case 'single':
           cardinalidade = 'one';
@@ -360,48 +357,52 @@ class Consulta implements PromiseLike<Resultado> {
           break;
       }
     }
+    if (filtros.length) pedido.filtros = filtros;
+    if (ordem.length) pedido.ordem = ordem;
+    if (soContagem) pedido.op = 'count';
+    return { pedido, cardinalidade };
+  }
 
+  private async naApi(pedido: Pedido, cardinalidade: Cardinalidade): Promise<Resultado> {
+    const { data, error } = await api.dados(pedido);
+    if (error) return { data: null, error };
+    if (pedido.op === 'count') return { data: null, error: null, count: data.total ?? 0 };
+    if (pedido.op !== 'select' && !pedido.volta) return { data: null, error: null };
+    const resultado = finalizar(data.dados || [], cardinalidade);
+    return pedido.contar ? { ...resultado, count: data.total ?? 0 } : resultado;
+  }
+
+  private async noLocal(pedido: Pedido, cardinalidade: Cardinalidade): Promise<Resultado> {
+    const { tabela, op, ordem = [], limite, offset } = pedido;
+    // O SQLite não guarda lista: o que cruza com ela se confere aqui, depois de ler.
+    const emLista = (pedido.filtros || []).filter((f) => f.op === 'cruza' || f.op === 'contem') as { col: string; op: string; valor: unknown[] }[];
+    const filtros = (pedido.filtros || []).filter((f) => f.op !== 'cruza' && f.op !== 'contem');
     const contar = async () => Number((await chamarLocal<{ total?: number }>({
-      tabela: this.tabela === 'v_tarefas_completo' ? 'tarefas' : this.tabela, op: 'count', filtros,
+      tabela: tabela === 'v_tarefas_completo' ? 'tarefas' : tabela, op: 'count', filtros,
     })).total || 0);
-    if (soContagem) return { data: null, error: null, count: await contar() };
+    if (op === 'count') return { data: null, error: null, count: await contar() };
 
-    const campos = parseCampos(select);
-    if (acao === 'select') {
-      const bruto = this.tabela === 'v_tarefas_completo'
+    const campos = parseCampos(pedido.campos || '*');
+    if (op === 'select') {
+      const bruto = tabela === 'v_tarefas_completo'
         ? await tarefasCompletas(filtros, ordem, limite, offset)
-        : await consultar(this.tabela, filtros, ordem, limite, offset);
-      const linhas = (await hidratar(this.tabela, bruto, campos)).filter((linha) => sobreposicoes.every((filtro) => {
-        const valor = linha[filtro.col];
-        const lista = Array.isArray(valor) ? valor.map((item) => String(item)) : [];
-        return filtro.valor.some((item) => lista.includes(String(item)));
+        : await consultar(tabela, filtros, ordem, limite, offset);
+      const linhas = (await hidratar(tabela, bruto, campos)).filter((linha) => emLista.every(({ col, op: como, valor }) => {
+        const lista = Array.isArray(linha[col]) ? (linha[col] as unknown[]).map(String) : [];
+        return como === 'contem' ? valor.every((item) => lista.includes(String(item))) : valor.some((item) => lista.includes(String(item)));
       })).map((linha) => projetarCampos(linha, campos));
       const resultado = finalizar(linhas, cardinalidade);
-      return comContagem ? { ...resultado, count: await contar() } : resultado;
+      return pedido.contar ? { ...resultado, count: await contar() } : resultado;
     }
 
     const resposta = await chamarLocal<{ dados?: Linha | Linha[] | null }>({
-      tabela: this.tabela,
-      op: acao,
-      dados: payload && typeof payload === 'object' ? payload : {},
-      filtros,
-      chaves: conflito ? conflito.split(',').map((item) => item.trim()).filter(Boolean) : undefined,
-      ignorarRepetidos: ignorarRepetidos || undefined,
+      tabela, op, dados: pedido.dados ?? {}, filtros, chaves: pedido.chaves, ignorarRepetidos: pedido.ignorarRepetidos,
     });
     let linhas = Array.isArray(resposta.dados) ? resposta.dados : resposta.dados ? [resposta.dados] : [];
-    if (pediuSelect) {
-      linhas = (await hidratar(this.tabela, linhas, campos)).map((linha) => projetarCampos(linha, campos));
-    }
-    if (!pediuSelect && acao === 'delete') return { data: null, error: null };
+    if (!pedido.volta && op === 'delete') return { data: null, error: null };
+    if (pedido.volta) linhas = (await hidratar(tabela, linhas, campos)).map((linha) => projetarCampos(linha, campos));
     return finalizar(linhas, cardinalidade);
   }
-}
-
-export async function usuarioDaSessao() {
-  const { data: { session } } = await supabase.auth.getSession();
-  if (session?.user) return session.user;
-  const { data } = await supabase.auth.getUser();
-  return data.user ?? null;
 }
 
 export const dados = {
@@ -409,3 +410,8 @@ export const dados = {
     return new Consulta(tabela);
   },
 };
+
+/** Quem está logado neste navegador, ou `null`. */
+export async function usuarioDaSessao() {
+  return (await login.sessao()).sessao?.user ?? null;
+}

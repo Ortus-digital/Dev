@@ -1,8 +1,8 @@
 /**
  * Escolhe onde o gateway do WhatsApp lê e grava dados.
  *
- *   ORTUS_LOCAL_DB=1  → SQLite da clínica (offline-first, via API do Electron)
- *   caso contrário    → Supabase com service role (gateway em nuvem, como antes)
+ *   ORTUS_LOCAL_DB=1  → SQLite da clínica (aplicativo de computador, via API do Electron)
+ *   caso contrário    → o Postgres do Ortus, em DATABASE_URL (servidor)
  *
  * O server.mjs só conhece o contrato abaixo; nenhuma regra de negócio fica
  * duplicada entre os dois lados.
@@ -11,7 +11,7 @@
  *   modalidade: 'local' | 'nuvem'
  *   configurado: boolean            há banco configurado neste processo?
  *   agendadorAtivo: boolean         liga/desliga rodarAgendador
- *   verificar(): Promise<void>      teste de saúde no boot (nuvem é no-op)
+ *   verificar(): Promise<unknown>   o banco responde? Uma vez, ao subir; lança quando não
  *
  *   clinicaExiste(clinicaId) → boolean|null   null = sem banco neste processo
  *   clinica(clinicaId) → { nome, telefone, fuso_horario }

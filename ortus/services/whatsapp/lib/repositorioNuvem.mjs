@@ -1,109 +1,92 @@
+import { createRequire } from 'node:module';
 import { FRASE_INTERROMPIDO, TIPOS_DE_HORARIO, desdeAPrimeira, marcaVale } from './regras.mjs';
 
 /**
- * Repositório da nuvem (Supabase com service role), usado quando o gateway
- * NÃO roda dentro do desktop: o agendador lê `whatsapp_agendadas`,
- * `agendamentos`, `pacientes` e `configuracoes_clinica` pelo PostgREST. Em modo
- * desktop este arquivo não é usado — lá vale repositorioLocal.mjs.
+ * Repositório do servidor: o Postgres do Ortus, com SQL direto. Vale quando o
+ * serviço NÃO roda dentro do aplicativo de computador; lá quem atende é o
+ * repositorioLocal.mjs, e este arquivo não abre conexão nenhuma.
  *
- * O gateway em nuvem não persiste mensagens (elas vivem em memória no
- * server.mjs), por isso os métodos de mensagens são vazios.
+ * O serviço no servidor não guarda mensagens no banco (elas vivem em memória
+ * no server.mjs), por isso os métodos de mensagens são vazios.
  */
 
-const PAGINA = 1000;
-/** Defesa contra laço sem fim, não um limite de uso: passar daqui é erro, nunca lista cortada em silêncio. */
-const MAXIMO_DE_PAGINAS = 200;
+const exigir = createRequire(import.meta.url);
+
+/** Um comando preso pararia o agendador de todas as clínicas. */
 const TEMPO_LIMITE_MS = 20_000;
-const COLUNAS_ENVIO = 'chave,status,erro,paciente_id,created_at,updated_at';
-const SELECT_AGENDAMENTO = 'id,data_hora,procedimento,created_at,updated_at,tipo_registro,observacoes,pacientes(id,nome,telefone)';
-/** Valor numa lista `in.(…)`: entre aspas, para vírgula e parêntese não separarem nada. */
-const naLista = (valores) => encodeURIComponent(valores.map((v) => `"${v}"`).join(','));
 
-function umPaciente(valor) {
-  return Array.isArray(valor) ? valor[0] || null : valor || null;
-}
+/** O papel do servidor, em UTC e com prazo: o mesmo que a API usa (api/src/banco/banco.service.ts). */
+const OPCOES = [
+  'role=service_role',
+  'timezone=UTC',
+  'search_path=public',
+  'request.jwt.claims={"role":"service_role"}',
+  `statement_timeout=${TEMPO_LIMITE_MS}`,
+].map((opcao) => `-c ${opcao}`).join(' ');
 
-/** Achata o embed `pacientes(...)` no formato único `agendamento.paciente`. */
-function comPaciente(linhas) {
-  return (linhas || []).map((linha) => {
-    const { pacientes, ...resto } = linha;
-    return { ...resto, paciente: umPaciente(pacientes) };
+/** Número é número e data é texto ISO, como a linha aparece em JSON. */
+const LEITORES = {
+  20: Number, // bigint
+  1082: (v) => v, // date
+  1184: (v) => v.replace(' ', 'T').replace(/([+-]\d\d)$/, '$1:00'), // timestamptz
+};
+
+function abrirBanco() {
+  const { Pool, types } = exigir('pg');
+  const banco = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    max: 3,
+    connectionTimeoutMillis: 10_000,
+    query_timeout: TEMPO_LIMITE_MS,
+    application_name: 'ortus-whatsapp',
+    options: OPCOES,
+    types: { getTypeParser: (tipo, formato) => LEITORES[tipo] ?? types.getTypeParser(tipo, formato) },
   });
+  // Sem ouvinte, uma conexão parada que o banco derruba levaria junto o WhatsApp de todas as clínicas.
+  banco.on('error', (err) => console.warn(`conexão com o banco caiu: ${err.message}`));
+  return banco;
 }
+
+const CONSULTA_COM_PACIENTE = `
+  SELECT a.id, a.data_hora, a.procedimento, a.created_at, a.updated_at, a.tipo_registro, a.observacoes, a.paciente_id,
+         p.nome AS paciente_nome, p.telefone AS paciente_telefone
+    FROM agendamentos a
+    LEFT JOIN pacientes p ON p.id = a.paciente_id`;
+
+/** O formato único do contrato: `{ ...agendamento, paciente }`. */
+const comPaciente = ({ paciente_nome, paciente_telefone, ...agendamento }) => ({
+  ...agendamento,
+  paciente: agendamento.paciente_id ? { id: agendamento.paciente_id, nome: paciente_nome, telefone: paciente_telefone } : null,
+});
 
 export function criarRepositorioNuvem() {
-  const url = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/$/, '');
-  const chave = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-  const configurado = Boolean(url && chave);
+  const configurado = Boolean(process.env.DATABASE_URL);
+  const banco = configurado ? abrirBanco() : null;
 
-  async function db(caminho, { method = 'GET', body, prefer } = {}) {
-    const resposta = await fetch(`${url}/rest/v1/${caminho}`, {
-      method,
-      headers: {
-        apikey: chave,
-        Authorization: `Bearer ${chave}`,
-        'content-type': 'application/json',
-        ...(prefer ? { Prefer: prefer } : {}),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      // Uma ligação presa pararia o agendador de todas as clínicas.
-      signal: AbortSignal.timeout(TEMPO_LIMITE_MS),
-    });
-    const texto = await resposta.text();
-    if (!resposta.ok) {
-      // O corpo do erro traz a linha recusada em `details` (nome, telefone e
-      // texto da mensagem). Só o código e a mensagem do banco entram no erro,
-      // que acaba no log do serviço.
-      let resumo = '';
-      try {
-        const corpo = JSON.parse(texto);
-        resumo = [corpo?.code, corpo?.message].filter((parte) => typeof parte === 'string' && parte).join(' ');
-      } catch {
-        /* corpo que não é JSON não é repetido */
-      }
-      throw new Error(`Supabase ${resposta.status}${resumo ? `: ${resumo.slice(0, 200)}` : ''}`);
-    }
-    return texto ? JSON.parse(texto) : null;
-  }
+  const linhas = async (sql, valores = []) => (await banco.query(sql, valores)).rows;
+  /** Quantas linhas mudaram. */
+  const executar = async (sql, valores) => (await banco.query(sql, valores)).rowCount;
 
-  /** Todas as linhas, página por página. O `order` do caminho precisa terminar na chave, para nada repetir nem faltar. */
-  async function dbTodos(caminho) {
-    const linhas = [];
-    for (let pagina = 0; pagina < MAXIMO_DE_PAGINAS; pagina += 1) {
-      const lidas = await db(`${caminho}&limit=${PAGINA}&offset=${pagina * PAGINA}`);
-      linhas.push(...(lidas || []));
-      if (!lidas || lidas.length < PAGINA) return linhas;
-    }
-    throw new Error(`leitura sem fim em ${caminho.split('?')[0]}`);
-  }
-
-  async function contar(caminho) {
-    const resposta = await fetch(`${url}/rest/v1/${caminho}&limit=1`, {
-      headers: { apikey: chave, Authorization: `Bearer ${chave}`, Prefer: 'count=exact' },
-      signal: AbortSignal.timeout(TEMPO_LIMITE_MS),
-    });
-    if (!resposta.ok) throw new Error(`Supabase ${resposta.status} ao contar`);
-    // `content-range: 0-0/12`
-    const total = Number(String(resposta.headers.get('content-range') || '').split('/')[1]);
-    if (!Number.isFinite(total)) throw new Error('Supabase não devolveu a contagem');
-    return total;
-  }
-
+  // ------------------------------------------------------------- clínica
   /** O id chega canônico (só dígitos) do server.mjs. Sem banco configurado não dá para saber: null. */
   async function clinicaExiste(clinicaId) {
     if (!configurado) return null;
-    const linhas = await db(`clinicas?id=eq.${clinicaId}&select=id&limit=1`);
-    return Boolean(linhas?.length);
+    return (await linhas('SELECT id FROM clinicas WHERE id = $1', [clinicaId])).length > 0;
   }
 
   async function clinica(clinicaId) {
-    const linhas = await db(`clinicas?id=eq.${clinicaId}&select=nome,telefone,fuso_horario`);
-    return linhas?.[0] || {};
+    const [dados] = await linhas('SELECT nome, telefone, fuso_horario FROM clinicas WHERE id = $1', [clinicaId]);
+    return dados || {};
   }
 
   async function configAutomacoes(clinicaId) {
-    const config = await db(`configuracoes_clinica?clinica_id=eq.${clinicaId}&chave=eq.whatsapp_automacoes&select=valor`);
-    return config?.[0]?.valor || null;
+    const [config] = await linhas(
+      `SELECT valor
+         FROM configuracoes_clinica
+        WHERE clinica_id = $1 AND chave = 'whatsapp_automacoes'`,
+      [clinicaId],
+    );
+    return config?.valor || null;
   }
 
   /**
@@ -112,216 +95,245 @@ export function criarRepositorioNuvem() {
    * pula a clínica nesta rodada.
    */
   async function aceitaEscrita(clinicaId) {
-    const resposta = await db('rpc/clinica_aceita_escrita', { method: 'POST', body: { p_clinica: Number(clinicaId) } });
-    if (typeof resposta !== 'boolean') throw new Error('clinica_aceita_escrita sem resposta booleana');
-    return resposta;
-  }
-
-  // Nuvem não persiste mensagens: o histórico continua só em memória.
-  async function salvarMensagem() {
-    return null;
-  }
-
-  async function listarMensagens() {
-    return [];
-  }
-
-  async function listarConversas() {
-    return [];
+    const [resposta] = await linhas('SELECT clinica_aceita_escrita($1) AS aceita', [clinicaId]);
+    if (typeof resposta?.aceita !== 'boolean') throw new Error('clinica_aceita_escrita sem resposta booleana');
+    return resposta.aceita;
   }
 
   // ------------------------------------------------------------- agendadas
-  async function agendadasPendentes(clinicaId, agoraISO) {
-    return dbTodos(
-      `whatsapp_agendadas?clinica_id=eq.${clinicaId}&status=eq.pendente&enviar_em=lte.${encodeURIComponent(agoraISO)}`
-      + '&order=enviar_em.asc,id.asc&select=id,nome,telefone,texto,erro,updated_at',
+  function agendadasPendentes(clinicaId, agoraISO) {
+    return linhas(
+      `SELECT id, nome, telefone, texto, erro, updated_at
+         FROM whatsapp_agendadas
+        WHERE clinica_id = $1 AND status = 'pendente' AND enviar_em <= $2
+        ORDER BY enviar_em, id`,
+      [clinicaId, agoraISO],
     );
   }
 
+  /** Só um computador (ou servidor) encontra a mensagem ainda pendente. */
   async function reservarAgendada(clinicaId, id) {
-    const reservada = await db(`whatsapp_agendadas?id=eq.${id}&clinica_id=eq.${clinicaId}&status=eq.pendente`, {
-      method: 'PATCH',
-      body: { status: 'enviando' },
-      prefer: 'return=representation',
-    });
-    return Boolean(reservada?.length);
+    return (await executar(
+      `UPDATE whatsapp_agendadas
+          SET status = 'enviando'
+        WHERE id = $1 AND clinica_id = $2 AND status = 'pendente'`,
+      [id, clinicaId],
+    )) > 0;
   }
 
   async function concluirAgendada(id, { status, erro }) {
-    await db(`whatsapp_agendadas?id=eq.${id}`, {
-      method: 'PATCH',
-      body: {
-        status,
-        erro: erro ? String(erro).slice(0, 500) : null,
-        ...(status === 'enviada' ? { enviada_em: new Date().toISOString() } : {}),
-      },
-    });
-  }
-
-  // ---------------------------------------------------------------- envios
-  async function enviosDoTipo(clinicaId, tipos, desdeISO) {
-    return dbTodos(
-      `whatsapp_envios?clinica_id=eq.${clinicaId}&tipo=in.(${[].concat(tipos).join(',')})&created_at=gte.${encodeURIComponent(desdeISO)}`
-      + `&order=created_at.asc,id.asc&select=${COLUNAS_ENVIO}`,
+    await executar(
+      `UPDATE whatsapp_agendadas
+          SET status = $2, erro = $3, enviada_em = coalesce($4, enviada_em)
+        WHERE id = $1`,
+      [id, status, erro ? String(erro).slice(0, 500) : null, status === 'enviada' ? new Date().toISOString() : null],
     );
   }
 
-  /** As mensagens de cada uma destas consultas que dizem o horário: na chave ou, nas da versão 0.1.0, só no texto. */
+  // ---------------------------------------------------------------- envios
+  function enviosDoTipo(clinicaId, tipos, desdeISO) {
+    return linhas(
+      `SELECT chave, status, erro, paciente_id, created_at, updated_at
+         FROM whatsapp_envios
+        WHERE clinica_id = $1 AND tipo = ANY ($2) AND created_at >= $3
+        ORDER BY created_at, id`,
+      [clinicaId, [].concat(tipos), desdeISO],
+    );
+  }
+
+  /**
+   * As mensagens de cada uma destas consultas que dizem o horário: na chave (`lembrete:9:202612241300`) ou, nas da
+   * versão 0.1.0 (`lembrete:9`), só no texto.
+   */
   async function enviosDasConsultas(clinicaId, consultas) {
-    const linhas = [];
-    for (let i = 0; i < consultas.length; i += 30) {
-      const bloco = consultas.slice(i, i + 30);
-      const chaves = bloco.flatMap((ag) => TIPOS_DE_HORARIO.flatMap((tipo) => [`chave.like.${tipo}:${ag.id}:*`, `chave.eq.${tipo}:${ag.id}`]));
-      linhas.push(...await dbTodos(
-        `whatsapp_envios?clinica_id=eq.${clinicaId}&created_at=gte.${encodeURIComponent(desdeAPrimeira(bloco))}&or=(${chaves.join(',')})`
-        + `&order=created_at.asc,id.asc&select=${COLUNAS_ENVIO},texto`,
-      ));
-    }
-    return linhas;
+    if (!consultas.length) return [];
+    return linhas(
+      `SELECT chave, status, erro, paciente_id, created_at, updated_at, texto
+         FROM whatsapp_envios
+        WHERE clinica_id = $1 AND created_at >= $2
+          AND split_part(chave, ':', 1) = ANY ($3) AND split_part(chave, ':', 2) = ANY ($4)
+        ORDER BY created_at, id`,
+      [clinicaId, desdeAPrimeira(consultas), TIPOS_DE_HORARIO, consultas.map((ag) => String(ag.id))],
+    );
   }
 
   async function contarEnvios(clinicaId, tipo, desdeISO) {
-    return contar(`whatsapp_envios?clinica_id=eq.${clinicaId}&tipo=eq.${tipo}&created_at=gte.${encodeURIComponent(desdeISO)}&select=id`);
+    const [{ total }] = await linhas(
+      `SELECT count(*) AS total
+         FROM whatsapp_envios
+        WHERE clinica_id = $1 AND tipo = $2 AND created_at >= $3`,
+      [clinicaId, tipo, desdeISO],
+    );
+    return total;
   }
 
-  async function reservarEnvio(clinicaId, chaveDoEnvio, dados) {
-    const linhas = await db('whatsapp_envios?on_conflict=clinica_id,chave', {
-      method: 'POST',
-      body: { clinica_id: Number(clinicaId), chave: chaveDoEnvio, status: 'enviando', ...dados },
-      prefer: 'resolution=ignore-duplicates,return=representation',
-    });
-    return linhas?.[0] ? { id: linhas[0].id } : null;
+  /** A chave é única por clínica: quem grava primeiro manda. */
+  async function reservarEnvio(clinicaId, chave, { tipo, paciente_id, nome, telefone, texto }) {
+    const [reserva] = await linhas(
+      `INSERT INTO whatsapp_envios (clinica_id, chave, status, tipo, paciente_id, nome, telefone, texto)
+       VALUES ($1, $2, 'enviando', $3, $4, $5, $6, $7)
+       ON CONFLICT (clinica_id, chave) DO NOTHING
+       RETURNING id`,
+      [clinicaId, chave, tipo, paciente_id, nome, telefone, texto],
+    );
+    return reserva || null;
   }
 
   async function concluirEnvio(id, erro) {
-    await db(`whatsapp_envios?id=eq.${id}`, {
-      method: 'PATCH',
-      body: erro ? { status: 'falha', erro: String(erro).slice(0, 500) } : { status: 'enviada', erro: null },
-    });
+    await executar(
+      'UPDATE whatsapp_envios SET status = $2, erro = $3 WHERE id = $1',
+      [id, erro ? 'falha' : 'enviada', erro ? String(erro).slice(0, 500) : null],
+    );
   }
 
   /** Envio reservado há muito tempo e nunca concluído: o processo caiu no meio. */
   async function soltarPresas(clinicaId, antesISO) {
-    const presas = `clinica_id=eq.${clinicaId}&status=eq.enviando&updated_at=lt.${encodeURIComponent(antesISO)}`;
-    const body = { status: 'falha', erro: FRASE_INTERROMPIDO };
-    await db(`whatsapp_envios?${presas}`, { method: 'PATCH', body });
-    await db(`whatsapp_agendadas?${presas}`, { method: 'PATCH', body });
+    for (const tabela of ['whatsapp_envios', 'whatsapp_agendadas']) {
+      await executar(
+        `UPDATE ${tabela}
+            SET status = 'falha', erro = $2
+          WHERE clinica_id = $1 AND status = 'enviando' AND updated_at < $3`,
+        [clinicaId, FRASE_INTERROMPIDO, antesISO],
+      );
+    }
   }
 
   /** Número negativo é de registro criado num aplicativo de computador. */
   async function outroComputador(clinicaId) {
-    const desde = new Date(Date.now() - 86_400_000).toISOString();
-    const linhas = await db(`whatsapp_envios?clinica_id=eq.${clinicaId}&id=lt.0&created_at=gte.${encodeURIComponent(desde)}&select=id&limit=1`);
-    return Boolean(linhas?.length);
+    return (await linhas(
+      `SELECT id
+         FROM whatsapp_envios
+        WHERE clinica_id = $1 AND id < 0 AND created_at >= $2
+        LIMIT 1`,
+      [clinicaId, new Date(Date.now() - 86_400_000).toISOString()],
+    )).length > 0;
   }
 
   // ------------------------------------------------------------- consultas
   async function agendamentosParaConfirmacao(clinicaId, desdeISO, agoraISO) {
-    return comPaciente(await dbTodos(
-      `agendamentos?clinica_id=eq.${clinicaId}&status=eq.agendado&created_at=gte.${encodeURIComponent(desdeISO)}`
-      + `&data_hora=gt.${encodeURIComponent(agoraISO)}&order=created_at.asc,id.asc&select=${SELECT_AGENDAMENTO}`,
-    ));
+    return (await linhas(
+      `${CONSULTA_COM_PACIENTE}
+        WHERE a.clinica_id = $1 AND a.status = 'agendado' AND a.created_at >= $2 AND a.data_hora > $3
+        ORDER BY a.created_at, a.id`,
+      [clinicaId, desdeISO, agoraISO],
+    )).map(comPaciente);
   }
 
   async function agendamentosParaLembrete(clinicaId, deISO, ateISO) {
-    return comPaciente(await dbTodos(
-      `agendamentos?clinica_id=eq.${clinicaId}&status=eq.agendado&data_hora=gt.${encodeURIComponent(deISO)}`
-      + `&data_hora=lte.${encodeURIComponent(ateISO)}&order=data_hora.asc,id.asc&select=${SELECT_AGENDAMENTO}`,
-    ));
+    return (await linhas(
+      `${CONSULTA_COM_PACIENTE}
+        WHERE a.clinica_id = $1 AND a.status = 'agendado' AND a.data_hora > $2 AND a.data_hora <= $3
+        ORDER BY a.data_hora, a.id`,
+      [clinicaId, deISO, ateISO],
+    )).map(comPaciente);
   }
 
   /** Consultas que alguém mudou desde então. Pode ter sido o valor: quem diz se foi o horário é o histórico de mensagens. */
-  async function agendamentosMudados(clinicaId, desdeISO, agoraISO) {
-    return dbTodos(
-      `agendamentos?clinica_id=eq.${clinicaId}&status=eq.agendado&data_hora=gt.${encodeURIComponent(agoraISO)}`
-      + `&updated_at=gte.${encodeURIComponent(desdeISO)}&order=id.asc&select=id,paciente_id,data_hora,procedimento,created_at,updated_at`,
+  function agendamentosMudados(clinicaId, desdeISO, agoraISO) {
+    return linhas(
+      `SELECT id, paciente_id, data_hora, procedimento, created_at, updated_at
+         FROM agendamentos
+        WHERE clinica_id = $1 AND status = 'agendado' AND updated_at >= $2 AND data_hora > $3
+        ORDER BY id`,
+      [clinicaId, desdeISO, agoraISO],
     );
   }
 
   async function agendamentosParaPosConsulta(clinicaId, deISO, ateISO) {
-    return comPaciente(await dbTodos(
-      `agendamentos?clinica_id=eq.${clinicaId}&status=in.(concluido,fiado)&data_hora=gte.${encodeURIComponent(deISO)}`
-      + `&data_hora=lte.${encodeURIComponent(ateISO)}&order=data_hora.asc,id.asc&select=${SELECT_AGENDAMENTO}`,
-    ));
+    return (await linhas(
+      `${CONSULTA_COM_PACIENTE}
+        WHERE a.clinica_id = $1 AND a.status IN ('concluido', 'fiado') AND a.data_hora >= $2 AND a.data_hora <= $3
+        ORDER BY a.data_hora, a.id`,
+      [clinicaId, deISO, ateISO],
+    )).map(comPaciente);
   }
 
-  async function agendamentosParaRetorno(clinicaId, inicioISO) {
-    return dbTodos(
-      `agendamentos?clinica_id=eq.${clinicaId}&status=in.(agendado,concluido,fiado)&data_hora=gte.${encodeURIComponent(inicioISO)}`
-      + '&paciente_id=not.is.null&order=id.asc&select=id,paciente_id,data_hora,status,tipo_registro,observacoes',
+  function agendamentosParaRetorno(clinicaId, inicioISO) {
+    return linhas(
+      `SELECT id, paciente_id, data_hora, status, tipo_registro, observacoes
+         FROM agendamentos
+        WHERE clinica_id = $1 AND status IN ('agendado', 'concluido', 'fiado') AND data_hora >= $2
+          AND paciente_id IS NOT NULL
+        ORDER BY id`,
+      [clinicaId, inicioISO],
     );
   }
 
   /** Como a consulta está neste instante: ela pode ter mudado depois que a rodada começou. */
   async function agendamentoAgora(clinicaId, id) {
-    const linhas = await db(`agendamentos?id=eq.${id}&clinica_id=eq.${clinicaId}&select=status,data_hora,paciente_id,updated_at`);
-    return linhas?.[0] || null;
+    const [agendamento] = await linhas(
+      'SELECT status, data_hora, paciente_id, updated_at FROM agendamentos WHERE id = $1 AND clinica_id = $2',
+      [id, clinicaId],
+    );
+    return agendamento || null;
   }
 
   /** Consultas que já tiveram lembrete, pelo serviço (chave antiga, sem a data) ou pela clínica (`lembretes_agenda`), e quando. */
   async function lembretesEnviados(clinicaId, consultas, horasDaMarca) {
+    const marcas = await linhas(
+      `SELECT agendamento_id, enviado_em
+         FROM lembretes_agenda
+        WHERE canal IN ('whatsapp', 'manual') AND agendamento_id = ANY ($1)`,
+      [consultas.map((ag) => ag.id)],
+    );
+    const antigas = await linhas(
+      `SELECT chave, created_at
+         FROM whatsapp_envios
+        WHERE clinica_id = $1 AND status <> 'falha' AND chave = ANY ($2)`,
+      [clinicaId, consultas.map((ag) => `lembrete:${ag.id}`)],
+    );
+    const quando = new Map(consultas.map((ag) => [String(ag.id), ag.data_hora]));
     const vistos = new Map();
-    const anotar = (id, feitaEm, dataHora) => {
-      if (marcaVale(feitaEm, dataHora, horasDaMarca)) vistos.set(id, Math.max(vistos.get(id) || 0, Date.parse(feitaEm)));
+    const anotar = (id, feitaEm) => {
+      if (marcaVale(feitaEm, quando.get(id), horasDaMarca)) vistos.set(id, Math.max(vistos.get(id) || 0, Date.parse(feitaEm)));
     };
-    for (let i = 0; i < consultas.length; i += 100) {
-      const bloco = consultas.slice(i, i + 100);
-      const quando = new Map(bloco.map((ag) => [String(ag.id), ag.data_hora]));
-      const marcas = await db(
-        `lembretes_agenda?canal=in.(whatsapp,manual)&agendamento_id=in.(${bloco.map((ag) => ag.id).join(',')})&select=agendamento_id,enviado_em`,
-      );
-      const antigas = await db(
-        `whatsapp_envios?clinica_id=eq.${clinicaId}&status=neq.falha&chave=in.(${naLista(bloco.map((ag) => `lembrete:${ag.id}`))})&select=chave,created_at`,
-      );
-      for (const m of marcas || []) anotar(String(m.agendamento_id), m.enviado_em, quando.get(String(m.agendamento_id)));
-      for (const e of antigas || []) {
-        const id = String(e.chave).slice('lembrete:'.length);
-        anotar(id, e.created_at, quando.get(id));
-      }
-    }
+    for (const m of marcas) anotar(String(m.agendamento_id), m.enviado_em);
+    for (const e of antigas) anotar(e.chave.slice('lembrete:'.length), e.created_at);
     return vistos;
   }
 
+  /** A marca que a Agenda também lê, uma por consulta e canal. */
   async function marcarLembrete(clinicaId, agendamentoId) {
-    await db('lembretes_agenda?on_conflict=agendamento_id,canal', {
-      method: 'POST',
-      body: {
-        agendamento_id: agendamentoId,
-        clinica_id: Number(clinicaId),
-        canal: 'whatsapp',
-        enviado_em: new Date().toISOString(),
-      },
-      prefer: 'resolution=merge-duplicates',
-    });
+    await executar(
+      `INSERT INTO lembretes_agenda (agendamento_id, clinica_id, canal, enviado_em)
+       VALUES ($1, $2, 'whatsapp', $3)
+       ON CONFLICT (agendamento_id, canal) DO UPDATE SET clinica_id = EXCLUDED.clinica_id, enviado_em = EXCLUDED.enviado_em`,
+      [agendamentoId, clinicaId, new Date().toISOString()],
+    );
   }
 
   // ------------------------------------------------------------- pacientes
-  /** `dias` em MM-DD. O PostgREST não filtra pelo dia do mês: a escolha é feita aqui. */
-  async function aniversariantes(clinicaId, dias) {
-    const pacientes = await dbTodos(
-      `pacientes?clinica_id=eq.${clinicaId}&data_nascimento=not.is.null&telefone=not.is.null&order=id.asc&select=id,nome,telefone,data_nascimento`,
+  /** `dias` em MM-DD. */
+  function aniversariantes(clinicaId, dias) {
+    return linhas(
+      `SELECT id, nome, telefone, data_nascimento
+         FROM pacientes
+        WHERE clinica_id = $1 AND to_char(data_nascimento, 'MM-DD') = ANY ($2) AND telefone IS NOT NULL
+        ORDER BY id`,
+      [clinicaId, dias],
     );
-    return pacientes.filter((p) => dias.includes(String(p.data_nascimento).slice(5, 10)));
   }
 
   async function pacientesPorIds(clinicaId, ids) {
     const unicos = [...new Set((ids || []).filter(Boolean).map(String))];
     if (!unicos.length) return [];
-    return (await db(`pacientes?id=in.(${unicos.join(',')})&telefone=not.is.null&select=id,nome,telefone`)) || [];
+    // Sem filtro de clínica: a consulta já é da clínica certa, e o paciente pode ser de outra unidade da mesma rede.
+    return linhas('SELECT id, nome, telefone FROM pacientes WHERE id = ANY ($1) AND telefone IS NOT NULL', [unicos]);
   }
 
   return {
     modalidade: 'nuvem',
     configurado,
     agendadorAtivo: configurado,
-    verificar: async () => {},
+    verificar: () => linhas('SELECT 1'),
     clinicaExiste,
     clinica,
     configAutomacoes,
     aceitaEscrita,
-    salvarMensagem,
-    listarMensagens,
-    listarConversas,
+    // O histórico de mensagens continua só em memória.
+    salvarMensagem: async () => null,
+    listarMensagens: async () => [],
+    listarConversas: async () => [],
     agendadasPendentes,
     reservarAgendada,
     concluirAgendada,
@@ -337,7 +349,7 @@ export function criarRepositorioNuvem() {
     agendamentosMudados,
     agendamentosParaPosConsulta,
     agendamentosParaRetorno,
-    porEmDia: async () => {}, // aqui a leitura já é a da nuvem
+    porEmDia: async () => {}, // aqui a leitura já é a do servidor
     agendamentoAgora,
     lembretesEnviados,
     marcarLembrete,

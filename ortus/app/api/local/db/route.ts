@@ -10,9 +10,6 @@ import {
 } from '@/lib/local/ponte';
 import { exigirJanelaLocal, exigirSessaoLocal, falhaLocal } from '@/lib/local/rota';
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
-
 type Corpo = {
   tabela?: string;
   op?: 'select' | 'count' | 'insert' | 'update' | 'upsert' | 'delete' | 'lote';

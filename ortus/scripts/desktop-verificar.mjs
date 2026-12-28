@@ -9,8 +9,7 @@
  *     `electron-builder.env`…), solto ou dentro de um `.asar`;
  *  2. o VALOR de uma variável proibida que exista no ambiente de quem está
  *     gerando o build ou nos arquivos `.env*` da raiz do projeto;
- *  3. uma chave do Supabase com poder de servidor (JWT `service_role` ou
- *     `sb_secret_…`) ou uma conexão do Postgres com senha, venha de onde vier.
+ *  3. uma conexão do Postgres com senha, venha de onde vier.
  *
  * O relatório mostra só o NOME da variável e o arquivo onde ela apareceu —
  * nunca o valor.
@@ -31,16 +30,14 @@ export const RAIZ = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
 /** Variáveis que nunca podem ir para a máquina da clínica. */
 export const NOMES_PROIBIDOS = [
-  'SUPABASE_SERVICE_ROLE_KEY',
-  'SUPABASE_SECRET_KEY',
-  'SUPABASE_JWT_SECRET',
-  'SUPABASE_ACCESS_TOKEN',
-  'SUPABASE_DB_PASSWORD',
   'DATABASE_URL',
+  'ORTUS_JWT_SEGREDO',
   'CRON_SECRET',
   'ORTUS_CHAVE_CIFRA',
   'RESEND_API_KEY',
   'WHATSAPP_GATEWAY_SECRET',
+  'SPOTIFY_CLIENT_SECRET',
+  'YOUTUBE_CLIENT_SECRET',
   // Assinatura do instalador: usadas pelo electron-builder, nunca empacotadas.
   'CSC_LINK',
   'CSC_KEY_PASSWORD',
@@ -195,8 +192,8 @@ export function ambienteDoBuild({ raiz = RAIZ, env: origem = process.env } = {})
     if (valor !== undefined && permitida(nome)) env[nome] = valor;
   }
 
-  // O Next lê os `.env*` da raiz por conta própria, e é assim que a chave de
-  // serviço do `.env.local` chegaria ao processo do build. Ele não sobrescreve
+  // O Next lê os `.env*` da raiz por conta própria, e é assim que um segredo do
+  // `.env.local` chegaria ao processo do build. Ele não sobrescreve
   // variável que já existe no ambiente, mesmo vazia: definimos vazia cada uma
   // que não é pública, e o valor do arquivo nunca é carregado.
   const neutralizadas = [];
@@ -248,28 +245,14 @@ const TEXTO =/\.(js|cjs|mjs|json|html|htm|txt|map|yml|yaml|env|rsc|body|meta|ts|
 const TEXTO_MAXIMO = 8 * 1024 * 1024;
 const BLOCO = 4 * 1024 * 1024;
 
-/** JWT do Supabase com papel de servidor? */
-function jwtDeServidor(token) {
-  try {
-    const corpo = token.split('.')[1];
-    const json = JSON.parse(Buffer.from(corpo.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
-    return json && json.role === 'service_role';
-  } catch {
-    return false;
-  }
-}
+/** `postgresql://quem:senha@onde`. Exemplo de documentação não conta: a senha dele é uma palavra, ou um lugar a preencher. */
+const CONEXAO_COM_SENHA = /postgres(?:ql)?:\/\/[^\s:@/"'`]+:([^\s@/"'`]{6,})@[\w.[]/gi;
+const SENHA_DE_EXEMPLO = /^(password|passwd|secret|senha|postgres|example|changeme|mypassword|dbpassword)$|[<>{}$*…]/i;
 
-/** Segredos reconhecíveis pelo formato, mesmo sem estarem no ambiente de quem faz o build. */
+/** Segredo reconhecível pelo formato, mesmo sem estar no ambiente de quem faz o build. */
 function padroesNoTexto(texto) {
-  const achados = new Set();
-  for (const m of texto.matchAll(/eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g)) {
-    if (jwtDeServidor(m[0])) achados.add('chave service_role do Supabase (JWT)');
-  }
-  if (/sb_secret_[A-Za-z0-9_-]{16,}/.test(texto)) achados.add('chave secreta do Supabase (sb_secret_)');
-  if (/postgres(?:ql)?:\/\/[^\s:@/"'`]+:[^\s@/"'`]{6,}@[^\s/"'`]*supabase/i.test(texto)) {
-    achados.add('conexão do Postgres com senha (DATABASE_URL)');
-  }
-  return [...achados];
+  const comSenha = [...texto.matchAll(CONEXAO_COM_SENHA)].some(([, senha]) => !SENHA_DE_EXEMPLO.test(senha));
+  return comSenha ? ['conexão do Postgres com senha (DATABASE_URL)'] : [];
 }
 
 /** Nomes dos arquivos guardados num `.asar` (o cabeçalho é um JSON simples). */
@@ -429,7 +412,7 @@ export function exigirPacoteLimpo(pastas, opcoes = {}) {
   const cabecalho =
     `verificação de segredos: ${procuradas.length} variável(is) proibida(s) com valor no ambiente` +
     (procuradas.length ? ` (${procuradas.join(', ')})` : '') +
-    ', mais os formatos conhecidos de chave';
+    ', mais qualquer conexão do Postgres com senha';
   if (problemas) {
     throw new Error(
       `${cabecalho}\n${texto}\n\n` +

@@ -2,15 +2,12 @@ import { NextResponse } from 'next/server';
 import { renovarSessaoLocal } from '@/lib/local/ponte';
 import { exigirJanelaLocal, falhaLocal } from '@/lib/local/rota';
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
-
 /**
- * Devolve o login deste computador, em dia, para a tela reabrir sem chamar o
- * Supabase. Sem internet vem o que está guardado, com validade curta.
+ * Devolve o login deste computador, em dia, para a tela reabrir sem pedir a
+ * senha. Sem internet vem o que está guardado, com validade curta.
  *
- * A resposta leva o token de acesso e o de renovação: sem a prova de janela,
- * qualquer página aberta no navegador da máquina poderia pedi-los.
+ * A resposta leva o passe e a chave: sem a prova de janela, qualquer página
+ * aberta no navegador da máquina poderia pedi-los.
  */
 export async function GET(req: Request) {
   const fora = exigirJanelaLocal(req);

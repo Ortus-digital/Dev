@@ -2,9 +2,6 @@ import { NextResponse } from 'next/server';
 import { arquivosNaFila, desistirDoArquivo, tentarArquivo } from '@/lib/local/ponte';
 import { exigirSessaoLocal, falhaLocal } from '@/lib/local/rota';
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
-
 /** Documentos, fotos e logo que esperam a internet para ir ao site. */
 export async function GET(req: Request) {
   const sessao = await exigirSessaoLocal(req);

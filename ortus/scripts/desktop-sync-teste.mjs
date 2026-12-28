@@ -10,10 +10,10 @@
  * duplicar, conflito entre dois computadores com as duas versões guardadas,
  * exclusão compartilhada, coluna que a nuvem tem e o espelho não, banco local
  * de versão anterior com a fila cheia, banco danificado, nuvem que ainda não
- * recebeu a atualização, relógio errado, várias pessoas no mesmo computador e
- * acesso retirado.
+ * recebeu a atualização, relógio errado, várias pessoas no mesmo computador,
+ * acesso retirado e quantos pedidos faz um computador parado.
  *
- * Não fala com a internet nem com o Supabase real.
+ * Não fala com a internet.
  *
  * Uso: node scripts/desktop-sync-teste.mjs   (roda junto do npm run desktop:teste)
  */
@@ -22,7 +22,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
-  CLINICA, PESSOA, RECUSA_CONSULTA, check, conflitos, criarMaquina, esperar, micros, novaPasta, paciente, pendentes, rodar, textoDeMicros, uuid,
+  CLINICA, PESSOA, RECUSA_CONSULTA, check, conflitos, criarMaquina, esperar, micros, noPassado, noRegistro, novaPasta, paciente, pendentes, rodar, textoDeMicros, uuid,
 } from './desktop-nuvem.mjs';
 
 const require = createRequire(import.meta.url);
@@ -49,12 +49,13 @@ async function cenarioCopiaInicial(nuvem) {
   nuvem.pedidos.length = 0;
   await a.ciclo();
   const ocioso = nuvem.pedidosDe('pacientes');
-  check('ciclo sem novidade pede a tabela uma vez só', ocioso.length === 1, `${ocioso.length} pedidos`);
-  check('ciclo sem novidade não baixa de novo o que já tem', decodeURIComponent(ocioso[0]?.busca || '').includes('and(updated_at.eq.'), ocioso[0]?.busca);
+  const pergunta = nuvem.rotaDeNovidades ? nuvem.perguntas.at(-1).find((p) => p.tabela === 'pacientes') : ocioso[0];
+  check('ciclo sem novidade não lê a tabela, ou lê uma vez só quando não dá para perguntar antes', ocioso.length === (nuvem.rotaDeNovidades ? 0 : 1), `${ocioso.length} pedidos`);
+  check('ciclo sem novidade não baixa de novo o que já tem', JSON.stringify(pergunta?.filtros ?? null).includes('{"op":"and","valor":[{"col":"updated_at","op":"eq"'), JSON.stringify(pergunta?.filtros));
 
   // Internet lenta: 500 fichas de uma vez não chegam no tempo limite.
   nuvem.paginaQueCabe = 150;
-  const lenta = criarMaquina(nuvem, 'lenta', null, PESSOA, { tempoLimiteMs: 1_500 });
+  const lenta = criarMaquina(nuvem, 'lenta', null, PESSOA, { prazoMs: 1_500 });
   const devagar = await lenta.ciclo();
   nuvem.paginaQueCabe = Infinity;
   check('internet lenta: a página diminui sozinha e a clínica desce inteira', devagar.estado === 'sincronizado' && lenta.banco.contar('pacientes') === 1213, `${devagar.estado} ${lenta.banco.contar('pacientes')}`);
@@ -66,6 +67,122 @@ async function cenarioCopiaInicial(nuvem) {
   await b.ciclo();
   check('posição só com o carimbo não perde linha de mesmo carimbo', b.banco.contar('pacientes') === 1213, b.banco.contar('pacientes'));
   return { a, b };
+}
+
+/** Quais tabelas têm novidade, numa pergunta só: o que ela poupa, e o que não pode ficar para trás por causa dela. */
+async function cenarioNovidades(nuvem) {
+  const pc = criarMaquina(nuvem, 'parado');
+  const TODAS = ORDEM_SYNC.filter((tabela) => !TABELAS[tabela].soInclui).length + 1; // e os avisos de exclusão
+  const evolucao = (n, dono, carimbo) => nuvem.semear('paciente_evolucoes', { id: uuid(n), paciente_id: uuid(dono), texto: `Evolução ${n}` }, carimbo);
+  /** Um ciclo, e o que a nuvem ouviu nele. */
+  const ciclo = async () => {
+    nuvem.chamadas = 0;
+    nuvem.pedidos.length = 0;
+    const { estado, agendaLida } = await pc.ciclo();
+    return { estado, agendaLida, chamadas: nuvem.chamadas, lidas: nuvem.pedidos.map((p) => p.tabela) };
+  };
+  /** Com a rota, só o que tem novidade é lido. Sem ela, a pergunta falha e tudo é lido. */
+  const leuSo = ({ chamadas, lidas }, ...tabelas) => (nuvem.rotaDeNovidades
+    ? chamadas === 1 + tabelas.length && lidas.join() === tabelas.join()
+    : chamadas === 1 + TODAS && new Set(lidas).size === TODAS);
+  nuvem.semear('pacientes', paciente(9000));
+  evolucao(9001, 9000);
+  await pc.ciclo();
+
+  let foi = await ciclo();
+  check('parado: um pedido por ciclo, e a agenda conta como lida', leuSo(foi) && foi.estado === 'sincronizado' && foi.agendaLida, JSON.stringify(foi));
+  const tarefa = nuvem.semear('tarefas', { id: uuid(9002), clinica_id: CLINICA, titulo: 'Ligar' });
+  foi = await ciclo();
+  check('novidade numa tabela: lê só ela', leuSo(foi, 'tarefas') && Boolean(pc.banco.obter('tarefas', tarefa.id)), JSON.stringify(foi));
+  nuvem.tabelas.get('tarefas').delete(tarefa.id);
+  nuvem.tabelas.get('sync_exclusoes').set('x9002', { id: 930001, tabela: 'tarefas', linha_id: tarefa.id, clinica_id: CLINICA, excluido_em: nuvem.agora() });
+  foi = await ciclo();
+  check('excluída em outro computador: lê só os avisos de exclusão', leuSo(foi, 'sync_exclusoes') && !pc.banco.obter('tarefas', tarefa.id), JSON.stringify(foi));
+
+  // A releitura de minuto em minuto. Que horas são lá, o computador sabe pela resposta anterior.
+  const passar = async (segundos) => {
+    nuvem.adiantada += segundos * 1000;
+    await pc.ciclo();
+  };
+  await passar(200);
+  await pc.ciclo(); // esta releitura ainda alcança o que acabou de ser lido
+  await passar(61);
+  foi = await ciclo();
+  check('parado há alguns minutos: na hora de reler, também é um pedido só', leuSo(foi), JSON.stringify(foi));
+  nuvem.semear('tarefas', { id: uuid(9003), clinica_id: CLINICA, titulo: 'De agora' });
+  await ciclo();
+  const atrasada = nuvem.semear('tarefas', { id: uuid(9004), clinica_id: CLINICA, titulo: 'Começou antes' }, textoDeMicros((Date.now() + nuvem.adiantada - 40_000) * 1000));
+  await ciclo();
+  const antes = Boolean(pc.banco.obter('tarefas', atrasada.id));
+  await passar(61);
+  foi = await ciclo();
+  check('gravação que começou antes da última lida e apareceu depois: chega na releitura, só com a tabela dela', !antes && leuSo(foi, 'tarefas') && Boolean(pc.banco.obter('tarefas', atrasada.id)), JSON.stringify([antes, foi]));
+
+  // O paciente desce e o servidor cai antes do prontuário dele, que é mais antigo que a última evolução lida.
+  evolucao(9101, 9100, '2020-01-01T00:00:00+00:00');
+  nuvem.semear('pacientes', paciente(9100));
+  nuvem.aoPedir = (op, tabela) => { if (op === 'select' && tabela === 'paciente_evolucoes') throw Object.assign(new Error('fora do ar'), { status: 503 }); };
+  const caiu = await ciclo();
+  const semProntuario = Boolean(pc.banco.obter('pacientes', uuid(9100))) && !pc.banco.obter('paciente_evolucoes', uuid(9101));
+  nuvem.aoPedir = () => {};
+  foi = await ciclo();
+  check('paciente que chegou sem o prontuário: ele desce no ciclo seguinte, mesmo sem paciente novo', caiu.estado === 'erro' && semProntuario && foi.estado === 'sincronizado' && Boolean(pc.banco.obter('paciente_evolucoes', uuid(9101))), JSON.stringify([caiu.estado, semProntuario, foi]));
+  foi = await ciclo();
+  check('…e depois disso volta a ser um pedido só', leuSo(foi), JSON.stringify(foi));
+
+  if (!nuvem.rotaDeNovidades) return;
+  nuvem.aoPedir = (op) => { if (op === 'novidades') throw Object.assign(new Error('canceling statement due to statement timeout'), { status: 504, code: '57014' }); };
+  nuvem.semear('tarefas', { id: uuid(9005), clinica_id: CLINICA, titulo: 'Pergunta recusada' });
+  foi = await ciclo();
+  nuvem.aoPedir = () => {};
+  check('o banco recusa a pergunta: lê todas, e a novidade chega', foi.estado === 'sincronizado' && new Set(foi.lidas).size === TODAS && Boolean(pc.banco.obter('tarefas', uuid(9005))), JSON.stringify(foi));
+}
+
+/** A API não devolve mais que um tanto de cada vez, e ficha antiga, com foto embutida, passa disso fácil. Aqui, kB no lugar de MB. */
+async function cenarioFichasPesadas(nuvem) {
+  const KB = 1024;
+  nuvem.tetoDaResposta = 40 * KB;
+  const comFicha = (n, tamanho) => nuvem.semear('pacientes', paciente(n, { ficha_medica: { texto_livre: 'x'.repeat(tamanho) } }));
+  const semTravar = (pc) => Promise.race([pc.ciclo(), esperar(20_000).then(() => ({ estado: 'TRAVOU' }))]);
+  for (let i = 0; i < 30; i += 1) comFicha(9200 + i, KB);
+  let estado;
+  let emUso;
+  const daApi = nuvem.recusaDoTeto;
+  for (const [quem, recusa] of [['o banco não monta no prazo dele', { status: 504, code: '57014' }], ['o banco não junta num texto só', { status: 400, code: '54000' }], ['a API não devolve de uma vez', daApi]]) {
+    nuvem.recusaDoTeto = recusa;
+    emUso = criarMaquina(nuvem, 'pesadas');
+    ({ estado } = await semTravar(emUso));
+    check(`30 fichas que ${quem}: a cópia inicial termina, com todas`, estado === 'sincronizado' && emUso.banco.contar('pacientes') === 30, `${estado} ${emUso.banco.contar('pacientes')}`);
+  }
+
+  nuvem.semear('pacientes', paciente(9300));
+  comFicha(9301, 50 * KB);
+  for (let i = 2; i < 60; i += 1) nuvem.semear('pacientes', paciente(9300 + i));
+  const novo = criarMaquina(nuvem, 'gigante');
+  for (const [quem, pc] of [['computador em uso', emUso], ['instalação nova', novo]]) {
+    ({ estado } = await semTravar(pc));
+    check(`ficha que não cabe nem sozinha (${quem}): só ela fica de fora, e o registro diz qual é`, estado === 'sincronizado' && pc.banco.contar('pacientes') === 89 && !pc.banco.obter('pacientes', uuid(9301)) && noRegistro(`pacientes ${uuid(9301)} não desce`), `${estado} ${pc.banco.contar('pacientes')}`);
+  }
+  nuvem.pedidos.length = 0;
+  await novo.ciclo();
+  check('…e ela não é pedida de novo a cada ciclo', nuvem.pedidosDe('pacientes').length === (nuvem.rotaDeNovidades ? 0 : 1), nuvem.pedidosDe('pacientes').length);
+
+  // O prontuário de quem chega, mais antigo que a última leitura, vem pela lista de pacientes.
+  nuvem.semear('paciente_evolucoes', { id: uuid(9400), paciente_id: uuid(9300), texto: 'De agora' });
+  await novo.ciclo();
+  for (let i = 0; i < 40; i += 1) nuvem.semear('paciente_evolucoes', { id: uuid(9410 + i), paciente_id: uuid(9401), texto: 'x'.repeat(i === 20 ? 50 * KB : KB) }, '2020-01-01T00:00:00+00:00');
+  nuvem.semear('pacientes', paciente(9401));
+  ({ estado } = await semTravar(novo));
+  check('prontuário pesado de um paciente que chega: desce inteiro, menos a evolução que não cabe', estado === 'sincronizado' && novo.banco.contar('paciente_evolucoes') === 40 && !novo.banco.obter('paciente_evolucoes', uuid(9430)) && novo.banco.obterMeta('filhas_a_buscar') == null, `${estado} ${novo.banco.contar('paciente_evolucoes')}`);
+
+  // Uma ficha que cresceu depois de descer, excluída aqui sem permissão: a recusa não consegue trazê-la de volta, e a fila anda.
+  comFicha(9300, 50 * KB);
+  novo.banco.gravar('pacientes', 'delete', null, uuid(9300));
+  const depois = novo.banco.gravar('tarefas', 'insert', { clinica_id: CLINICA, titulo: 'Atrás da exclusão' });
+  nuvem.recusar = (tabela, linha, op) => op === 'delete';
+  await semTravar(novo);
+  nuvem.recusar = () => false;
+  check('exclusão recusada de uma ficha que não cabe: vira aviso, e o que vem atrás dela sobe', pendentes(novo) === 0 && conflitos(novo).some((c) => c.motivo === 'exclusao_recusada') && Boolean(nuvem.obter('tarefas', depois.id)), JSON.stringify([pendentes(novo), conflitos(novo).map((c) => c.motivo)]));
 }
 
 async function cenarioSemInternet(nuvem, a) {
@@ -190,8 +307,7 @@ async function cenarioExclusao(nuvem, a, b) {
 
   // A editou (sem rede) e, depois, B excluiu: a exclusão é mais nova.
   const disputado = uuid(2005);
-  a.banco.gravar('pacientes', 'update', { nome: 'Editado antes da exclusão' }, disputado);
-  await esperar(25);
+  noPassado(2, () => a.banco.gravar('pacientes', 'update', { nome: 'Editado antes da exclusão' }, disputado));
   b.banco.gravar('pacientes', 'delete', {}, disputado);
   await b.ciclo();
   await a.ciclo();
@@ -208,7 +324,7 @@ async function cenarioExclusao(nuvem, a, b) {
 
 async function cenarioRecusa(nuvem, a) {
   const antes = conflitos(a).length;
-  const escritas = () => nuvem.pedidos.filter((p) => p.metodo !== 'GET' && !p.tabela.startsWith('rpc/')).length;
+  const escritas = () => nuvem.escritas().length;
 
   // 1) RLS ou gatilho da nuvem (403, 42501): recusa definitiva já na primeira resposta.
   nuvem.recusar = (tabela, linha) => tabela === 'tarefas' && linha.titulo === 'recusada pela nuvem';
@@ -217,7 +333,7 @@ async function cenarioRecusa(nuvem, a) {
   const aceita = a.banco.gravar('tarefas', 'insert', { clinica_id: CLINICA, titulo: 'atrás do item recusado' });
   nuvem.pedidos.length = 0;
   const estado = await a.ciclo();
-  const envios = nuvem.pedidos.filter((p) => p.metodo === 'POST' && p.tabela === 'tarefas').length;
+  const envios = nuvem.pedidosDe('tarefas').filter((p) => p.op === 'insert').length;
   check('item recusado não trava o envio dos demais', Boolean(nuvem.obter('tarefas', aceita.id)));
   check('item recusado é tentado uma vez só', envios === 2, `${envios} envios (1 recusado + 1 aceito)`);
   const [porPermissao] = conflitos(a).filter((c) => c.linha_id === recusada.id);
@@ -271,8 +387,8 @@ async function cenarioRecusa(nuvem, a) {
   // A internet cai entre a recusa da exclusão e a leitura do registro que volta.
   const doMeio = nuvem.semear('pacientes', paciente(3002));
   await a.ciclo();
-  nuvem.recusar = (tabela, linha, metodo) => {
-    if (metodo !== 'DELETE') return false;
+  nuvem.recusar = (tabela, linha, op) => {
+    if (op !== 'delete') return false;
     nuvem.foraDoAr = true;
     return true;
   };
@@ -280,13 +396,13 @@ async function cenarioRecusa(nuvem, a) {
   await a.ciclo();
   const noMeio = [a.banco.obter('pacientes', doMeio.id), pendentes(a)];
   nuvem.foraDoAr = false;
-  nuvem.recusar = (tabela, linha, metodo) => metodo === 'DELETE';
+  nuvem.recusar = (tabela, linha, op) => op === 'delete';
   await a.ciclo();
   check('exclusão recusada com a internet caindo no meio: nada se perde, e o registro volta', noMeio[0] === null && noMeio[1] === 1 && a.banco.obter('pacientes', doMeio.id)?.nome === doMeio.nome && pendentes(a) === 0, JSON.stringify(noMeio));
   a.banco.resolverConflito(conflitos(a).find((c) => c.motivo === 'exclusao_recusada').id, 'local');
 
   // Um registro que derruba o servidor toda vez não segura os outros.
-  nuvem.recusar = (tabela, linha) => (linha.titulo === 'derruba' ? { status: 500, code: 'XX000', message: 'erro interno' } : false);
+  nuvem.recusar = (tabela, linha) => (linha.titulo === 'derruba' ? { status: 503, code: 'XX000', message: 'erro interno' } : false);
   const derruba = a.banco.gravar('tarefas', 'insert', { clinica_id: CLINICA, titulo: 'derruba' });
   const normal = a.banco.gravar('tarefas', 'insert', { clinica_id: CLINICA, titulo: 'normal' });
   let comDefeito = null;
@@ -468,7 +584,7 @@ async function cenarioNuvemAntiga(nuvem) {
   check('…o indicador diz por quê, e nada vira recusa', estado.faltaAtualizacao === true && estado.estado === 'erro' && conflitos(pc).length === 0, JSON.stringify([estado.faltaAtualizacao, estado.estado]));
   nuvem.pedidos.length = 0;
   await pc.ciclo();
-  check('…sem insistir a cada ciclo', nuvem.pedidosDe('tarefas').filter((p) => p.metodo === 'POST').length === 0);
+  check('…sem insistir a cada ciclo', nuvem.pedidosDe('tarefas').filter((p) => p.op === 'insert').length === 0);
   nuvem.colunas.get('tarefas').add('prioridade');
   await pc.sync.sincronizarAgora({ semEsperar: true });
   await pc.sync.sincronizarAgora({ semEsperar: true });
@@ -529,10 +645,10 @@ async function cenarioRedeNoCaminho(nuvem) {
   pc.banco.gravar('pacientes', 'update', { telefone: '555' }, uuid(2003));
   pc.banco.gravar('audit_log', 'insert', { acao: 'teste' });
   const antes = pendentes(pc);
-  for (const [status, metodos] of [[200], [403], [200, ['POST', 'PATCH']], [403, ['POST', 'PATCH']]]) {
-    nuvem.paginaDaRede = { status, metodos };
+  for (const [status, ops] of [[200], [403], [302], [404], [200, ['insert', 'update']], [403, ['insert', 'update']], [404, ['insert', 'update']]]) {
+    nuvem.paginaDaRede = { status, ops };
     const estado = await pc.sync.sincronizarAgora({ semEsperar: true });
-    check(`página de bloqueio com ${status}${metodos ? ' só nos envios' : ''}: nada some, nada vira recusa`, antes === 3 && pendentes(pc) === antes && !conflitos(pc).length && Boolean(pc.banco.obter('pacientes', novo.id)) && estado.estado === 'erro', JSON.stringify([pendentes(pc), conflitos(pc).length, estado.estado]));
+    check(`página de bloqueio com ${status}${ops ? ' só nos envios' : ''}: nada some, nada vira recusa`, antes === 3 && pendentes(pc) === antes && !conflitos(pc).length && Boolean(pc.banco.obter('pacientes', novo.id)) && estado.estado === 'erro', JSON.stringify([pendentes(pc), conflitos(pc).length, estado.estado]));
   }
   nuvem.paginaDaRede = null;
   const fim = await pc.sync.sincronizarAgora({ semEsperar: true });
@@ -553,6 +669,37 @@ async function cenarioRedeNoCaminho(nuvem) {
   }
 }
 
+/** O passe não vale mais, embora não tenha vencido: a pessoa trocou a senha em outro computador, ou o segredo do login mudou. */
+async function cenarioPasseRecusado(nuvem) {
+  const pc = criarMaquina(nuvem, 'passe');
+  await pc.ciclo();
+  const novo = pc.banco.gravar('pacientes', 'insert', { nome: 'Com o passe velho', clinica_id: CLINICA });
+  // Deixa de valer com o ciclo já andando, na hora de enviar.
+  nuvem.aoPedir = (op, tabela) => {
+    if (op !== 'insert' || tabela !== 'pacientes') return;
+    nuvem.aoPedir = () => {};
+    nuvem.passeMinimo = 1;
+    throw Object.assign(new Error('Sua sessão expirou. Entre de novo.'), { status: 401, code: 'sem_login' });
+  };
+  let estado = await pc.ciclo();
+  check('passe recusado no meio do envio: renova uma vez, e a mesma linha sobe', estado.estado === 'sincronizado' && pc.renovacoes === 1 && nuvem.obter('pacientes', novo.id)?.nome === 'Com o passe velho' && pendentes(pc) === 0, JSON.stringify([estado.estado, pc.renovacoes, pendentes(pc)]));
+  nuvem.passeMinimo = 2;
+  const deLa = nuvem.semear('pacientes', paciente(4150));
+  estado = await pc.ciclo();
+  check('…e na leitura também: o ciclo segue com o login novo', estado.estado === 'sincronizado' && pc.renovacoes === 2 && Boolean(pc.banco.obter('pacientes', deLa.id)), JSON.stringify([estado.estado, pc.renovacoes]));
+
+  nuvem.passeMinimo = 3;
+  pc.encerrada = true;
+  const preso = pc.banco.gravar('pacientes', 'insert', { nome: 'Espera entrar', clinica_id: CLINICA });
+  estado = await pc.ciclo();
+  check('acesso encerrado: pede para entrar de novo, e nada sai da fila nem vira recusa', estado.estado === 'login' && pendentes(pc) === 1 && !conflitos(pc).length && !nuvem.obter('pacientes', preso.id), JSON.stringify([estado.estado, pendentes(pc)]));
+  pc.encerrada = false;
+  pc.renovacoes = 3;
+  estado = await pc.ciclo();
+  check('…e entrou de novo, sobe', estado.estado === 'sincronizado' && Boolean(nuvem.obter('pacientes', preso.id)) && pendentes(pc) === 0, JSON.stringify([estado.estado, pendentes(pc)]));
+  nuvem.passeMinimo = 0;
+}
+
 /** O relógio deste computador está errado: quem decide "o último" é a hora do servidor. */
 async function cenarioRelogio(nuvem) {
   // A nuvem duas horas atrás: visto de lá, este computador está duas horas adiantado.
@@ -565,7 +712,7 @@ async function cenarioRelogio(nuvem) {
   nuvem.semear('pacientes', { ...alvo, nome: 'De lá, depois' }, textoDeMicros((Date.now() + nuvem.adiantada) * 1000));
   await pc.ciclo();
   check('relógio adiantado não ganha de quem editou depois', nuvem.obter('pacientes', alvo.id).nome === 'De lá, depois' && conflitos(pc)[0]?.escolhido === 'remoto', nuvem.obter('pacientes', alvo.id).nome);
-  check('a diferença do relógio é medida', Math.abs(pc.sync.desvio() + 2 * 3_600_000) < 1_500, pc.sync.desvio());
+  check('a diferença do relógio é medida', Math.abs(pc.nuvem.desvio() + 2 * 3_600_000) < 1_500, pc.nuvem.desvio());
   nuvem.adiantada = 0;
 }
 
@@ -580,7 +727,7 @@ async function cenarioPessoas(nuvem) {
     const modulos = nuvem.acesso.get(quem).clinicas[daClinica(tabela, linha)];
     return Boolean(modulos) && (!soFicha.has(tabela) || modulos.includes('*') || modulos.includes('ficha_paciente'));
   };
-  nuvem.recusar = (tabela, linha, metodo, quem) => nuvem.acesso.has(quem) && !nuvem.enxerga(quem, tabela, linha);
+  nuvem.recusar = (tabela, linha, op, quem) => nuvem.acesso.has(quem) && !nuvem.enxerga(quem, tabela, linha);
   nuvem.acesso.set(ANA, { ativo: true, clinicas: { [CLINICA]: ['*'] } });
   nuvem.acesso.set(BIA, { ativo: true, clinicas: { [OUTRA]: ['*'] } });
   nuvem.acesso.set(CAIO, { ativo: true, clinicas: { [CLINICA]: ['agenda'] } });
@@ -688,7 +835,7 @@ async function cenarioPessoas(nuvem) {
 
   // Troca de pessoa com a leitura da anterior no ar.
   nuvem.semear('pacientes', paciente(4304, { nome: 'Chegou no meio' }));
-  nuvem.aoPedir = (metodo, tabela) => {
+  nuvem.aoPedir = (op, tabela) => {
     if (tabela === 'pacientes') pc.pessoa = BIA;
   };
   await pc.ciclo();
@@ -745,6 +892,9 @@ await rodar('SINCRONIZAÇÃO (nuvem de mentira)', async (novaNuvem) => {
   await cenarioNuvemAntiga(nuvem);
   await cenarioDependencia(nuvem);
   await cenarioRedeNoCaminho(nuvem);
+  await cenarioPasseRecusado(nuvem);
   await cenarioRelogio(nuvem);
   await cenarioPessoas(nuvem);
+  await cenarioNovidades(await novaNuvem());
+  await cenarioFichasPesadas(await novaNuvem());
 });

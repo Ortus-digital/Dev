@@ -356,7 +356,7 @@ try {
     check('requisição da própria página leva o segredo', pedido(`${APP}/api/local/db`, APP)?.['x-ortus-janela'] === segredo);
     check('conteúdo externo embutido na janela não recebe o segredo', pedido(`${APP}/api/local/db`, 'https://video.example') === null);
     check('quadro de origem opaca não recebe o segredo', pedido(`${APP}/api/local/db`, 'null') === null);
-    check('requisição para fora nunca leva o segredo', pedido('https://projeto.supabase.co/rest/v1/pacientes', APP) === null);
+    check('requisição para fora nunca leva o segredo', pedido('https://site.example/api/dados', APP) === null);
     check(
       'o segredo é retirado depois de um redirecionamento para fora',
       JSON.stringify(pedido('https://site.example/', APP, { Accept: '*/*', 'X-Ortus-Janela': segredo })) === JSON.stringify({ Accept: '*/*' }),
@@ -389,33 +389,34 @@ try {
     const pastaPacote = fs.mkdtempSync(path.join(os.tmpdir(), 'ortus-desktop-pacote-'));
     try {
       const valor = 'segredo-de-mentira-para-o-teste-0001';
-      const b64 = (objeto) => Buffer.from(JSON.stringify(objeto)).toString('base64url');
-      const jwtServidor = `${b64({ alg: 'HS256' })}.${b64({ role: 'service_role', iss: 'teste' })}.assinatura-de-mentira`;
       fs.mkdirSync(path.join(pastaPacote, 'limpo'), { recursive: true });
       fs.mkdirSync(path.join(pastaPacote, 'sujo', 'app', 'server'), { recursive: true });
-      fs.writeFileSync(path.join(pastaPacote, 'limpo', 'server.js'), 'module.exports = 1;');
+      // Exemplo de conexão, como os da documentação das bibliotecas, não é segredo.
+      fs.writeFileSync(path.join(pastaPacote, 'limpo', 'server.js'), 'module.exports = "postgresql://user:password@localhost/db";');
       fs.writeFileSync(path.join(pastaPacote, 'sujo', 'app', '.env.production'), 'X=1\n');
       fs.writeFileSync(path.join(pastaPacote, 'sujo', 'app', 'server', 'chunk.js'), `const k = "${valor}";`);
-      fs.writeFileSync(path.join(pastaPacote, 'sujo', 'app', 'server', 'admin.js'), `const j = "${jwtServidor}";`);
-      const segredos = [{ nome: 'CRON_SECRET', valor }];
+      fs.writeFileSync(path.join(pastaPacote, 'sujo', 'app', 'server', 'banco.js'), 'const j = "postgresql://ortus_api:Zk3-senha-de-mentira@127.0.0.1:5432/ortus";');
+      const segredos = [{ nome: 'ORTUS_JWT_SEGREDO', valor }];
       const limpo = verificarPasta(path.join(pastaPacote, 'limpo'), { segredos });
       const sujo = verificarPasta(path.join(pastaPacote, 'sujo'), { segredos });
       check('verificador: pasta limpa passa', limpo.ambientes.length === 0 && limpo.vazamentos.length === 0);
       check('verificador: acha arquivo .env dentro do pacote', sujo.ambientes.includes('app/.env.production'), sujo.ambientes.join(','));
-      check('verificador: acha o valor de variável proibida', sujo.vazamentos.some((v) => v.variavel === 'CRON_SECRET' && v.arquivo === 'app/server/chunk.js'));
-      check('verificador: acha chave service_role pelo formato', sujo.vazamentos.some((v) => /service_role/.test(v.variavel) && v.arquivo === 'app/server/admin.js'));
-      check('verificador: o relatório não repete o valor', !JSON.stringify(sujo).includes(valor));
+      check('verificador: acha o valor de variável proibida', sujo.vazamentos.some((v) => v.variavel === 'ORTUS_JWT_SEGREDO' && v.arquivo === 'app/server/chunk.js'));
+      check('verificador: acha a conexão do banco pelo formato, sem conhecer a senha', sujo.vazamentos.some((v) => /DATABASE_URL/.test(v.variavel) && v.arquivo === 'app/server/banco.js'));
+      check('verificador: o relatório não repete o valor', !JSON.stringify(sujo).includes(valor) && !JSON.stringify(sujo).includes('Zk3'));
 
       // 17. ambiente do build: só o que o aplicativo precisa
-      fs.writeFileSync(path.join(pastaPacote, '.env.local'), 'SUPABASE_SERVICE_ROLE_KEY=valor-no-arquivo\nNEXT_PUBLIC_SUPABASE_URL=https://x.supabase.co\n');
+      fs.writeFileSync(path.join(pastaPacote, '.env.local'), 'ORTUS_JWT_SEGREDO=valor-no-arquivo\nNEXT_PUBLIC_APP_URL=https://site.example\n');
       const { env, neutralizadas } = ambienteDoBuild({
         raiz: pastaPacote,
-        env: { PATH: process.env.PATH || process.env.Path || '', DATABASE_URL: 'postgres://x', TWILIO_AUTH_TOKEN: 'x', QUALQUER: 'x', NEXT_PUBLIC_SUPABASE_URL: 'https://x.supabase.co' },
+        env: { PATH: process.env.PATH || process.env.Path || '', DATABASE_URL: 'postgres://x', TWILIO_AUTH_TOKEN: 'x', QUALQUER: 'x', NEXT_PUBLIC_APP_URL: 'https://site.example' },
       });
       check('build: variável proibida do ambiente não passa', env.DATABASE_URL === undefined && env.TWILIO_AUTH_TOKEN === undefined && env.QUALQUER === undefined);
-      check('build: segredo do .env.local é neutralizado (o Next não carrega)', env.SUPABASE_SERVICE_ROLE_KEY === '' && neutralizadas.includes('SUPABASE_SERVICE_ROLE_KEY'));
-      check('build: variável pública passa', env.NEXT_PUBLIC_SUPABASE_URL === 'https://x.supabase.co' && !neutralizadas.includes('NEXT_PUBLIC_SUPABASE_URL'));
+      check('build: segredo do .env.local é neutralizado (o Next não carrega)', env.ORTUS_JWT_SEGREDO === '' && neutralizadas.includes('ORTUS_JWT_SEGREDO'));
+      check('build: variável pública passa', env.NEXT_PUBLIC_APP_URL === 'https://site.example' && !neutralizadas.includes('NEXT_PUBLIC_APP_URL'));
       check('build: as telas saem sabendo que estão no aplicativo', env.NEXT_PUBLIC_ORTUS_APLICATIVO === '1');
+      const semHttps = spawnSync(process.execPath, [path.join(raiz, 'scripts', 'desktop-config.mjs')], { encoding: 'utf8', env: { ...process.env, NEXT_PUBLIC_APP_URL: 'http://site.example' } });
+      check('build: endereço do site sem https para tudo', semHttps.status === 1 && /https/.test(semHttps.stderr), semHttps.stderr);
     } finally {
       fs.rmSync(pastaPacote, { recursive: true, force: true });
     }

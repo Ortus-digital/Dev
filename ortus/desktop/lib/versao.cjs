@@ -42,13 +42,11 @@ function lerAviso(dados, atual) {
   };
 }
 
-function criarAvisoDeVersao({ obterConfig, versao, buscar = (url, opcoes) => fetch(url, opcoes) }) {
+function criarAvisoDeVersao({ site, versao, buscar = (url, opcoes) => fetch(url, opcoes) }) {
   let aviso = null;
   let timer = null;
 
   async function conferir() {
-    const { site } = obterConfig();
-    if (!site) return aviso;
     try {
       const resposta = await buscar(`${site}/assets/aplicativo.json`, { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(TEMPO_LIMITE_MS) });
       if (resposta.ok) aviso = lerAviso(await resposta.json(), versao);

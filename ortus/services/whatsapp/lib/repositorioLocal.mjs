@@ -1,11 +1,10 @@
 /**
  * Repositório local (SQLite do desktop), via API de dados do Electron.
  *
- * Esta é a implementação "offline-first": as conversas e o agendador leem e
- * gravam no banco da própria clínica, sem Supabase e sem service role. A
- * exceção é a reserva de cada envio, que o processo principal faz na nuvem com
- * o login de quem está no computador: é ela que impede dois computadores de
- * mandarem a mesma mensagem (desktop/lib/reservaWhatsapp.cjs).
+ * As conversas e o agendador leem e gravam no banco da própria clínica, sem
+ * internet. A exceção é a reserva de cada envio, que o processo principal faz
+ * no site com o login de quem está no computador: é ela que impede dois
+ * computadores de mandarem a mesma mensagem (desktop/lib/reservaWhatsapp.cjs).
  *
  * O contrato está em repositorio.mjs e é igual ao de repositorioNuvem.mjs.
  */

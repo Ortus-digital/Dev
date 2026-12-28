@@ -1,9 +1,8 @@
 # Ortus Desktop
 
 Aplicativo Windows (Electron + NSIS) que roda o Ortus na máquina da clínica,
-com banco local e WhatsApp embutido. O site continua existindo e compartilha
-o mesmo Supabase — o desktop é uma camada em volta do produto atual, não um
-sistema novo.
+com banco local e WhatsApp embutido. O site continua existindo, com os mesmos
+dados: o desktop é uma camada em volta do produto atual, não um sistema novo.
 
 ---
 
@@ -15,20 +14,20 @@ sistema novo.
 │  janela (Chromium)  ──►  http://127.0.0.1:<porta next>                 │
 │   + cabeçalho x-ortus-janela │                                         │
 │     (só o processo principal │  Next local (filho, ELECTRON_RUN_AS_NODE)│
-│      conhece o valor)        ├── /api/*            (rotas do produto)   │
-│                              ├── /api/local/*      (dados do desktop)   │
-│                              └── /api/whatsapp ──► 127.0.0.1:<whatsapp>│
+│      conhece o valor)        ├── /api/local/*      (dados do desktop)   │
+│                              ├── /api/whatsapp ──► 127.0.0.1:<whatsapp>│
+│                              └── o resto de /api ──► API do site       │
 │                                                          │             │
 │  processo principal ───────────────────────────────┐     │             │
 │   • SQLite  userData/ortus.db                      │     ▼             │
 │   • API de dados 127.0.0.1:<db>  ◄─────────────────┼── server.mjs       │
-│   • motor de sincronização (outbox ⇄ Supabase)     │   (whatsapp-web.js)│
+│   • motor de sincronização (outbox ⇄ nuvem)        │   (whatsapp-web.js)│
 │   • fila de arquivos (documentos, fotos ⇄ site)    │                    │
 │   • login (só ele renova), segredos, logs          │                    │
 └────────────────────────────────────────────────────┼────────────────────┘
-                                                     │ chave pública + JWT do usuário
+                                                     │ https, com o login da pessoa
                                                      ▼
-                                     Supabase (dados) e site (arquivos, links)
+                                     API do site (dados, login, arquivos, links)
 ```
 
 Três processos, todos em `127.0.0.1`:
@@ -36,7 +35,7 @@ Três processos, todos em `127.0.0.1`:
 | Processo | Responsabilidade |
 |---|---|
 | **principal** (Electron) | dono do SQLite, do login, do motor de sincronização, da fila de arquivos, dos segredos e da API de dados |
-| **Next local** | serve a interface e as rotas `/api/*`; conversa com a API de dados e com o WhatsApp |
+| **Next local** | serve a interface e as rotas do que mora no computador; as outras ele repassa à API do site |
 | **WhatsApp** | `services/whatsapp/server.mjs` (whatsapp-web.js + LocalAuth + Puppeteer) |
 
 O SQLite pertence a **um** processo de propósito: um módulo nativo em dois
@@ -49,8 +48,9 @@ O que cada arquivo de `desktop/lib/` faz:
 |---|---|
 | `sqlite.cjs`, `esquema.cjs` | banco local, espelho das tabelas da nuvem e fila de envio |
 | `mescla.cjs` | juntar edições feitas em lugares diferentes (só funções puras) |
+| `nuvem.cjs` | a conversa com a API do site: endereço, login em cada pedido, prazo, relógio e erros. Ninguém mais fala com ela |
 | `sync.cjs` | motor de sincronização |
-| `login.cjs` | sessão do Supabase: guardar, renovar e encerrar |
+| `login.cjs` | o login deste computador: guardar, renovar e encerrar |
 | `arquivos.cjs` | documentos, fotos e logo entre o computador e o site |
 | `reservaWhatsapp.cjs`, `whatsapp.cjs` | reserva de mensagem na nuvem e processo do WhatsApp |
 | `dbApi.cjs` | API de dados, para o Next local e o WhatsApp |
@@ -97,10 +97,9 @@ empacota o seu (o binário do Electron e o Chromium são por plataforma).
 ### Passo a passo (no sistema alvo)
 
 ```bash
-# 1. variáveis públicas (as mesmas do site)
-export NEXT_PUBLIC_SUPABASE_URL=https://SEU_PROJETO.supabase.co
-export NEXT_PUBLIC_SUPABASE_ANON_KEY=...
+# 1. o endereço do site: é com ele que o aplicativo fala
 export NEXT_PUBLIC_APP_URL=https://ENDERECO_DO_SITE   # obrigatória, com https
+export NEXT_PUBLIC_SUPORTE_WHATSAPP_1=...             # opcional: o contato do suporte, como no site
 
 # 2. dependências do WhatsApp e Chromium da plataforma
 npm --prefix services/whatsapp ci
@@ -141,28 +140,26 @@ extrator do Puppeteer às vezes deixa o `.app` do Chromium incompleto — o
 | `resources/app/` | servidor Next autocontido (`output: 'standalone'`) |
 | `resources/whatsapp/` | `server.mjs` + `node_modules` (whatsapp-web.js, qrcode) |
 | `resources/chromium/` | Chrome for Testing do Puppeteer |
-| `resources/config.json` | URL + chave **anônima** do Supabase e endereço do site publicado |
+| `resources/config.json` | o endereço do site publicado, e só ele |
 | `app.asar` | shell Electron + `better-sqlite3` (binários NAPI por plataforma) |
 
 ### O que **não** entra — e não pode entrar
 
-Nenhum segredo do servidor do site e nenhum arquivo `.env*` (os de exemplo,
+A API, nenhum segredo dela e nenhum arquivo `.env*` (os de exemplo,
 `.env.example`, não contam):
 
-- `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_SECRET_KEY`, `SUPABASE_JWT_SECRET`,
-  `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, `DATABASE_URL`
-- `CRON_SECRET`, `RESEND_API_KEY`, `WHATSAPP_GATEWAY_SECRET`
+- `DATABASE_URL`, `ORTUS_JWT_SEGREDO`, `CRON_SECRET`, `ORTUS_CHAVE_CIFRA`,
+  `RESEND_API_KEY`, `WHATSAPP_GATEWAY_SECRET`, `SPOTIFY_CLIENT_SECRET`,
+  `YOUTUBE_CLIENT_SECRET`
 - tudo que começa com `TWILIO_`, `R2_` e `MERCADOPAGO_`
 - os segredos da assinatura (`CSC_*`, `WIN_CSC_*`, `AZURE_CLIENT_SECRET`…) e
   `GH_TOKEN`/`GITHUB_TOKEN`
 
 Três barreiras, cada uma com teste em `npm run desktop:teste`:
 
-1. **`scripts/desktop-config.mjs`** só grava a chave pública: recusa JWT com
-   papel `service_role`, chave no formato `sb_secret_…` e chave pública que
-   tenha o mesmo valor de uma variável proibida. O aplicativo aplica a mesma
-   regra ao abrir (`desktop/lib/chavePublica.cjs`) e não roda com chave de
-   servidor.
+1. **`scripts/desktop-config.mjs`** grava o endereço do site e mais nada, e só
+   aceita `https`: o login e a ficha dos pacientes passam por ele. O aplicativo
+   confere o mesmo ao abrir.
 2. **Ambiente saneado no `next build`** (`ambienteDoBuild`, em
    `scripts/desktop-verificar.mjs`): passam só as variáveis do sistema, de
    rede (proxy e certificado) e as `NEXT_PUBLIC_*`. Os nomes que não são
@@ -172,9 +169,8 @@ Três barreiras, cada uma com teste em `npm run desktop:teste`:
    (nome proibido não passa nem por aí).
 3. **Verificador** (`scripts/desktop-verificar.mjs`): procura arquivos `.env*`
    (soltos ou dentro do `app.asar`), os **valores** das variáveis proibidas
-   presentes no ambiente ou nos `.env*` de quem faz o build e os formatos
-   conhecidos de chave (JWT `service_role`, `sb_secret_…`, conexão do Postgres
-   com senha). O relatório mostra só o nome da variável e o arquivo, nunca o
+   presentes no ambiente ou nos `.env*` de quem faz o build e qualquer
+   conexão do Postgres com senha. O relatório mostra só o nome da variável e o arquivo, nunca o
    valor. Roda duas vezes: no fim do `desktop:build` (sobre o standalone, a
    pasta `desktop/` e o serviço do WhatsApp) e no `desktop/afterpack.cjs`
    (sobre a pasta final do aplicativo, antes de o instalador ser montado).
@@ -275,8 +271,9 @@ PowerShell.
 
 ## Lançar uma versão
 
-Ordem: **banco, site, aplicativo**. O aplicativo novo com o banco antigo espera
-(ver "Sincronização"), mas o site precisa estar no ar com as rotas novas.
+Ordem: **banco e site, depois o aplicativo**. O aplicativo novo com o banco
+antigo espera (ver "Sincronização"), mas a API precisa estar no ar com as rotas
+que ele usa.
 
 1. Em `package.json`, a versão nova (três números, como `0.2.0`), já no `main`.
 2. Tag `desktop-v0.2.0` no mesmo ponto. O workflow gera o instalador, roda os
@@ -287,7 +284,10 @@ Ordem: **banco, site, aplicativo**. O aplicativo novo com o banco antigo espera
 5. Atualize `public/assets/aplicativo.json` e publique o site. **Na passagem da
    0.1.0 para a 0.2.0**, atualize no mesmo dia todos os computadores da clínica que
    mandam WhatsApp: a 0.1.0 não reconhece as mensagens da nova, e o paciente pode
-   receber a confirmação e o lembrete em dobro.
+   receber a confirmação e o lembrete em dobro. **A primeira versão que fala com a
+   API do site** (a seguinte à 0.2.0) tem de ser também a `minima`: as anteriores
+   não sabem falar com ela e param de sincronizar. O que esperava na fila delas
+   sobe depois de instalar a nova por cima e entrar com a senha.
 
    ```json
    {
@@ -317,12 +317,13 @@ escolhidas a cada abertura. O gateway nunca sai do `127.0.0.1`, nem que o
 ambiente do Windows traga `WHATSAPP_GATEWAY_EXPOSE`. O log mostra as três
 portas ao subir.
 
-**O que só o site faz.** Criar conta, mandar e-mail, gerar link de anamnese e
-guardar arquivo pedem a chave do servidor, que não vem no aplicativo. O servidor
-local repassa esses pedidos ao site publicado, com o login da pessoa
-(`lib/local/site.ts`); quem confere a permissão é o site. O endereço vem do
+**Quem atende cada rota.** O Next do computador tem só o que mora nele: banco
+local, arquivos, WhatsApp e som. Todo o resto de `/api` (login, equipe,
+conversas, painel, links…) ele repassa à API do site, com o login da pessoa
+(`lib/local/site.ts`); quem confere a permissão é ela. O endereço vem do
 instalador, nunca do pedido, e o segredo da janela e os cookies ficam no
-computador.
+computador. A resposta volta só se for JSON ou vazia: página HTML e
+redirecionamento viram uma frase.
 
 **Certificados.** Antivírus e rede de empresa abrem a conexão segura com um
 certificado próprio, instalado no Windows. O programa aceita os certificados do
@@ -386,13 +387,13 @@ Erro inesperado numa rota local volta para a tela como frase fixa; o detalhe
   arquivos/              documentos, fotos e logo
   wwebjs/session-<clinica_id>/   sessão do WhatsApp por clínica
   segredos.json          segredos internos (API de dados e WhatsApp)
-  sessao.json            sessão do Supabase em cache (login offline)
+  sessao.json            o login de quem usa este computador (abre sem internet)
   filhos.json            processos abertos; existir na abertura = a última vez terminou no susto
   logs/ortus.log         log do processo principal (2 MB, 1 backup)
 ```
 
-A configuração pública do Supabase e o endereço do site vêm dentro do
-instalador (`resources/config.json`), não do `userData`.
+O endereço do site vem dentro do instalador (`resources/config.json`), não do
+`userData`.
 
 **Falta de energia.** O banco grava com `synchronous = FULL`: quando a tela diz
 que salvou, já está no disco. Sessão, segredos e documentos são escritos num
@@ -414,19 +415,22 @@ uma versão nova — só ao desinstalar, e mesmo assim os dados permanecem
   e quem escreveu. Salvar sem mudar nada não gera envio.
 - A cada **5 segundos** (e sempre que o app abre) o motor:
   1. **confere o acesso** (uma vez por minuto, e em **Sincronizar agora**): em que clínicas a pessoa entra e
-     com quais módulos (`acesso_do_aplicativo()`, no banco);
+     com quais módulos (`GET /api/aplicativo/acesso`);
   2. **recebe** o que mudou desde a posição guardada de cada tabela
-     (`updated_at` + chave da última linha lida, uma posição por pessoa). Uma
+     (`updated_at` + chave da última linha lida, uma posição por pessoa). Pergunta
+     de todas numa vez só (`POST /api/dados/novidades`) e lê apenas as que têm
+     linha nova: parado, o computador faz um pedido por ciclo. Uma
      vez por minuto a leitura recomeça 75 segundos antes: o carimbo é o da hora
      em que a gravação começou, e uma demorada (devolver a cópia de segurança)
      aparece depois de outras mais novas já terem sido lidas;
   3. **envia** a fila em ordem (tabela pai antes da filha e, na mesma tabela, o
-     registro que foi mexido primeiro), levando a **chave pública e o JWT do
-     usuário** — nunca service role. Quem decide o que este computador lê e grava
-     são as policies da nuvem. Inclusão é `POST` só com os campos preenchidos (o
-     banco põe o padrão dele no resto); edição é `PATCH` só com o que mudou, e só
-     entra se a linha ainda for a versão de que a edição partiu; exclusão é
-     `DELETE` com a linha de volta. Coluna inteira (ficha, respostas,
+     registro que foi mexido primeiro). Ler e gravar é sempre `POST /api/dados`,
+     o mesmo pedido das telas (`lib/dados/pedido.ts`), com o login da pessoa: quem
+     decide o que este computador lê e grava são as regras de acesso do banco. A
+     inclusão leva só os campos preenchidos (o
+     banco põe o padrão dele no resto); a edição, só o que mudou, e só
+     entra se a linha ainda for a versão de que partiu; a exclusão pede a
+     linha de volta. Coluna inteira (ficha, respostas,
      configuração) nunca sobe vazia porque a linha saiu deste computador: vai a
      que a fila guardou com a edição.
 - **Ordem que o banco exige**: o orçamento sobe em aberto, depois os itens e a
@@ -479,6 +483,7 @@ uma versão nova — só ao desinstalar, e mesmo assim os dados permanecem
   | P0001 | regra do Ortus no banco, com a frase do banco |
   | 23503 | o registro de que esta depende não está mais na nuvem. Se ele foi criado aqui e ainda não subiu, espera |
   | a linha não existe mais | excluída em outro computador, ou de clínica sem acesso |
+  | 401 | o passe deixou de valer: renova uma vez e repete. Se a renovação é recusada, tudo espera a pessoa entrar de novo |
   | outro 4xx | uma tentativa por ciclo, recusada depois de 12 |
   | 5xx, 408, 429 ou sem rede | não é do registro: para o ciclo e tenta de novo. Se o mesmo registro derruba o servidor três vezes seguidas, ele espera 5 minutos e os outros passam |
   | página que não é da nuvem (bloqueio de rede de empresa ou de antivírus), mesmo com 200 | nada foi lido nem gravado lá: nada sai da fila nem vira recusa |
@@ -493,6 +498,9 @@ uma versão nova — só ao desinstalar, e mesmo assim os dados permanecem
 - **Nuvem sem a atualização**: se falta no banco uma coluna ou função que esta
   versão usa, o registro espera (nova tentativa a cada minuto) e a tela diz por
   quê. Os outros continuam subindo.
+- **Ficha pesada**: a API não devolve mais de 20 MB de uma vez. A leitura pede
+  menos linhas até caber. Uma que sozinha passa disso não desce, o log diz qual é,
+  e as outras seguem.
 - **Exclusão viaja**: um gatilho `AFTER DELETE` no Postgres grava em
   `sync_exclusoes`; as outras máquinas baixam esse "túmulo" e apagam local,
   inclusive a ficha do paciente excluído. Edição mais nova que a exclusão
@@ -542,11 +550,13 @@ uma versão nova — só ao desinstalar, e mesmo assim os dados permanecem
 
 ### Login
 
-Cada renovação do Supabase gasta o token anterior. A janela e o motor usam a
-mesma sessão, então **só o processo principal renova** (`desktop/lib/login.cjs`):
-a janela, quando precisa, pergunta a ele (`lib/local/renovacao.ts`). Sem
-internet a sessão continua aberta. Senha trocada ou acesso encerrado: o programa
-pede para entrar de novo, e a senha antiga não abre mais nem sem internet.
+Quem entra recebe um passe, que vai em cada pedido e vale uma hora, e uma chave,
+que troca o passe vencido por outro e vale uma vez. A janela e o motor usam o
+mesmo login, então **só o processo principal renova** (`desktop/lib/login.cjs`):
+a janela, quando precisa, pergunta a ele (`/api/local/sessao/renovar`). Sem
+internet o login continua aberto. Senha trocada, acesso encerrado ou 60 dias sem
+conectar: o programa pede para entrar de novo, com tudo o que foi feito ainda
+guardado, e a senha antiga não abre mais nem sem internet.
 
 ### Arquivos
 
@@ -627,7 +637,7 @@ do banco de quem já os tinha.
 **Logs:** `<userData>/logs/ortus.log`.
 
 **Resetar tudo:** feche o Ortus e apague a pasta `userData`. Isso apaga o
-banco local (o backup na nuvem continua no Supabase) — antes, confira em
+banco local (o que está na nuvem continua lá) — antes, confira em
 Configurações → Sincronização que não há alteração aguardando envio, item para
 decidir nem arquivo parado.
 
@@ -646,13 +656,12 @@ e o WhatsApp podem continuar vivos. A próxima abertura encerra os que sobraram
 
 ## Testes automáticos
 
-`npm run desktop:teste` (sem abrir janela, sem internet e sem o Supabase real)
-roda seis conjuntos:
+`npm run desktop:teste` (sem abrir janela e sem internet) roda seis conjuntos:
 
 | Script | O que prova |
 |---|---|
 | `scripts/desktop-checar.mjs` | banco local (schema, ids, fila, conflito, túmulo), toda coluna pedida pelas telas existe no espelho, prova de origem do lado do Electron e do servidor, verificador de segredos com pasta de mentira, ambiente saneado do build e plano de assinatura |
-| `scripts/desktop-sync-teste.mjs` | o motor de sincronização de verdade contra uma nuvem de mentira em `127.0.0.1`: cópia inicial com milhares de linhas de mesmo carimbo, offline e volta sem duplicar (inclusive com resposta perdida), mescla e disputa entre dois computadores, exclusão compartilhada, cada tipo de recusa sem laço de tentativas, banco da versão 0.1.0 com a fila cheia, banco danificado, nuvem sem a atualização, registro que depende de outro, página de bloqueio no lugar da nuvem, relógio errado, três pessoas no mesmo computador e acesso retirado |
+| `scripts/desktop-sync-teste.mjs` | o motor de sincronização de verdade contra uma nuvem de mentira em `127.0.0.1`, duas vezes: com e sem a rota de novidades. Quantos pedidos faz um computador parado, cópia inicial com milhares de linhas de mesmo carimbo, fichas que não cabem numa resposta, offline e volta sem duplicar (inclusive com resposta perdida), mescla e disputa entre dois computadores, exclusão compartilhada, cada tipo de recusa sem laço de tentativas, banco da versão 0.1.0 com a fila cheia, banco danificado, nuvem sem a atualização, registro que depende de outro, página de bloqueio no lugar da nuvem, login que deixa de valer no meio do ciclo, relógio errado, três pessoas no mesmo computador e acesso retirado |
 | `scripts/desktop-perdas-teste.mjs` | os caminhos em que um texto, uma ficha ou uma exclusão poderia se perder, com a mesma nuvem de mentira (`scripts/desktop-nuvem.mjs`): recusas seguidas, ficha com a linha fora do computador, acesso que vai e volta com a internet caindo, gravação que demora a aparecer, hora dos avisos de exclusão, mesmo cadastro e mesmo número em dois computadores, ordem do orçamento e computador dividido |
 | `scripts/desktop-arquivos-teste.mjs` | a fila de arquivos contra um site de mentira: sem internet, confirmação perdida, cota cheia, ritmo, foto trocada em outro computador, duas pessoas, exclusão, acesso retirado e o que as versões anteriores deixaram só no disco |
 | `scripts/desktop-rotas-teste.mjs` | os arquivos `route.ts` de `/api/local/*` e de arquivos, de verdade, ligados à API de dados, ao login, à fila de arquivos e a um SQLite: a janela é atendida (inclusive sem token, como no login offline); site externo, DNS rebinding, outro programa e iframe externo recebem 403 em todas as rotas; corpo que não é JSON recebe 415; erro interno volta como frase fixa; gravações em lote valem todas ou nenhuma; cada pessoa lê só o que o módulo dela deixa; senha trocada para tudo; repasse ao site; e o mesmo por **HTTP de verdade** em `127.0.0.1` |
@@ -661,14 +670,19 @@ roda seis conjuntos:
 Fora dele:
 
 - `npm run test:regras` (`testes/aplicativo.test.mjs`): mescla com os mesmos
-  casos do site e do banco, login com o cliente do Supabase de verdade, repasse,
-  versão, processos, porta, consulta local e os textos da tela;
-- `node ../_ambiente-teste/aplicativo-banco.mjs`: o motor e as funções das telas
-  contra **todas as migrations**, com as permissões e os gatilhos valendo:
+  casos do site e do banco, a conversa com a nuvem, o login da janela e o do
+  programa juntos, repasse, versão, processos, porta, consulta local e os textos
+  da tela;
+- `bash ../_ambiente-teste/reiniciar.sh && node ../_ambiente-teste/aplicativo-banco.mjs`:
+  o motor e as funções das telas contra **a API e todas as migrations**, com as
+  permissões e os gatilhos valendo:
   dinheiro e orçamento sem internet, dois computadores no mesmo débito, cada
   módulo lendo o mesmo que no site, tabela por tabela, e a comparação do espelho
   com o catálogo. Migration que muda um nome ou uma regra que o
-  aplicativo usa reprova aqui. Precisa de `npm --prefix ../_ambiente-teste ci`.
+  aplicativo usa reprova aqui (como subir o ambiente: `../_ambiente-teste/README.md`);
+- `node ../_ambiente-teste/aplicativo-pacote.mjs`, com o mesmo ambiente no ar e
+  depois de `npm run desktop:build`: o servidor que vai no instalador, de verdade,
+  entre a janela e a API: entrar, ler e gravar, repassar, anexar e sair.
 
 O `better-sqlite3` 13 traz binários NAPI prontos (`node_modules/better-sqlite3/prebuilds`),
 então os testes rodam no Node sem compilar nada. O teste das rotas precisa de
@@ -709,7 +723,7 @@ Marcação de cada passo:
    o verificador da senha; **[instalador]** as telas.
    Anexar também um documento ao paciente.
 7. **Voltar a internet** e esperar uns 10 segundos: *Sincronizado* e
-   *Aguardando envio* 0. No site (ou no Table Editor do Supabase), o paciente
+   *Aguardando envio* 0. No site, o paciente
    aparece **uma vez só**, com o último telefone, e o agendamento também; o
    documento abre no site e em outro computador. **[auto]** sem duplicar,
    inclusive quando a resposta do envio se perde, e o arquivo sobe;
@@ -768,25 +782,26 @@ Marcação de cada passo:
 | Sintoma | Causa provável |
 |---|---|
 | Abre e fecha na hora | `ELECTRON_RUN_AS_NODE` definido, ou falta `resources/config.json` |
-| “Este instalador não veio com a configuração do Supabase” | `desktop:build` rodou sem as variáveis públicas, ou a chave era de servidor (o app recusa) |
+| “Este instalador não veio com o endereço do Ortus” | o `config.json` do instalador está sem `siteUrl`, ou com um endereço sem `https` |
 | Build para em “NEXT_PUBLIC_APP_URL precisa ser…” | falta o endereço do site publicado, com `https` |
 | “O servidor do Ortus ainda não recebeu a atualização…” | o aplicativo foi atualizado antes do banco: aplique as migrations; o que esperava sobe sozinho |
 | Diz “Sem internet” com a internet funcionando | antivírus ou rede de empresa com certificado próprio que não está no Windows: procure `rede:` no log |
-| “Falha no backup” em todos os computadores de uma rede só | a rede ou o antivírus responde no lugar da nuvem (`a resposta não é da nuvem` no log): libere o endereço do Supabase e o do site |
+| “Falha no backup” em todos os computadores de uma rede só | a rede ou o antivírus responde no lugar da nuvem (`a resposta não é da nuvem` no log): libere o endereço do site |
 | “O servidor local não reconheceu esta janela” | a prova de origem foi recusada: feche e abra; se voltar, mande o log |
 | Build para em “verificação de segredos” | um `.env` ou o valor de uma variável proibida foi parar na pasta do instalador: o relatório diz o nome e o arquivo |
 | Build para em “A assinatura digital foi pedida” | falta o segredo listado; para teste, `ORTUS_ASSINATURA=nenhuma` |
 | WhatsApp não sobe | falta `services/whatsapp/node_modules` ou `resources/chromium` |
-| Indicador preso em “Entre para sincronizar” | senha trocada ou acesso encerrado: entre de novo |
+| Indicador preso em “Entre para sincronizar” | senha trocada, acesso encerrado ou muito tempo sem internet: entre de novo |
 | Muitos itens “Recusada: modo de consulta” | assinatura suspensa: regularize em Assinatura e use “Tentar enviar de novo” |
 | Muitos itens “Para decidir” | dois computadores mudando o mesmo campo dos mesmos registros |
+| Um paciente aparece no site e não no aplicativo | a ficha dele sozinha passa de 20 MB, com fotos antigas embutidas: procure `não desce` no log |
 
 ---
 
 ## Várias máquinas na mesma clínica
 
 Pode instalar em quantos computadores a clínica precisar. Cada um tem o seu
-`ortus.db`; o Supabase é o ponto de encontro.
+`ortus.db`; a nuvem é o ponto de encontro.
 
 ### Três garantias
 
@@ -799,8 +814,7 @@ Pode instalar em quantos computadores a clínica precisar. Cada um tem o seu
    tanto em INSERT quanto em UPDATE. Quando dois computadores mudam o mesmo
    campo, a hora da edição daqui é corrigida pela diferença medida para o
    servidor: um computador com a hora errada **não ganha a disputa** por isso.
-   Depois do envio, a máquina aplica de volta a linha como o servidor gravou
-   (`Prefer: return=representation`).
+   Depois do envio, a máquina aplica de volta a linha como o servidor gravou.
 3. **Exclusão é compartilhada.** `AFTER DELETE` grava `sync_exclusoes` com
    tabela, id da linha e clínica. O pull baixa esses túmulos e apaga local —
    inclusive descartando uma escrita antiga que tentaria ressuscitar a linha.

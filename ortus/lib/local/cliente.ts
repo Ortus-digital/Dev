@@ -1,14 +1,15 @@
 'use client';
 
-import { supabase } from '@/lib/supabase';
+import { api } from '@/lib/api';
+import { login } from '@/lib/login';
+import type { Pedido } from '@/lib/dados/pedido';
 import { NO_APLICATIVO } from '@/lib/local/renovacao';
 
 /**
  * Camada de dados das telas.
  *
- * Em produção na nuvem fala direto com o Supabase (como sempre). Dentro do
- * .exe fala com `/api/local/db`, que atende pelo SQLite e enfileira a
- * escrita para o sincronizador.
+ * No site fala com a API do Ortus. Dentro do .exe fala com `/api/local/db`,
+ * que atende pelo SQLite e enfileira a escrita para o sincronizador.
  *
  * A intenção é que as telas migradas não saibam a diferença: chamam
  * `listar/inserir/atualizar/remover` e o transporte resolve.
@@ -29,42 +30,24 @@ export type OpcoesLista = {
   limite?: number;
 };
 
-// As telas do aplicativo já nascem sabendo. Perguntar ao servidor local e tropeçar na resposta punha a
-// página inteira falando com a nuvem, sem banco local e sem fila.
-let modoCache: 'local' | 'nuvem' | null = NO_APLICATIVO ? 'local' : null;
-let modoPromessa: Promise<'local' | 'nuvem'> | null = null;
-
-/** Descobre (uma vez por sessão de página) se estamos dentro do desktop. */
-export function modoDados(): Promise<'local' | 'nuvem'> {
-  if (modoCache) return Promise.resolve(modoCache);
-  if (modoPromessa) return modoPromessa;
-  modoPromessa = (async () => {
-    try {
-      const resposta = await fetch('/api/local/status', { cache: 'no-store' });
-      if (resposta.ok) {
-        const dados = (await resposta.json()) as { desktop?: boolean };
-        modoCache = dados.desktop ? 'local' : 'nuvem';
-      } else {
-        modoCache = 'nuvem';
-      }
-    } catch {
-      modoCache = 'nuvem';
-    }
-    return modoCache;
-  })();
-  return modoPromessa;
+/**
+ * Onde estão os dados desta tela. Ela já nasce sabendo, pelo build. Perguntar ao
+ * servidor e tropeçar na resposta punha a página do aplicativo inteira falando
+ * com a nuvem, sem banco local e sem fila.
+ */
+export function modoDadosSincrono(): 'local' | 'nuvem' {
+  return NO_APLICATIVO ? 'local' : 'nuvem';
 }
 
-export function modoDadosSincrono(): 'local' | 'nuvem' | null {
-  return modoCache;
+export async function modoDados(): Promise<'local' | 'nuvem'> {
+  return modoDadosSincrono();
 }
 
 async function token(): Promise<string> {
-  const { data } = await supabase.auth.getSession();
-  return data.session?.access_token || '';
+  return (await login.sessao()).sessao?.access_token || '';
 }
 
-/** O código vai junto da frase, como no erro do Supabase: é por ele que `fraseDeErro` decide o que mostrar. */
+/** O código vai junto da frase, como no erro da API: é por ele que `fraseDeErro` decide o que mostrar. */
 async function lerResposta<T>(resposta: Response, falha: string): Promise<T> {
   const dados = (await resposta.json().catch(() => ({}))) as { erro?: string; codigo?: string };
   if (!resposta.ok) throw Object.assign(new Error(dados.erro || falha), { code: dados.codigo });
@@ -84,26 +67,11 @@ export async function chamarLocal<T>(corpo: Record<string, unknown>): Promise<T>
   return lerResposta<T>(resposta, 'Falha no banco local.');
 }
 
-/** Traduz um filtro neutro para o encadeamento do supabase-js. */
-function aplicarFiltros(consulta: any, filtros: FiltroLocal[] = []) {
-  let atual = consulta;
-  for (const filtro of filtros) {
-    switch (filtro.op) {
-      case 'eq': atual = atual.eq(filtro.col, filtro.valor); break;
-      case 'neq': atual = atual.neq(filtro.col, filtro.valor); break;
-      case 'in': atual = atual.in(filtro.col, filtro.valor as unknown[]); break;
-      case 'is': atual = atual.is(filtro.col, filtro.valor as null | boolean); break;
-      case 'notnull': atual = atual.not(filtro.col, 'is', null); break;
-      case 'gte': atual = atual.gte(filtro.col, filtro.valor); break;
-      case 'lte': atual = atual.lte(filtro.col, filtro.valor); break;
-      case 'gt': atual = atual.gt(filtro.col, filtro.valor); break;
-      case 'lt': atual = atual.lt(filtro.col, filtro.valor); break;
-      case 'like': atual = atual.like(filtro.col, filtro.valor); break;
-      case 'ilike': atual = atual.ilike(filtro.col, filtro.valor); break;
-      default: break;
-    }
-  }
-  return atual;
+/** O mesmo pedido, na API. */
+async function chamarApi(pedido: Pedido) {
+  const { data, error } = await api.dados(pedido);
+  if (error) throw error;
+  return data;
 }
 
 export async function listar<T = Record<string, unknown>>(
@@ -122,16 +90,7 @@ export async function listar<T = Record<string, unknown>>(
     return dados.dados || [];
   }
 
-  let consulta: any = supabase.from(tabela).select('*');
-  consulta = aplicarFiltros(consulta, opcoes.filtros);
-  for (const ordem of opcoes.ordem || []) {
-    consulta = consulta.order(ordem.col, { ascending: ordem.asc !== false, nullsFirst: ordem.nulosPrimeiro });
-  }
-  if (opcoes.limite) consulta = consulta.limit(opcoes.limite);
-
-  const { data, error } = await consulta;
-  if (error) throw error;
-  return (data || []) as T[];
+  return ((await chamarApi({ tabela, op: 'select', filtros: opcoes.filtros, ordem: opcoes.ordem, limite: opcoes.limite })).dados || []) as T[];
 }
 
 export async function contar(tabela: string, filtros: FiltroLocal[] = []): Promise<number> {
@@ -140,11 +99,7 @@ export async function contar(tabela: string, filtros: FiltroLocal[] = []): Promi
     const dados = await chamarLocal<{ total: number }>({ tabela, op: 'count', filtros });
     return Number(dados.total || 0);
   }
-  let consulta: any = supabase.from(tabela).select('*', { count: 'exact', head: true });
-  consulta = aplicarFiltros(consulta, filtros);
-  const { count, error } = await consulta;
-  if (error) throw error;
-  return Number(count || 0);
+  return Number((await chamarApi({ tabela, op: 'count', filtros })).total || 0);
 }
 
 export async function inserir<T = Record<string, unknown>>(
@@ -156,10 +111,10 @@ export async function inserir<T = Record<string, unknown>>(
     const resposta = await chamarLocal<{ dados: T }>({ tabela, op: 'insert', dados });
     return resposta.dados;
   }
-  const { data, error } = await supabase.from(tabela).insert(dados).select('*').single();
-  if (error) throw error;
-  return data as T;
+  return (await chamarApi({ tabela, op: 'insert', dados, volta: true })).dados?.[0] as T;
 }
+
+const sumiu = () => Object.assign(new Error('Este registro não existe mais. Atualize a tela.'), { code: 'P0001' });
 
 export async function atualizar<T = Record<string, unknown>>(
   tabela: string,
@@ -169,12 +124,12 @@ export async function atualizar<T = Record<string, unknown>>(
   const modo = await modoDados();
   if (modo === 'local') {
     const resposta = await chamarLocal<{ dados: T | null }>({ tabela, op: 'update', id, dados });
-    if (!resposta.dados) throw Object.assign(new Error('Este registro não existe mais. Atualize a tela.'), { code: 'P0001' });
+    if (!resposta.dados) throw sumiu();
     return resposta.dados;
   }
-  const { data, error } = await supabase.from(tabela).update(dados).eq('id', id).select('*').single();
-  if (error) throw error;
-  return data as T;
+  const [linha] = (await chamarApi({ tabela, op: 'update', dados, filtros: [{ col: 'id', op: 'eq', valor: id }], volta: true })).dados || [];
+  if (!linha) throw sumiu();
+  return linha as T;
 }
 
 export async function remover(tabela: string, id: string | number): Promise<void> {
@@ -184,9 +139,8 @@ export async function remover(tabela: string, id: string | number): Promise<void
     return;
   }
   // A regra de acesso barra a exclusão sem dar erro: sem a linha de volta, nada foi excluído.
-  const { data, error } = await supabase.from(tabela).delete().eq('id', id).select('id');
-  if (error) throw error;
-  if (!data?.length) throw Object.assign(new Error('Não foi excluído: o registro já saiu, ou o seu acesso não permite.'), { code: 'P0001' });
+  const { dados } = await chamarApi({ tabela, op: 'delete', filtros: [{ col: 'id', op: 'eq', valor: id }], campos: 'id', volta: true });
+  if (!dados?.length) throw Object.assign(new Error('Não foi excluído: o registro já saiu, ou o seu acesso não permite.'), { code: 'P0001' });
 }
 
 /** Upsert: no local o processo principal decide entre INSERT e UPDATE. */
@@ -200,9 +154,7 @@ export async function salvar<T = Record<string, unknown>>(
     const resposta = await chamarLocal<{ dados: T }>({ tabela, op: 'upsert', id: id ?? dados.id ?? null, dados });
     return resposta.dados;
   }
-  const { data, error } = await supabase.from(tabela).upsert(dados).select('*').single();
-  if (error) throw error;
-  return data as T;
+  return (await chamarApi({ tabela, op: 'upsert', dados, volta: true })).dados?.[0] as T;
 }
 
 // ---------------------------------------------------------------------
@@ -241,13 +193,12 @@ export async function salvarSessaoCache(sessao: SessaoCache | null, senha?: stri
 /** Guarda a senha nova para o próximo acesso sem internet. No site é no-op. */
 export async function gravarVerificadorSenha(senha: string): Promise<void> {
   if (!senha) return;
-  const { data } = await supabase.auth.getSession();
-  const sessao = data.session;
+  const { sessao } = await login.sessao();
   if (!sessao?.access_token || !sessao.user?.id) return;
   await salvarSessaoCache({
     access_token: sessao.access_token,
     refresh_token: sessao.refresh_token,
-    expires_at: sessao.expires_at ?? undefined,
+    expires_at: sessao.expires_at,
     user: { id: sessao.user.id, email: sessao.user.email ?? null },
   }, senha);
 }

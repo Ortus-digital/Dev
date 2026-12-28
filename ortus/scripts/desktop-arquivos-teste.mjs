@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const lib = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'desktop', 'lib');
 const { criarBanco } = require(path.join(lib, 'sqlite.cjs'));
+const { criarNuvem } = require(path.join(lib, 'nuvem.cjs'));
 const { criarArquivos } = require(path.join(lib, 'arquivos.cjs'));
 
 const resultados = [];
@@ -31,9 +32,9 @@ const check = (nome, ok, detalhe = '') => resultados.push({ nome, ok: Boolean(ok
 const temporaria = fs.mkdtempSync(path.join(os.tmpdir(), 'ortus-arquivos-'));
 
 // ------------------------------------------------------------ o site
-/** As rotas de arquivo do site publicado, com o R2 atrás. */
+/** As rotas de arquivo do site publicado. `modo`: com o R2 atrás, ou com os arquivos no disco do servidor. */
 function criarSite() {
-  const site = { guardados: new Map(), confirmados: new Set(), semInternet: false, travado: false, paginaDaRede: null, pedidos: [], perderConfirmacao: false, recusa: null, logins: [] };
+  const site = { modo: 'r2', guardados: new Map(), confirmados: new Set(), semInternet: false, travado: false, paginaDaRede: null, pedidos: [], perderConfirmacao: false, recusa: null, logins: [] };
   const json = (status, dados) => Response.json(dados, { status });
   const mandar = (caminho) => (site.guardados.has(caminho) ? new Response(site.guardados.get(caminho)) : json(404, { erro: 'Arquivo indisponível.' }));
   site.http = async (endereco, opcoes = {}) => {
@@ -47,13 +48,14 @@ function criarSite() {
     const url = new URL(endereco);
     const cabecalhos = new Headers(opcoes.headers);
     site.pedidos.push(`${opcoes.method || 'GET'} ${url.pathname}`);
-    if (url.host === 'r2.local') {
-      site.guardados.set(decodeURIComponent(url.pathname.slice(1)), Buffer.from(opcoes.body));
+    if (opcoes.method === 'PUT') {
+      // O endereço assinado basta: o login não vai junto.
+      if (cabecalhos.has('authorization')) return json(403, { erro: 'Endereço de envio inválido.' });
+      const caminho = url.host === 'r2.local' ? decodeURIComponent(url.pathname.slice(1)) : url.searchParams.get('caminho');
+      site.guardados.set(caminho, Buffer.from(opcoes.body));
       return new Response(null, { status: 200 });
     }
     if (url.pathname.startsWith('/api/public/midia/')) return mandar(decodeURIComponent(url.pathname.slice(18)));
-    // Sem o marcador de sessão o site manda para a tela de login, com 307.
-    if (cabecalhos.get('cookie') !== 'ortus_auth=1') return new Response(null, { status: 307, headers: { location: '/login' } });
     const quem = cabecalhos.get('authorization')?.slice(7) || '';
     if (!quem) return json(401, { erro: 'Sua sessão expirou. Entre de novo.' });
     if (url.pathname === '/api/armazenamento/arquivo') return mandar(url.searchParams.get('caminho'));
@@ -76,9 +78,10 @@ function criarSite() {
     }
     const recusa = typeof site.recusa === 'function' ? site.recusa(quem, corpo) : site.recusa;
     if (recusa) return json(...recusa);
-    if (site.confirmados.has(corpo.caminho) && !corpo.upsert) return json(409, { erro: 'Este arquivo já existe.', codigo: 'ja_existe' });
+    if (site.confirmados.has(corpo.caminho) && !corpo.upsert) return json(409, { erro: 'Já existe um arquivo com este nome. Envie de novo com outro nome.' });
     site.logins.push([corpo.caminho, quem]);
-    return json(200, { modo: 'r2', url: `https://r2.local/${encodeURIComponent(corpo.caminho)}`, caminho: corpo.caminho });
+    const destino = site.modo === 'r2' ? 'https://r2.local/' : 'https://site.local/api/armazenamento/envio?assinatura=x&caminho=';
+    return json(200, { modo: site.modo, url: `${destino}${encodeURIComponent(corpo.caminho)}`, caminho: corpo.caminho });
   };
   return site;
 }
@@ -93,11 +96,15 @@ function computador(site, { usuario = 'ana', clinicas = { 1: ['*'] } } = {}) {
     pc.banco.definirMeta('acesso', JSON.stringify({ usuario: quem, clinicas: acesso }));
   };
   pc.entrar(usuario, clinicas);
-  pc.arquivos = criarArquivos({
+  const comum = {
     banco: pc.banco,
-    pasta,
-    obterConfig: () => ({ site: 'https://site.local', url: 'https://nuvem.local', anonKey: 'publica' }),
+    site: 'https://site.local',
     sessaoAtual: async () => (pc.usuario ? { situacao: 'valida', sessao: { access_token: pc.usuario, user: { id: pc.usuario } } } : { situacao: 'sem_sessao', sessao: null }),
+  };
+  pc.arquivos = criarArquivos({
+    ...comum,
+    pasta,
+    nuvem: criarNuvem({ ...comum, buscar: site.http }),
     buscarHttp: site.http,
     tempoRespostaMs: 300,
   });
@@ -138,6 +145,12 @@ try {
   await um.arquivos.rodar();
   check('com internet sobe e sai da fila', site.guardados.get(raioX)?.toString() === 'raio-x' && um.fila().length === 0);
   check('o outro computador abre e guarda', await dois.arquivos.buscar(raioX) && dois.ler(raioX) === 'raio-x');
+  const semR2 = doc('16_sem-r2.jpg');
+  site.modo = 'disco';
+  await um.anexar(semR2, 'no disco do servidor');
+  await um.arquivos.rodar();
+  site.modo = 'r2';
+  check('site sem R2: o arquivo vai para o disco do servidor, do mesmo jeito', site.guardados.get(semR2)?.toString() === 'no disco do servidor' && site.confirmados.has(semR2) && um.fila().length === 0, JSON.stringify(um.fila()));
   site.semInternet = true;
   const pedidosAntes = site.pedidos.length;
   check('da segunda vez abre sem perguntar ao site', await dois.arquivos.buscar(raioX) && site.pedidos.length === pedidosAntes);

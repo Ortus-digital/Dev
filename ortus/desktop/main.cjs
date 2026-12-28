@@ -23,11 +23,11 @@ const env = require('./lib/env.cjs');
 const caminhos = require('./lib/caminhos.cjs');
 const log = require('./lib/log.cjs');
 const segredos = require('./lib/segredos.cjs');
-const { chaveDeServidor } = require('./lib/chavePublica.cjs');
 const { cabecalhosDaJanela, urlEhLocal } = require('./lib/origemLocal.cjs');
 const { portaLivre, portaDaJanela } = require('./lib/porta.cjs');
 const { criarRegistroDeFilhos } = require('./lib/filhos.cjs');
 const { criarLogin } = require('./lib/login.cjs');
+const { criarNuvem } = require('./lib/nuvem.cjs');
 const { abrirBanco } = require('./lib/sqlite.cjs');
 const { criarArquivos } = require('./lib/arquivos.cjs');
 const { criarReservaWhatsapp } = require('./lib/reservaWhatsapp.cjs');
@@ -41,11 +41,11 @@ const { criarJanelaYtMusic } = require('./lib/ytMusicJanela.cjs');
 /**
  * Ponto de entrada do Ortus Desktop.
  *
- * Sobe, nesta ordem: login → SQLite → arquivos → API de dados → sincronizador →
- * WhatsApp → servidor Next local → janela. Tudo em 127.0.0.1.
+ * Sobe, nesta ordem: login → SQLite → nuvem → arquivos → API de dados →
+ * sincronizador → WhatsApp → servidor Next local → janela. Tudo em 127.0.0.1.
  */
 
-// Em dev o .env.local é a fonte dos valores públicos do Supabase.
+// Em dev o endereço do site e as credenciais da música vêm do .env.local.
 if (!app.isPackaged) env.carregar();
 
 const DESENVOLVIMENTO = !app.isPackaged;
@@ -73,6 +73,7 @@ const estado = {
   filhos: null,
   login: null,
   banco: null,
+  nuvem: null,
   arquivos: null,
   apiDados: null,
   sync: null,
@@ -94,17 +95,23 @@ const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ---------------------------------------------------------------- configuração
 /**
- * Endereço do site publicado: é ele que guarda arquivo, manda e-mail, cria link e avisa de versão nova.
- * Só https (http, apenas o de teste neste computador). Instalador sem o endereço abre normalmente.
+ * O endereço do site, que é a nuvem deste programa: dados, login, arquivos, links e aviso de versão. No programa
+ * instalado vale só o que veio no instalador; em desenvolvimento, o do ambiente vem primeiro. '' = não veio nenhum.
  */
-function enderecoDoSite(valor) {
-  try {
-    const url = new URL(String(valor || ''));
-    const teste = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
-    return url.protocol === 'https:' || teste ? url.origin : '';
-  } catch {
-    return '';
-  }
+function enderecoDoSite() {
+  const aceitar = (ler) => {
+    try {
+      const url = new URL(ler());
+      // O login e a ficha dos pacientes passam por ele: só https. (http, apenas o de teste neste computador.)
+      const teste = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
+      return url.protocol === 'https:' || teste ? url.origin : '';
+    } catch {
+      return '';
+    }
+  };
+  const doArquivo = (pasta) => JSON.parse(fs.readFileSync(path.join(pasta, 'config.json'), 'utf8')).siteUrl;
+  return (DESENVOLVIMENTO && aceitar(() => process.env.NEXT_PUBLIC_APP_URL))
+    || aceitar(() => doArquivo(__dirname)) || aceitar(() => doArquivo(process.resourcesPath));
 }
 
 /**
@@ -117,41 +124,6 @@ function aceitarCertificadosDoSistema() {
   } catch (err) {
     log.aviso('rede: certificados do sistema não carregados', err);
   }
-}
-
-function obterConfig() {
-  const aceitar = (url, anonKey, site, origem) => {
-    // O aplicativo nunca roda com chave de servidor, venha de onde vier.
-    if (chaveDeServidor(anonKey)) {
-      log.erro(`config: a chave do Supabase em ${origem} é de servidor (service role) e foi recusada`);
-      return null;
-    }
-    return { url: String(url).replace(/\/$/, ''), anonKey: String(anonKey), site: enderecoDoSite(site) };
-  };
-
-  const envUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const envKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (envUrl && envKey) {
-    const doAmbiente = aceitar(envUrl, envKey, process.env.NEXT_PUBLIC_APP_URL, 'NEXT_PUBLIC_SUPABASE_ANON_KEY');
-    if (doAmbiente) return doAmbiente;
-  }
-
-  const candidatos = [
-    path.join(__dirname, 'config.json'),
-    path.join(process.resourcesPath || '', 'config.json'),
-  ];
-  for (const arquivo of candidatos) {
-    try {
-      const bruto = JSON.parse(fs.readFileSync(arquivo, 'utf8'));
-      if (bruto.supabaseUrl && bruto.supabaseAnonKey) {
-        const doArquivo = aceitar(bruto.supabaseUrl, bruto.supabaseAnonKey, bruto.siteUrl, 'config.json');
-        if (doArquivo) return doArquivo;
-      }
-    } catch {
-      /* tenta o próximo */
-    }
-  }
-  return { url: '', anonKey: '', site: '' };
 }
 
 // -------------------------------------------------------------------- login
@@ -519,34 +491,34 @@ async function iniciarTudo() {
   estado.segredos = segredos.ler(app);
   estado.segredoJanela = crypto.randomBytes(32).toString('hex');
 
-  const config = obterConfig();
-  if (!config.url || !config.anonKey) {
-    log.erro('config: Supabase não configurado (NEXT_PUBLIC_SUPABASE_URL / ..._ANON_KEY)');
+  const site = enderecoDoSite();
+  if (!site) {
+    log.erro('config: sem o endereço do site (siteUrl em config.json, ou NEXT_PUBLIC_APP_URL em desenvolvimento)');
     dialog.showErrorBox(
       'Configuração ausente',
-      'Este instalador não veio com a configuração do Supabase. Gere o build com desktop/config.json preenchido.',
+      'Este instalador não veio com o endereço do Ortus. Baixe o instalador de novo ou fale com o suporte.',
     );
     app.quit();
     return;
   }
-  if (!config.site) log.aviso('config: instalador sem o endereço do site; arquivos, links e aviso de versão ficam de fora');
 
-  // 1) login e banco local
+  // 1) login, banco local e nuvem
   estado.login = criarLogin({
     arquivo: caminhos.sessao(app),
-    obterConfig: () => config,
-    desvioMs: () => (estado.sync ? estado.sync.desvio() : Number(estado.banco?.obterMeta('desvio_ms') || 0)),
+    renovar: (chave) => estado.nuvem.renovar(chave),
+    desvioMs: () => estado.nuvem?.desvio() ?? 0,
     aoRenovar: avisarJanela,
     aoRecusar: () => {
       avisarJanela();
-      dizer('Entre de novo no Ortus.', 'A senha mudou ou o acesso foi encerrado. O que você fez neste computador está guardado e sobe depois que você entrar.');
+      dizer('Entre de novo no Ortus.', 'A senha mudou, o acesso foi encerrado ou este computador ficou muito tempo sem usar o Ortus. O que você fez aqui está guardado e sobe depois que você entrar.');
     },
   });
   estado.banco = prepararBanco(terminouNoSusto);
   log.info('sqlite: aberto', caminhos.banco(app));
-  estado.arquivos = criarArquivos({
-    banco: estado.banco, pasta: caminhos.arquivos(app), obterConfig: () => config, sessaoAtual: estado.login.sessaoAtual,
-  });
+  const { banco, login: { sessaoAtual } } = estado;
+  const nuvem = criarNuvem({ banco, site, sessaoAtual });
+  estado.nuvem = nuvem;
+  estado.arquivos = criarArquivos({ banco, pasta: caminhos.arquivos(app), nuvem, site, sessaoAtual });
   // Antes da primeira sincronização: é ela que tira do banco o que não é de quem está aqui.
   await juntarArquivosDeAntes().catch((err) => log.erro('arquivos: os de antes não entraram na fila', err));
 
@@ -560,11 +532,11 @@ async function iniciarTudo() {
 
   // 2) API de dados local
   estado.apiDados = criarApiDados({
-    banco: estado.banco,
+    banco,
     segredo: estado.segredos.db,
     login: estado.login,
     arquivos: estado.arquivos,
-    reservas: criarReservaWhatsapp({ banco: estado.banco, obterConfig: () => config, sessaoAtual: estado.login.sessaoAtual }),
+    reservas: criarReservaWhatsapp({ banco, nuvem, sessaoAtual }),
     guardarSessao,
     acessoPronto: () => (estado.sync ? estado.sync.acessoPronto() : true),
     estadoSync: () => ({
@@ -585,9 +557,9 @@ async function iniciarTudo() {
 
   // 3) motor de sincronização
   estado.sync = criarSync({
-    banco: estado.banco,
-    obterConfig: () => config,
-    sessaoAtual: estado.login.sessaoAtual,
+    banco,
+    nuvem,
+    sessaoAtual,
     segurar: estado.arquivos.esperandoEnvio,
     aoPerderClinica: (clinicaId, { pacientes, manterFila, definitivo }) => {
       if (!manterFila) estado.login.tirarClinica(clinicaId);
@@ -626,8 +598,7 @@ async function iniciarTudo() {
     aoAbrir: (pid) => estado.filhos.anotar(pid, process.execPath),
     aoFechar: (pid) => estado.filhos.esquecer(pid),
     env: {
-      NEXT_PUBLIC_SUPABASE_URL: config.url,
-      // Sem service role: o agendador fala com a API de dados local.
+      // O agendador fala com a API de dados deste computador, e não com a nuvem.
       ORTUS_DB_URL: `http://127.0.0.1:${portaDb}`,
       ORTUS_DB_SEGREDO: estado.segredos.db,
     },
@@ -659,15 +630,13 @@ async function iniciarTudo() {
       ORTUS_LOCAL_PORTA: String(portaNext),
       ORTUS_ARQUIVOS_DIR: arquivos,
       // O que só o site faz é repassado para lá com o login da pessoa (lib/local/site.ts).
-      ORTUS_SITE_URL: config.site,
-      NEXT_PUBLIC_APP_URL: config.site,
+      ORTUS_SITE_URL: site,
+      NEXT_PUBLIC_APP_URL: site,
       // As telas sabem que estão no aplicativo sem precisar perguntar ao servidor.
       NEXT_PUBLIC_ORTUS_APLICATIVO: '1',
       NODE_USE_SYSTEM_CA: '1',
       WHATSAPP_GATEWAY_URL: `http://127.0.0.1:${portaWhats}`,
       WHATSAPP_GATEWAY_SECRET: estado.segredos.whatsapp,
-      NEXT_PUBLIC_SUPABASE_URL: config.url,
-      NEXT_PUBLIC_SUPABASE_ANON_KEY: config.anonKey,
       NEXT_PUBLIC_WHATSAPP_ATIVO: '1',
       WHATSAPP_CONFIGURADO: '1',
       ...credenciaisMusica(),
@@ -687,7 +656,7 @@ async function iniciarTudo() {
   montarMenu();
   estado.janela = criarJanela();
   estado.sync.iniciar();
-  estado.versao = criarAvisoDeVersao({ obterConfig: () => config, versao: VERSAO });
+  estado.versao = criarAvisoDeVersao({ site, versao: VERSAO });
   estado.versao.iniciar();
   estado.pronto = true;
   log.info(`tudo pronto: next=${portaNext} db=${portaDb} whatsapp=${portaWhats}`);
@@ -786,5 +755,3 @@ app.on('before-quit', (evento) => {
 
 process.on('uncaughtException', (err) => log.erro('uncaughtException', err));
 process.on('unhandledRejection', (err) => log.erro('unhandledRejection', err));
-
-module.exports = { obterConfig };

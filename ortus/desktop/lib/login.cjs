@@ -7,13 +7,15 @@ const log = require('./log.cjs');
 /**
  * O login deste computador (`sessao.json`).
  *
- * A janela e o sincronizador usam a mesma sessão do Supabase, e cada renovação
- * gasta o token anterior. Se os dois renovassem por conta própria, um deixaria o
- * outro com token vencido e a conta sairia sozinha. Por isso só este módulo
- * renova, uma vez por vez, e os dois perguntam a ele.
+ * Quem entra recebe um passe (`access_token`), que vai em cada pedido e vale uma
+ * hora, e uma chave (`refresh_token`), que troca o passe vencido por outro e vale
+ * uma vez. A janela e o sincronizador usam o mesmo login: se os dois renovassem
+ * por conta própria, um deixaria o outro com chave gasta e a conta sairia
+ * sozinha. Por isso só este módulo renova, uma vez por vez, e os dois perguntam
+ * a ele. Resposta que se perde no caminho não é problema: a API aceita de novo a
+ * chave cuja sucessora nunca foi usada.
  */
 
-const TEMPO_LIMITE_MS = 10_000;
 /** Validade que a janela recebe quando não há internet: o bastante para seguir aberta até a próxima pergunta. */
 const FOLGA_SEM_REDE_S = 10 * 60;
 /** Internet lenta não pode segurar a abertura da tela: passado isso, ela abre e recebe o login novo depois. */
@@ -22,13 +24,13 @@ const ESPERA_DA_JANELA_MS = 3_000;
 /**
  * @param {object} ctx
  * @param {string} ctx.arquivo
- * @param {() => { url: string, anonKey: string }} ctx.obterConfig
- * @param {() => number} [ctx.desvioMs]  diferença para o relógio da nuvem. A validade do token é na hora de lá:
+ * @param {(chave: string) => Promise<object>} ctx.renovar  troca a chave na nuvem (desktop/lib/nuvem.cjs)
+ * @param {() => number} [ctx.desvioMs]  diferença para o relógio da nuvem. A validade do passe é na hora de lá:
  *   com o relógio do computador errado, um login bom pareceria vencido (e seria renovado sem parar).
  * @param {(sessao: object) => void} [ctx.aoRenovar]
- * @param {() => void} [ctx.aoRecusar]  a nuvem não renova mais: senha trocada ou acesso encerrado
+ * @param {() => void} [ctx.aoRecusar]  a nuvem não renova mais: senha trocada, acesso encerrado ou muito tempo sem uso
  */
-function criarLogin({ arquivo, obterConfig, desvioMs = () => 0, aoRenovar = () => {}, aoRecusar = () => {}, buscar = (url, opcoes) => fetch(url, opcoes) }) {
+function criarLogin({ arquivo, renovar, desvioMs = () => 0, aoRenovar = () => {}, aoRecusar = () => {} }) {
   let emAndamento = null;
   let memoria; // só este processo grava o arquivo
 
@@ -58,7 +60,7 @@ function criarLogin({ arquivo, obterConfig, desvioMs = () => 0, aoRenovar = () =
   }
 
   /**
-   * O que a tela mandou guardar. Token que não é mais novo que o guardado, da mesma pessoa, não entra: a
+   * O que a tela mandou guardar. Login que não é mais novo que o guardado, da mesma pessoa, não entra: a
    * tela pode estar com um de antes da última renovação, ou de antes de o acesso ser encerrado. Quem acabou
    * de entrar com a senha (`entrou`) traz sempre o que vale.
    */
@@ -79,37 +81,31 @@ function criarLogin({ arquivo, obterConfig, desvioMs = () => 0, aoRenovar = () =
   }
 
   async function perguntarANuvem(sessao) {
-    const { url, anonKey } = obterConfig();
-    let resposta;
+    let dados = null;
+    let falha = null;
     try {
-      resposta = await buscar(`${url}/auth/v1/token?grant_type=refresh_token`, {
-        method: 'POST',
-        headers: { apikey: anonKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: sessao.refresh_token }),
-        signal: AbortSignal.timeout(TEMPO_LIMITE_MS),
-      });
-    } catch {
-      return { situacao: 'sem_rede', sessao };
+      dados = await renovar(sessao.refresh_token);
+    } catch (err) {
+      falha = err;
     }
-    const dados = await resposta.json().catch(() => null);
     // Enquanto a resposta vinha, a pessoa pode ter saído ou entrado com outra conta.
     const guardada = ler();
     if (guardada?.refresh_token !== sessao.refresh_token) return { situacao: guardada ? 'valida' : 'sem_sessao', sessao: guardada };
-    if (resposta.ok && dados?.access_token) {
+    if (dados?.access_token && dados.refresh_token) {
       const nova = {
         ...guardada,
         access_token: dados.access_token,
-        refresh_token: dados.refresh_token || sessao.refresh_token,
+        refresh_token: dados.refresh_token,
         expires_at: dados.expires_at || agora() + Number(dados.expires_in || 3600),
-        user: dados.user?.id ? { ...guardada.user, ...dados.user } : guardada.user,
+        user: { ...guardada.user, ...dados.user },
       };
       gravar(nova);
       aoRenovar(nova);
       return { situacao: 'renovada', sessao: nova };
     }
-    // Recusa de verdade: senha trocada, acesso encerrado ou conta apagada. Servidor com defeito (5xx), excesso (429)
-    // e página de bloqueio da rede (que não traz o motivo) não são recusa.
-    if ([400, 401, 403].includes(resposta.status) && (dados?.error_code || dados?.error || dados?.msg)) {
+    // Recusa de verdade: senha trocada, acesso encerrado, conta apagada ou computador parado há muito tempo. Servidor com
+    // defeito (5xx), excesso (429) e página de bloqueio da rede (que não traz o código) não são recusa.
+    if ([400, 401, 403].includes(falha?.status) && falha.codigo) {
       gravar({ ...guardada, precisa_entrar: true });
       aoRecusar();
       return { situacao: 'recusada', sessao: null };
@@ -130,7 +126,7 @@ function criarLogin({ arquivo, obterConfig, desvioMs = () => 0, aoRenovar = () =
     return emAndamento;
   }
 
-  /** Resposta no formato do Supabase, para o cliente da janela (que acha que falou com ele). */
+  /** O mesmo que a API responderia, para o login da janela (lib/login.ts). */
   async function renovarParaJanela() {
     let relogio;
     const demorou = new Promise((resolve) => {
@@ -139,7 +135,8 @@ function criarLogin({ arquivo, obterConfig, desvioMs = () => 0, aoRenovar = () =
     const { situacao, sessao } = await Promise.race([sessaoAtual({ minimo: 120 }), demorou]);
     clearTimeout(relogio);
     if (!sessao || sessao.precisa_entrar) {
-      return { status: 400, corpo: { code: 400, error_code: 'refresh_token_not_found', msg: situacao === 'recusada' ? 'Acesso encerrado.' : 'Nenhuma sessão neste computador.' } };
+      const frase = situacao === 'recusada' ? 'Seu acesso terminou. Entre de novo.' : 'Ninguém entrou neste computador.';
+      return { status: 400, corpo: { code: 'refresh_token_not_found', message: frase, erro: frase } };
     }
     const falta = validade(sessao) - agora();
     const dura = situacao === 'sem_rede' ? Math.max(falta, FOLGA_SEM_REDE_S) : falta;
@@ -152,7 +149,7 @@ function criarLogin({ arquivo, obterConfig, desvioMs = () => 0, aoRenovar = () =
         expires_in: dura,
         // A janela compara com o relógio deste computador, certo ou errado.
         expires_at: Math.floor(Date.now() / 1000) + dura,
-        user: { aud: 'authenticated', role: 'authenticated', app_metadata: { provider: 'email', providers: ['email'] }, user_metadata: {}, ...sessao.user },
+        user: { id: sessao.user?.id, email: sessao.user?.email ?? null },
       },
     };
   }

@@ -3,14 +3,9 @@ import { bootstrapLocal } from '@/lib/local/ponte';
 import { exigirJanelaLocal, exigirSessaoLocal, falhaLocal } from '@/lib/local/rota';
 import { ERRO_INTERNO } from '@/lib/registro';
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
-export const maxDuration = 300;
-
 /**
- * Primeiro uso com internet (ou instalação nova em outro PC): baixa do
- * Supabase tudo o que a clínica pode ver e grava no SQLite antes de liberar
- * a tela.
+ * Primeiro uso com internet (ou instalação nova em outro PC): baixa da nuvem
+ * tudo o que a clínica pode ver e grava no SQLite antes de liberar a tela.
  */
 export async function POST(req: Request) {
   const sessao = await exigirSessaoLocal(req, { semDados: true });

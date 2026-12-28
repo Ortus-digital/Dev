@@ -6,8 +6,8 @@ import { ERRO_INTERNO, registrarFalha } from '@/lib/registro';
 /**
  * Guardas das rotas `/api/local/*`.
  *
- * Elas só existem dentro do .exe (`ORTUS_DESKTOP=1`). No site da Vercel
- * respondem 404 — não há como um visitante alcançar o banco local.
+ * Elas só existem dentro do .exe (`ORTUS_DESKTOP=1`). No site respondem 404:
+ * não há como um visitante alcançar o banco local.
  *
  * Dentro do .exe, escutar em 127.0.0.1 não é prova de quem chama: um site
  * aberto no navegador da mesma máquina também alcança esse endereço. Toda
@@ -119,10 +119,10 @@ export async function exigirSessaoLocal(
     return { resposta: NextResponse.json({ erro: 'Conferindo o seu acesso. Espere alguns segundos e tente de novo.', codigo: 'P0001' }, { status: 503 }) };
   }
 
-  // Sem token: o access token do Supabase venceu e a máquina está sem internet.
-  // Com outro token do mesmo usuário: o cliente renovou o JWT e o cache ainda
-  // tem o anterior. Os dois casos seguem porque a chamada já provou, acima,
-  // que vem da janela do aplicativo.
+  // Sem token: o passe venceu e a máquina está sem internet. Com outro token do
+  // mesmo usuário: um dos dois lados já tem o renovado, e o outro ainda não. Os
+  // dois casos seguem porque a chamada já provou, acima, que vem da janela do
+  // aplicativo.
   if (!token || token === sessao.access_token) return { sessao };
   const sub = usuarioDoToken(token);
   if (sub && sessao.user?.id && sub === sessao.user.id) return { sessao };

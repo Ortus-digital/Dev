@@ -10,7 +10,7 @@
  *
  * O que prova:
  *  - a janela do aplicativo (Host certo + segredo da execução) é atendida,
- *    inclusive sem token do Supabase — é o caso do login offline;
+ *    inclusive sem token — é o caso do login offline;
  *  - site aberto no navegador da máquina, DNS rebinding, iframe externo e
  *    programa sem o segredo recebem 403 em TODAS as rotas e não alteram nada;
  *  - corpo que não é JSON (text/plain, formulário) recebe 415;
@@ -47,6 +47,7 @@ const { criarBanco } = require(path.join(raiz, 'desktop', 'lib', 'sqlite.cjs'));
 const { criarApiDados } = require(path.join(raiz, 'desktop', 'lib', 'dbApi.cjs'));
 const { criarArquivos } = require(path.join(raiz, 'desktop', 'lib', 'arquivos.cjs'));
 const { criarLogin } = require(path.join(raiz, 'desktop', 'lib', 'login.cjs'));
+const { criarNuvem } = require(path.join(raiz, 'desktop', 'lib', 'nuvem.cjs'));
 
 // O alias `@/` do projeto e o pacote `server-only` (que só existe dentro do Next).
 const EXTENSOES = ['', '.ts', '.tsx', '.cjs', '.mjs', '.js'];
@@ -56,9 +57,7 @@ nodeModule.registerHooks({
       return { url: 'data:text/javascript,export {};', shortCircuit: true };
     }
     // O pacote do Next não declara `exports`: fora do empacotador o Node pede a extensão.
-    if (especificador === 'next/server') {
-      return { url: pathToFileURL(path.join(raiz, 'node_modules', 'next', 'server.js')).href, shortCircuit: true };
-    }
+    if (especificador === 'next/server') return proximo('next/server.js', contexto);
     if (especificador.startsWith('@/')) {
       const base = path.join(raiz, especificador.slice(2));
       for (const extensao of EXTENSOES) {
@@ -88,7 +87,7 @@ let emitidos = 0;
 const jwtDeMentira = (sub, dura = 3600) => `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub, n: (emitidos += 1), exp: Math.floor(Date.now() / 1000) + dura })}.assinatura-de-teste`;
 
 // --------------------------------------------------- fora do computador
-/** A nuvem (login) e o site publicado. `semInternet` derruba a conexão no meio, como um cabo tirado. */
+/** O site publicado. `semInternet` derruba a conexão no meio, como um cabo tirado. */
 const fora = { semInternet: false, travado: false, recusarLogin: false, pedidos: [], arquivos: new Map() };
 const servidorDeFora = http.createServer((req, res) => {
   const partes = [];
@@ -115,8 +114,8 @@ const servidorDeFora = http.createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'image/jpeg' });
       return res.end(fora.arquivos.get(caminho));
     };
-    if (url.pathname === '/auth/v1/token') {
-      if (fora.recusarLogin) return json(400, { code: 400, error_code: 'refresh_token_not_found', msg: 'Invalid Refresh Token' });
+    if (url.pathname === '/api/login/renovar') {
+      if (fora.recusarLogin) return json(400, { code: 'refresh_token_not_found', message: 'Seu acesso terminou. Entre de novo.' });
       return json(200, { access_token: jwtDeMentira(USUARIO), refresh_token: `renovado-${emitidos}`, expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user: { id: USUARIO, email: EMAIL } });
     }
     if (url.pathname.startsWith('/r2/')) {
@@ -145,14 +144,15 @@ const ENDERECO_DE_FORA = `http://127.0.0.1:${servidorDeFora.address().port}`;
 // ------------------------------------------------------------ o programa
 const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'ortus-rotas-'));
 const pastaArquivos = path.join(pasta, 'arquivos');
-const obterConfig = () => ({ url: ENDERECO_DE_FORA, anonKey: 'publica', site: ENDERECO_DE_FORA });
-const login = criarLogin({ arquivo: path.join(pasta, 'sessao.json'), obterConfig });
+const login = criarLogin({ arquivo: path.join(pasta, 'sessao.json'), renovar: (chave) => nuvem.renovar(chave) });
 const banco = criarBanco(path.join(pasta, 'ortus.db'), {
   instalacaoId: 'teste-rotas',
   usuarioAtual: () => login.ler()?.user?.id ?? null,
   aoGravar: (tabela, mudancas) => arquivos.aoGravar(tabela, mudancas),
 });
-const arquivos = criarArquivos({ banco, pasta: pastaArquivos, obterConfig, sessaoAtual: login.sessaoAtual });
+const daNuvem = { banco, site: ENDERECO_DE_FORA, sessaoAtual: login.sessaoAtual };
+const nuvem = criarNuvem(daNuvem);
+const arquivos = criarArquivos({ ...daNuvem, nuvem, pasta: pastaArquivos });
 const reservasPedidas = [];
 let acessoPronto = true;
 const api = criarApiDados({
@@ -183,8 +183,6 @@ const api = criarApiDados({
 });
 const portaDados = await api.ouvir(0);
 
-// Como no aplicativo: sem chave de servidor (o registro de falhas fica só no log).
-delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 // Como o processo principal entrega a configuração ao Next local.
 Object.assign(process.env, {
   ORTUS_DESKTOP: '1',
@@ -341,7 +339,7 @@ try {
   r = await rotas.restaurar.GET(janela('GET', '/api/local/sessao/restaurar'));
   check('janela: /sessao/restaurar devolve a sessão', r.status === 200 && (await r.json()).access_token === token, r.status);
 
-  // Sem token do Supabase (venceu e a máquina está sem internet): continua valendo.
+  // Sem token (venceu e a máquina está sem internet): continua valendo.
   r = await rotas.db.POST(janela('POST', '/api/local/db', pacienteNovo));
   const criado = (await r.json()).dados;
   check('janela sem token (offline): grava no banco local', r.status === 200 && typeof criado?.id === 'string', r.status);
@@ -522,15 +520,15 @@ try {
   check('ação que não existe é 400', r.status === 400, r.status);
 
   // --- o que só o site faz -------------------------------------------------
-  check('link de anamnese é repassado ao site; banco local e arquivos, não', soNoSite('/api/anamnese/gerar-link') && !soNoSite('/api/local/db') && !soNoSite('/api/armazenamento'));
+  check('link de anamnese é repassado ao site; banco local e arquivos, não', soNoSite('/api/anamnese/gerar-link') && !soNoSite('/api/local/db') && !soNoSite('/api/armazenamento') && !soNoSite('/api/armazenamento/arquivo'));
   r = await repassarAoSite(janela('POST', '/api/anamnese/gerar-link', { paciente_id: criado.id }, { authorization: `Bearer ${token}`, cookie: 'ortus_auth=1; outro=x' }));
   const repassado = fora.pedidos.at(-1);
   check('repasse: o site recebe o corpo e o login, e a tela recebe a resposta dele', r.status === 200 && (await r.json()).url.endsWith('/abc') && repassado.cabecalhos.authorization === `Bearer ${token}` && JSON.parse(repassado.corpo).paciente_id === criado.id, r.status);
-  check('repasse: o segredo da janela e os cookies não saem do computador', !('x-ortus-janela' in repassado.cabecalhos) && repassado.cabecalhos.cookie === 'ortus_auth=1' && !('origin' in repassado.cabecalhos), JSON.stringify(repassado.cabecalhos));
+  check('repasse: o segredo da janela e os cookies não saem do computador', !['x-ortus-janela', 'cookie', 'origin'].some((nome) => nome in repassado.cabecalhos), JSON.stringify(repassado.cabecalhos));
   fora.semInternet = true;
   r = await repassarAoSite(janela('POST', '/api/anamnese/gerar-link', {}));
   const semRede = await r.json();
-  check('repasse sem internet: frase que diz o que falta', r.status === 503 && /internet/.test(semRede.erro) && semRede.erro === semRede.error, JSON.stringify(semRede));
+  check('repasse sem internet: frase que diz o que falta', r.status === 503 && /internet/.test(semRede.erro) && semRede.erro === semRede.error && semRede.code === 'rede', JSON.stringify(semRede));
   fora.semInternet = false;
 
   // --- quem renova o login -------------------------------------------------
@@ -538,7 +536,7 @@ try {
   login.gravar({ ...antesDeRenovar, expires_at: Math.floor(Date.now() / 1000) + 30 });
   r = await rotas.renovar.POST(janela('POST', '/api/local/sessao/renovar', {}));
   const renovada = await r.json();
-  check('a janela recebe o login renovado, no formato do Supabase', r.status === 200 && renovada.access_token === login.ler().access_token && renovada.access_token !== antesDeRenovar.access_token && renovada.expires_in > 3000 && renovada.user.id === USUARIO, r.status);
+  check('a janela recebe o login renovado, igual ao que a API daria', r.status === 200 && renovada.access_token === login.ler().access_token && renovada.access_token !== antesDeRenovar.access_token && renovada.expires_in > 3000 && renovada.user.id === USUARIO, r.status);
   check('…e o verificador da senha continua guardado', Boolean(login.ler().verificador?.hash));
   r = await rotas.sessao.POST(janela('POST', '/api/local/sessao', { dados: { access_token: antesDeRenovar.access_token, refresh_token: antesDeRenovar.refresh_token, user: antesDeRenovar.user } }));
   check('token antigo da tela não passa por cima do renovado', r.status === 200 && login.ler().refresh_token === renovada.refresh_token);
@@ -549,7 +547,7 @@ try {
   fora.semInternet = false;
   fora.recusarLogin = true;
   r = await rotas.renovar.POST(janela('POST', '/api/local/sessao/renovar', {}));
-  check('senha trocada: a janela recebe a recusa e sai', r.status === 400 && (await r.json()).error_code === 'refresh_token_not_found', r.status);
+  check('senha trocada: a janela recebe a recusa e sai', r.status === 400 && (await r.json()).code === 'refresh_token_not_found', r.status);
   r = await rotas.db.POST(janela('POST', '/api/local/db', { tabela: 'pacientes', op: 'select' }));
   check('…e o banco do computador para de responder, dizendo por quê', r.status === 401 && /Entre de novo/.test((await r.json()).erro), r.status);
   r = await rotas.entrar.POST(janela('POST', '/api/local/entrar', { email: EMAIL, senha: SENHA }));
@@ -734,6 +732,8 @@ try {
   check('no site (fora do aplicativo) /status responde desktop: false', r.status === 200 && (await r.json()).desktop === false, r.status);
   r = await rotas.db.POST(janela('POST', '/api/local/db', pacienteNovo));
   check('no site as rotas locais continuam 404', r.status === 404, r.status);
+  const deArquivo = await Promise.all([rotas.armazenamento.GET(janela('GET', '/api/armazenamento')), rotas.arquivo.GET(janela('GET', urlDo(parado))), abrirPublico(logo)]);
+  check('…e as de arquivo também: lá quem atende é a API', deArquivo.every((x) => x.status === 404), deArquivo.map((x) => x.status).join());
   process.env.ORTUS_DESKTOP = '1';
 } catch (err) {
   falhaGeral = err;

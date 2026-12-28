@@ -11,7 +11,7 @@ const fs = require('node:fs');
  *   arquivos/             documentos, fotos e logo
  *   wwebjs/<clinica_id>/  sessão LocalAuth por clínica
  *   segredos.json         segredos internos gerados na instalação
- *   sessao.json           sessão do Supabase em cache (login offline)
+ *   sessao.json           o login de quem usa este computador (abre sem internet)
  *   filhos.json           processos que este programa abriu (para não sobrarem)
  *   logs/                 log rotativo do processo principal
  */

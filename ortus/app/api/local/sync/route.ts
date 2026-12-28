@@ -3,9 +3,6 @@ import { estadoSync, sincronizarAgora, type EstadoSync } from '@/lib/local/ponte
 import { exigirSessaoLocal, falhaLocal } from '@/lib/local/rota';
 import { ERRO_INTERNO } from '@/lib/registro';
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
-
 const FALTA_ATUALIZACAO =
   'O servidor do Ortus ainda não recebeu a atualização que este aplicativo usa. O que foi feito aqui está guardado e sobe sozinho quando ela chegar.';
 /** Diferença pequena de relógio é normal; o aviso só aparece quando ela atrapalha a pessoa. */

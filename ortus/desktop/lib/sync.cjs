@@ -22,9 +22,9 @@ const log = require('./log.cjs');
  *    as duas versões vão para `sync_conflitos`: quem decide de vez é a pessoa,
  *    em Configurações > Sincronização.
  *  - PUSH: o que sobrou na fila sobe em ordem (tabela pai antes da filha), com
- *    o login de quem está aqui — nunca com chave de servidor. Inclusão leva só
- *    o que tem valor; edição leva só o que mudou e só entra se a linha da
- *    nuvem ainda for a versão de que ela partiu.
+ *    o login de quem está aqui. Inclusão leva só o que tem valor; edição leva
+ *    só o que mudou e só entra se a linha da nuvem ainda for a versão de que
+ *    ela partiu.
  *  - SEM REDE: nada é descartado; a fila fica no SQLite e o ciclo recomeça
  *    sozinho quando a conexão volta.
  *  - RECUSA: escrita que a nuvem nega (modo de consulta, permissão, regra do
@@ -32,6 +32,8 @@ const log = require('./log.cjs');
  *    que a pessoa tinha feito guardado, e aparece na mesma tela.
  *  - OUTRA PESSOA: a fila guarda quem escreveu. O que quem está aqui agora não
  *    pode enviar espera a autora entrar neste computador de novo.
+ *
+ * Quem fala com a nuvem é nuvem.cjs. Aqui se decide o que pedir e o que fazer com cada resposta.
  */
 
 const INTERVALO_MS = 5_000;
@@ -53,9 +55,6 @@ const ADIAR_MS = {
   defeito: 5 * 60_000,
 };
 const DEFEITOS_SEGUIDOS = 3;
-// Conexão que aceita e não responde (rede de hotel, modem travado) não pode
-// segurar a fila de sincronização para sempre.
-const TEMPO_LIMITE_MS = 30_000;
 // Teto de páginas por tabela em um ciclo (2 milhões de linhas): defesa contra
 // um laço sem fim, não um limite de uso.
 const MAX_PAGINAS = 4_000;
@@ -87,44 +86,25 @@ function falhaDeRede(err) {
   return /fetch failed|terminated|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|network/i.test(String(err?.message || ''));
 }
 
-/**
- * As linhas que a nuvem devolveu. Rede de empresa e antivírus respondem com uma página deles, às vezes com "ok":
- * nada foi lido nem gravado, e isso não pode passar por lista vazia. Conexão que cai no meio é falha de rede.
- */
-async function linhasDe(resposta, operacao, tabela) {
-  const linhas = await resposta.json().catch((err) => {
-    if (falhaDeRede(err)) throw err;
-    return null;
-  });
-  if (!Array.isArray(linhas)) throw Object.assign(new Error(`${operacao} ${tabela}: a resposta não é da nuvem`), { status: 502, codigo: '' });
-  return linhas;
-}
+/** A resposta não coube no tempo: o nosso prazo (internet lenta) ou o do banco. */
+const demorou = (err) => err?.name === 'TimeoutError' || err?.codigo === '57014';
+/** Nem no tamanho: mais do que a API devolve (MAXIMO_DE_BYTES, em api/src/dados/montar.ts) ou do que o banco junta num texto. */
+const grandeDemais = (err) => ['pedido_grande', '54000'].includes(err?.codigo);
 
-/** Erro de um pedido recusado, com o status HTTP e o que o PostgREST disse. */
-function erroDaNuvem(operacao, tabela, status, texto) {
-  let corpo = null;
-  try {
-    corpo = JSON.parse(texto);
-  } catch {
-    /* resposta que não é do PostgREST */
-  }
-  const codigo = typeof corpo?.code === 'string' ? corpo.code : '';
-  const mensagem = String(corpo?.message || '');
-  // Só a regra do banco escrita por nós é frase para a pessoa; o resto é texto do Postgres.
-  const paraPessoa = codigo === 'P0001' || (codigo === '42501' && !/row-level security|permission denied/i.test(mensagem));
-  return Object.assign(new Error(`${operacao} ${tabela}: ${status} ${texto.slice(0, 300)}`), {
-    status,
-    codigo,
-    dica: typeof corpo?.hint === 'string' ? corpo.hint : '',
-    // Em 23505: qual chave se repetiu.
-    chave: /unique constraint "([^"]+)"/.exec(mensagem)?.[1] ?? '',
-    frase: paraPessoa ? mensagem : null,
-  });
+/**
+ * A página não coube (fichas com foto antiga embutida): quantas linhas pedir no lugar. 0 = não adianta pedir menos. No
+ * tempo pode ser a internet, e com página curta demais a cópia não acabaria nunca; no tamanho são as linhas, e vale
+ * descer até uma.
+ */
+function paginaMenor(limite, err) {
+  if (!demorou(err) && !grandeDemais(err)) return 0;
+  const minima = grandeDemais(err) ? 1 : PAGINA_MINIMA;
+  return limite > minima ? Math.max(minima, Math.floor(limite / 5)) : 0;
 }
 
 /** A nuvem ainda não tem a coluna, a tabela ou a função que esta versão do programa usa. */
 function faltaNaNuvem(err) {
-  return ['PGRST202', 'PGRST204', 'PGRST205', '42703', '42P01', '42883'].includes(String(err?.codigo || ''));
+  return ['42703', '42P01', '42883'].includes(String(err?.codigo || ''));
 }
 
 /**
@@ -166,9 +146,11 @@ const contador = () => performance.now();
 const semNulos = (linha) => Object.fromEntries(Object.entries(linha).filter(([, v]) => v !== null && v !== undefined));
 /** Carimbos que o banco acerta sozinho: diferença neles não é edição de ninguém. */
 const CARIMBOS = new Set(['updated_at', ...CRIACAO]);
-const porId = (t, id) => `${t.pk}=eq.${encodeURIComponent(id)}`;
+const porId = (t, id) => ({ col: t.pk, op: 'eq', valor: id });
 /** As colunas a pedir: todas, ou só as que ficam neste computador quando as outras são dado pessoal. */
-const colunasDe = (t) => (t.pedePeloNome ? Object.keys(t.colunas).join(',') : '*');
+const colunasDe = (t) => (t.pedePeloNome ? Object.keys(t.colunas).join(', ') : '*');
+/** O que a gravação devolve. Quem grava a auditoria não pode lê-la: pedir a linha de volta faria a nuvem recusar. */
+const voltaDe = (t) => (t.soInclui ? { volta: false } : { campos: colunasDe(t) });
 
 /**
  * A linha que a nuvem tem com este número é a que esta inclusão criou? Dois computadores podem ter dado o mesmo número a
@@ -187,8 +169,8 @@ function ehEstaMesma(t, item, linha) {
 /**
  * @param {object} ctx
  * @param {object} ctx.banco  instância de criarBanco()
- * @param {() => { url: string, anonKey: string }} ctx.obterConfig
- * @param {(opcoes?: { forcar?: boolean }) => Promise<{ situacao: string, sessao: object|null }>} ctx.sessaoAtual
+ * @param {object} ctx.nuvem  instância de criarNuvem()
+ * @param {() => Promise<{ situacao: string, sessao: object|null }>} ctx.sessaoAtual
  *   o login deste computador, renovado quando precisa (desktop/lib/login.cjs)
  * @param {(caminho: string) => boolean} [ctx.segurar]  o arquivo deste documento ainda não subiu
  * @param {(clinicaId: number, dados: { pacientes: string[], manterFila: boolean, definitivo: boolean }) => void} [ctx.aoPerderClinica]
@@ -200,7 +182,7 @@ function ehEstaMesma(t, item, linha) {
  * @param {() => void} [ctx.aoTerminarCiclo]  houve conversa com a nuvem
  */
 function criarSync({
-  banco, obterConfig, sessaoAtual, aoMudarEstado, segurar = () => false, tempoLimiteMs = TEMPO_LIMITE_MS,
+  banco, nuvem, sessaoAtual, aoMudarEstado, segurar = () => false,
   aoPerderClinica = () => {}, aoDescartar = () => {}, aoSairPaciente = () => {}, aoExcluirDocumento = () => {}, aoDesligar = () => {}, aoTerminarCiclo = () => {},
 }) {
   let timer = null;
@@ -241,7 +223,7 @@ function criarSync({
     // A agenda desceu nesta volta? Só assim o WhatsApp sabe que a deste computador é a de agora.
     agendaLida: false,
     bootstrap: banco.obterMeta('bootstrap_completo') === '1',
-    relogioMs: Number(banco.obterMeta('desvio_ms') || 0),
+    relogioMs: nuvem.desvio(),
   };
 
   function publicar(mudanca) {
@@ -272,7 +254,7 @@ function criarSync({
     }
     const conflitos = banco.contarConflitos();
     for (const { usuario: id, quantos } of conflitos.deOutros) deOutro(id).conferir = quantos;
-    Object.assign(estado, { pendentes: minhas.size, conflitos: conflitos.decidir, avisos: conflitos.avisos, outros: [...outros.values()], relogioMs: desvioMs });
+    Object.assign(estado, { pendentes: minhas.size, conflitos: conflitos.decidir, avisos: conflitos.avisos, outros: [...outros.values()], relogioMs: nuvem.desvio() });
   }
 
   const nomeDe = (userId) => banco.consultar('profissionais', { filtros: [{ col: 'user_id', op: 'eq', valor: userId }], limite: 1 })[0]?.nome ?? null;
@@ -286,35 +268,11 @@ function criarSync({
     if (agora && agora !== sessao.user?.id) throw Object.assign(new Error('outra pessoa entrou no meio do ciclo'), { trocou: true });
   }
 
-  // --------------------------------------------------------------- relógio
-  // Diferença entre o relógio da nuvem e o deste computador. O cabeçalho `Date` vem cortado
-  // no segundo, então cada resposta só diz uma faixa; a interseção de várias a estreita.
-  let faixaDoRelogio = null;
-  let desvioMs = estado.relogioMs;
-  let desvioSalvo = desvioMs;
-  /** A hora da nuvem na última resposta, pelo relógio dela. */
-  let horaDaNuvem = null;
-
-  function medirRelogio(antes, depois, cabecalho) {
-    const servidor = Date.parse(cabecalho || '');
-    if (!Number.isFinite(servidor)) return;
-    horaDaNuvem = servidor;
-    const de = servidor - depois;
-    const ate = servidor + 999 - antes;
-    const junta = faixaDoRelogio && [Math.max(faixaDoRelogio[0], de), Math.min(faixaDoRelogio[1], ate)];
-    // Sem interseção: alguém acertou o relógio do computador. Recomeça desta resposta.
-    faixaDoRelogio = junta && junta[0] <= junta[1] ? junta : [de, ate];
-    desvioMs = Math.round((faixaDoRelogio[0] + faixaDoRelogio[1]) / 2);
-    if (Math.abs(desvioMs - desvioSalvo) > 1_000) {
-      desvioSalvo = desvioMs;
-      banco.definirMeta('desvio_ms', desvioMs);
-    }
-  }
-
+  // ------------------------------------------------------------------ hora
   /** Hora do servidor em que uma edição daqui foi feita (nunca no futuro). */
   function horaDaEdicao(iso) {
     const ms = instante(iso);
-    return ms == null ? null : Math.min(ms, Date.now()) + desvioMs;
+    return ms == null ? null : Math.min(ms, Date.now()) + nuvem.desvio();
   }
 
   /** Em disputa vale quem editou por último, pela hora do servidor: a do computador nunca decide sozinha. */
@@ -324,67 +282,55 @@ function criarSync({
     return daqui != null && (deLa == null || daqui >= deLa);
   }
 
-  // ------------------------------------------------------------------ HTTP
-  /**
-   * Toda chamada à nuvem leva a chave pública do projeto e o JWT de quem está
-   * logado: quem decide o que este computador lê e grava é a RLS do Postgres.
-   */
-  function cabecalhos(sessao) {
-    const { anonKey } = obterConfig();
-    return {
-      apikey: anonKey,
-      Authorization: `Bearer ${sessao.access_token}`,
-      'Content-Type': 'application/json',
-    };
-  }
+  // --------------------------------------------------------------- leitura
+  const lerLinha = async (sessao, tabela, filtros) => (await nuvem.ler(sessao, tabela, { campos: colunasDe(def(tabela)), filtros, limite: 1 }))[0] ?? null;
 
-  async function pedir(sessao, caminho, opcoes = {}) {
-    const antes = Date.now();
-    const resposta = await fetch(`${obterConfig().url}/rest/v1/${caminho}`, {
-      ...opcoes,
-      headers: { ...cabecalhos(sessao), ...opcoes.headers },
-      signal: AbortSignal.timeout(tempoLimiteMs),
-    });
-    medirRelogio(antes, Date.now(), resposta.headers.get('date'));
-    return resposta;
-  }
-
-  async function ler(sessao, tabela, busca) {
-    const resposta = await pedir(sessao, `${tabela}?${busca}`);
-    if (!resposta.ok) throw erroDaNuvem('ler', tabela, resposta.status, await resposta.text());
-    return linhasDe(resposta, 'ler', tabela);
-  }
-
-  const lerLinha = async (sessao, tabela, filtro) => (await ler(sessao, tabela, `select=${colunasDe(def(tabela))}&${filtro}&limit=1`))[0] ?? null;
-
-  async function lerTudo(sessao, tabela, { select = colunasDe(def(tabela)), filtro = '' } = {}) {
+  async function lerTudo(sessao, tabela, { campos = colunasDe(def(tabela)), filtros = [] } = {}) {
     const linhas = [];
-    for (let de = 0; ; de += PAGINA_PULL) {
-      const pagina = await ler(sessao, tabela, `select=${select}${filtro ? `&${filtro}` : ''}&order=id.asc&limit=${PAGINA_PULL}&offset=${de}`);
-      linhas.push(...pagina);
-      if (pagina.length < PAGINA_PULL) return linhas;
+    let limite = PAGINA_PULL;
+    let offset = 0;
+    for (;;) {
+      const daqui = { filtros, ordem: [{ col: 'id', asc: true }], offset };
+      try {
+        const pagina = await nuvem.ler(sessao, tabela, { campos, ...daqui, limite });
+        linhas.push(...pagina);
+        if (pagina.length < limite) return linhas;
+        offset += limite;
+      } catch (err) {
+        if (!grandeDemais(err)) throw err;
+        limite = paginaMenor(limite, err);
+        if (limite) continue;
+        if (await linhaQueNaoDesce(sessao, tabela, 'id', daqui)) offset += 1;
+        limite = PAGINA_MINIMA;
+      }
     }
   }
 
-  async function escreverNaNuvem(sessao, metodo, tabela, busca, corpo) {
-    // Quem grava a auditoria não pode lê-la: pedir a linha de volta faria a nuvem recusar.
-    const semVolta = def(tabela).soInclui === true;
-    const volta = metodo !== 'DELETE' && def(tabela).pedePeloNome ? `select=${colunasDe(def(tabela))}` : '';
-    const tudo = [busca, volta].filter(Boolean).join('&');
-    const resposta = await pedir(sessao, `${tabela}${tudo ? `?${tudo}` : ''}`, {
-      method: metodo,
-      headers: { Prefer: semVolta ? 'return=minimal' : 'return=representation' },
-      ...(corpo ? { body: JSON.stringify(corpo) } : {}),
-    });
-    if (!resposta.ok) throw erroDaNuvem(metodo, tabela, resposta.status, await resposta.text());
-    return semVolta && resposta.status === 201 ? [] : linhasDe(resposta, metodo, tabela);
+  /**
+   * A próxima linha, quando ela sozinha passa do que a API devolve. Não desce, e não pode segurar as que vêm depois: só as
+   * `chaves` são lidas, para o registro dizer qual é e a leitura seguir da seguinte. `null` = a próxima cabe.
+   */
+  async function linhaQueNaoDesce(sessao, tabela, chaves, daqui) {
+    const [linha] = await nuvem.ler(sessao, tabela, { ...daqui, campos: chaves, limite: 1 });
+    if (!linha) return null;
+    try {
+      // De um pedido para o outro alguém pode ter mexido na que não coube, e a próxima ser outra: esta não se pula.
+      await lerLinha(sessao, tabela, [porId(def(tabela), linha.id)]);
+      return null;
+    } catch (err) {
+      if (!grandeDemais(err)) throw err;
+    }
+    log.aviso(`sync: ${tabela} ${linha.id} não desce: sozinha, a linha é grande demais`);
+    return linha;
   }
 
   /** A versão de que a edição partiu. O carimbo guardado aqui é cortado em milissegundos; o do Postgres tem microssegundos. */
-  function filtroDeVersao(base) {
+  function daVersao(base) {
     const ms = instante(base);
-    const texto = (n) => encodeURIComponent(new Date(n).toISOString());
-    return `&updated_at=gte.${texto(ms)}&updated_at=lt.${texto(ms + 1)}`;
+    return [
+      { col: 'updated_at', op: 'gte', valor: new Date(ms).toISOString() },
+      { col: 'updated_at', op: 'lt', valor: new Date(ms + 1).toISOString() },
+    ];
   }
 
   // ------------------------------------------------------------------ PUSH
@@ -460,7 +406,7 @@ function criarSync({
       corpo[coluna] = payload[coluna];
     }
     for (const coluna of CRIACAO) {
-      if (corpo[coluna] && desvioMs && !naHoraDaNuvem) corpo[coluna] = new Date(horaDaEdicao(corpo[coluna])).toISOString();
+      if (corpo[coluna] && nuvem.desvio() && !naHoraDaNuvem) corpo[coluna] = new Date(horaDaEdicao(corpo[coluna])).toISOString();
     }
     return corpo;
   }
@@ -518,7 +464,7 @@ function criarSync({
     banco.marcarSaida(item, { ...payload, ...Object.fromEntries(CRIACAO.filter((c) => corpo[c]).map((c) => [c, corpo[c]])) });
     let linha;
     try {
-      [linha] = await comEncaixe(item, corpo, (c) => escreverNaNuvem(sessao, 'POST', item.tabela, '', [c]));
+      [linha] = await comEncaixe(item, corpo, (dados) => nuvem.incluir(sessao, item.tabela, { dados, ...voltaDe(t) }));
     } catch (err) {
       const existia = err.codigo === '23505' && await jaExistia(sessao, t, item, payload, err);
       if (existia) return existia;
@@ -551,7 +497,7 @@ function criarSync({
       banco.removerRemoto(item.tabela, item.linha_id);
       return true;
     }
-    const minha = await lerLinha(sessao, item.tabela, porId(t, item.linha_id));
+    const minha = await lerLinha(sessao, item.tabela, [porId(t, item.linha_id)]);
     if (minha && !ehEstaMesma(t, item, minha)) return outroNumero();
     if (minha) {
       // Já tinha saído daqui: a resposta é que se perdeu. O que veio depois segue como edição.
@@ -559,8 +505,8 @@ function criarSync({
       receberLinha(t, minha);
       return true;
     }
-    const filtro = t.unica?.colunas.map((c) => (payload[c] == null ? `${c}=is.null` : `${c}=eq.${encodeURIComponent(payload[c])}`)).join('&');
-    const deOutro = filtro ? await lerLinha(sessao, item.tabela, filtro) : null;
+    const mesmaChave = t.unica?.colunas.map((col) => (payload[col] == null ? { col, op: 'is', valor: null } : { col, op: 'eq', valor: payload[col] }));
+    const deOutro = mesmaChave ? await lerLinha(sessao, item.tabela, mesmaChave) : null;
     if (!deOutro) {
       // Existe e esta pessoa não a vê. Se a linha já tinha estado na nuvem, é ela mesma, que passou para outra unidade:
       // com outro número, a conta em aberto dobraria. Se não, é de outra clínica, que tem o mesmo número.
@@ -586,7 +532,7 @@ function criarSync({
     }
     if (item.mudancas && item.base) {
       const corpo = corpoDaEdicao(item);
-      const [linha] = await comEncaixe(item, corpo, (c) => escreverNaNuvem(sessao, 'PATCH', item.tabela, `${alvo}${filtroDeVersao(item.base)}`, c));
+      const [linha] = await comEncaixe(item, corpo, (dados) => nuvem.mudar(sessao, item.tabela, { filtros: [alvo, ...daVersao(item.base)], dados, ...voltaDe(t) }));
       if (linha) {
         gravadaNaNuvem(item, linha);
         return false;
@@ -594,7 +540,7 @@ function criarSync({
     }
     // Nenhuma linha mudou: a versão andou, a pessoa não pode, ou a linha não existe mais. (Ou a
     // entrada é de uma versão anterior do programa, que não dizia o que mudou nem de onde partiu.)
-    const deLa = await lerLinha(sessao, item.tabela, alvo);
+    const deLa = await lerLinha(sessao, item.tabela, [alvo]);
     if (!deLa) {
       if (!item.base && item.payload) return incluir(sessao, item);
       throw Object.assign(new Error(`editar ${item.tabela}: a linha não está mais na nuvem`), { status: 404, codigo: 'sumiu' });
@@ -612,13 +558,13 @@ function criarSync({
     let nemChegou = Boolean(item.nunca_saiu);
     if (!nemChegou && item.na_hora_da_nuvem && t.pkTipo === 'inteiro') {
       // Criada aqui, saiu sem resposta e foi excluída: o número pode ser de outro registro, que não se apaga.
-      const la = await lerLinha(sessao, item.tabela, alvo);
+      const la = await lerLinha(sessao, item.tabela, [alvo]);
       nemChegou = !la || !ehEstaMesma(t, item, la);
     }
     if (!nemChegou) {
-      const apagadas = await escreverNaNuvem(sessao, 'DELETE', item.tabela, `${alvo}&select=${t.pk}`);
+      const apagadas = await nuvem.excluir(sessao, item.tabela, { filtros: [alvo], campos: t.pk });
       // A RLS barra a exclusão sem dar erro: só não apaga.
-      if (!apagadas.length && await lerLinha(sessao, item.tabela, alvo)) {
+      if (!apagadas.length && await lerLinha(sessao, item.tabela, [alvo])) {
         throw Object.assign(new Error(`excluir ${item.tabela}: sem permissão`), { status: 403, codigo: '42501' });
       }
     }
@@ -680,7 +626,10 @@ function criarSync({
   async function anotarRecusa(sessao, item, err, motivo) {
     // Exclusão recusada: o registro continua valendo para todo mundo e volta a aparecer aqui também. Lido
     // antes de mexer na fila: se a internet cair agora, a próxima vez recomeça do mesmo ponto.
-    const continua = item.op === 'delete' ? await lerLinha(sessao, item.tabela, porId(def(item.tabela), item.linha_id)) : null;
+    const continua = item.op !== 'delete' ? null : await lerLinha(sessao, item.tabela, [porId(def(item.tabela), item.linha_id)]).catch((falha) => {
+      if (grandeDemais(falha)) return null; // não volta para cá, mas o aviso sai e a fila anda
+      throw falha;
+    });
     // Não há o que decidir sobre ela. Só em modo de consulta dá para tentar depois.
     const soAviso = item.op === 'delete' && motivo !== 'consulta';
     banco.emTransacao(() => {
@@ -715,7 +664,7 @@ function criarSync({
       if (c.resolucao !== 'recusado' || c.operacao || !['rejeitado', 'permissao'].includes(c.motivo) || !TABELAS[c.tabela]) continue;
       if (!banco.obter(c.tabela, c.linha_id)) continue;
       try {
-        const deLa = await lerLinha(sessao, c.tabela, porId(def(c.tabela), c.linha_id));
+        const deLa = await lerLinha(sessao, c.tabela, [porId(def(c.tabela), c.linha_id)]);
         if (deLa && instante(deLa.updated_at) > horaDaEdicao(c.detectado_em)) continue;
       } catch (err) {
         if (falhaDeRede(err) || err.status === 401) throw err;
@@ -727,10 +676,8 @@ function criarSync({
     banco.definirMeta(feito, '1');
   }
 
-  async function empurrar(sessaoDoCiclo) {
-    let sessao = sessaoDoCiclo;
+  async function empurrar(sessao) {
     let enviados = 0;
-    let renovou = false;
     // O que saiu da fila por outro caminho (a pessoa descartou, a nuvem já tinha) não espera mais nada.
     const naFila = new Set(banco.listarOutbox().map((i) => `${i.tabela} ${i.linha_id}`));
     for (const espera of [adiadas, defeitos]) for (const chave of [...espera.keys()]) if (!naFila.has(chave)) espera.delete(chave);
@@ -749,14 +696,6 @@ function criarSync({
         }
         const status = Number(err.status || 0);
         if (err.trocou) throw err;
-        if (status === 401 && !renovou) {
-          // O login venceu no meio do caminho: renova e manda a mesma linha de novo.
-          renovou = true;
-          const { sessao: nova } = await sessaoAtual({ forcar: true });
-          if (!nova || nova.user?.id !== sessao.user?.id) return { enviados, parado: 'sessao' };
-          sessao = nova;
-          continue;
-        }
         if (status === 401) return { enviados, parado: 'sessao' };
         if (status === 0) {
           if (!falhaDeRede(err)) log.erro('sync: falha inesperada no envio', err);
@@ -826,7 +765,7 @@ function criarSync({
     for (const id of divididos) {
       divididos.delete(id);
       const t = def('paciente_debitos');
-      const linha = await lerLinha(sessao, t.nome, porId(t, id)).catch(() => null);
+      const linha = await lerLinha(sessao, t.nome, [porId(t, id)]).catch(() => null);
       mesmaPessoa(sessao);
       if (linha) receberLinha(t, linha);
     }
@@ -851,10 +790,58 @@ function criarSync({
    */
   function deOndeLer(guardada, relida) {
     const ate = instante(guardada?.t);
-    if (ate == null || (relida != null && horaDaNuvem - relida < RELER_A_CADA_MS)) return { posicao: guardada, reler: ate == null };
+    if (ate == null || (relida != null && nuvem.hora() - relida < RELER_A_CADA_MS)) return { posicao: guardada, reler: ate == null };
     const desde = (relida ?? ate) - SOBREPOSICAO_MS;
     // Nada de novo desde então: a posição já é mais antiga que isso.
     return { posicao: ate > desde ? { t: new Date(desde).toISOString(), id: null } : guardada, reler: true };
+  }
+
+  /** O começo da próxima leitura desta tabela, por quem está aqui. */
+  function partidaDe(sessao, tabela) {
+    const guardada = banco.obterPosicao(tabela);
+    const leitura = `${sessao.user?.id} ${tabela}`;
+    return { guardada, leitura, comecou: nuvem.hora(), ...deOndeLer(guardada, relidaEm.get(leitura)) };
+  }
+
+  /** Leu até o fim: a próxima releitura volta a partir da hora em que esta começou. */
+  function anotarLeitura({ leitura, reler, comecou }) {
+    if (reler && comecou != null) relidaEm.set(leitura, comecou);
+  }
+
+  /** O que vem depois de uma posição, na ordem (carimbo, chave). */
+  function depoisDe(posicao, colTempo, colChave) {
+    if (!posicao) return [];
+    // Posição só com o carimbo: inclui o próprio carimbo, porque não se
+    // sabe quais linhas dele já vieram.
+    if (posicao.id == null) return [{ col: colTempo, op: 'gte', valor: posicao.t }];
+    const noMesmoCarimbo = [{ col: colTempo, op: 'eq', valor: posicao.t }, { col: colChave, op: 'gt', valor: posicao.id }];
+    return [{ op: 'or', valor: [{ col: colTempo, op: 'gt', valor: posicao.t }, { op: 'and', valor: noMesmoCarimbo }] }];
+  }
+
+  const naOrdem = (tabela) => ({ tabela, colTempo: 'updated_at', colChave: def(tabela).pk });
+  const EXCLUSOES = { tabela: 'sync_exclusoes', colTempo: 'excluido_em', colChave: 'id' };
+  const LEITURA_VAZIA = { aplicados: 0, conflitos: 0, parado: null };
+
+  /**
+   * As tabelas em que a nuvem não tem linha nenhuma dali em diante, perguntadas todas num pedido só. Cada uma vale como a
+   * leitura que voltaria vazia: parado, o computador faz um pedido por ciclo, e não um por tabela.
+   *
+   * Servidor sem esta rota, ou banco que recusa a pergunta: não se sabe de nenhuma, e todas são lidas.
+   */
+  async function semNovidade(sessao) {
+    // Paciente que chegou e espera o prontuário dele: quem o busca é a leitura dos pacientes.
+    const perguntas = [...ORDEM_SYNC.filter((tabela) => !def(tabela).soInclui && !(tabela === 'pacientes' && chegados().length)).map(naOrdem), EXCLUSOES]
+      .map((ordem) => ({ ...ordem, partida: partidaDe(sessao, ordem.tabela) }));
+    let tem;
+    try {
+      tem = await nuvem.novidades(sessao, perguntas.map(({ tabela, colTempo, colChave, partida }) => ({ tabela, filtros: depoisDe(partida.posicao, colTempo, colChave) })));
+    } catch (err) {
+      if (err.status !== 401 && (err.status === 404 || err.codigo)) return new Set();
+      throw err;
+    }
+    const paradas = perguntas.filter((_, i) => tem[i] === false);
+    paradas.forEach(({ partida }) => anotarLeitura(partida));
+    return new Set(paradas.map(({ tabela }) => tabela));
   }
 
   /**
@@ -867,16 +854,11 @@ function criarSync({
    * Com `carimbo >= cursor` e página de 500, uma tabela com mais de 500
    * linhas iguais nunca terminava de baixar (ou pulava o resto).
    *
-   * Os valores vão sem aspas dentro de `or=(…)`: carimbo e chave não têm
-   * vírgula nem parêntese, que são os únicos separadores dessa sintaxe.
-   *
    * `aoLer(linhas, jaVista)`: `jaVista(linha)` = ela está no trecho relido.
    */
-  async function lerPaginas(sessao, { tabela, select = '*', colTempo, colChave, aoLer }) {
-    const guardada = banco.obterPosicao(tabela);
-    const leitura = `${sessao.user?.id} ${tabela}`;
-    const comecou = horaDaNuvem;
-    const partida = deOndeLer(guardada, relidaEm.get(leitura));
+  async function lerPaginas(sessao, { tabela, campos, colTempo, colChave, aoLer }) {
+    const partida = partidaDe(sessao, tabela);
+    const { guardada } = partida;
     let { posicao } = partida;
     let lidas = 0;
     const jaVista = (linha) => {
@@ -887,25 +869,21 @@ function criarSync({
 
     for (let pagina = 0; pagina < MAX_PAGINAS; pagina += 1) {
       const limite = paginas.get(tabela) ?? PAGINA_PULL;
-      let filtro = '';
-      if (posicao && posicao.id != null) {
-        const aPartir = `(${colTempo}.gt.${posicao.t},and(${colTempo}.eq.${posicao.t},${colChave}.gt.${posicao.id}))`;
-        filtro = `&or=${encodeURIComponent(aPartir)}`;
-      } else if (posicao) {
-        // Posição só com o carimbo: inclui o próprio carimbo, porque não se
-        // sabe quais linhas dele já vieram.
-        filtro = `&${colTempo}=gte.${encodeURIComponent(posicao.t)}`;
-      }
+      const daqui = { filtros: depoisDe(posicao, colTempo, colChave), ordem: [{ col: colTempo, asc: true }, { col: colChave, asc: true }] };
       let linhas;
       try {
-        const resposta = await pedir(sessao, `${tabela}?select=${select}${filtro}&order=${colTempo}.asc,${colChave}.asc&limit=${limite}`);
-        if (resposta.status === 401) return { lidas, parado: 'sessao' };
-        if (!resposta.ok) throw erroDaNuvem('pull', tabela, resposta.status, await resposta.text());
-        linhas = await linhasDe(resposta, 'pull', tabela);
+        linhas = await nuvem.ler(sessao, tabela, { campos, ...daqui, limite });
       } catch (err) {
-        if (err?.name !== 'TimeoutError' || limite <= PAGINA_MINIMA) throw err;
-        // Não coube no tempo (internet lenta, fichas com foto antiga embutida): pede menos de cada vez.
-        paginas.set(tabela, Math.max(PAGINA_MINIMA, Math.floor(limite / 5)));
+        if (err?.status === 401) return { lidas, parado: 'sessao' };
+        const menor = paginaMenor(limite, err);
+        if (!menor && !grandeDemais(err)) throw err;
+        paginas.set(tabela, menor || PAGINA_MINIMA);
+        const gigante = menor ? null : await linhaQueNaoDesce(sessao, tabela, `${colChave}, ${colTempo}`, daqui);
+        if (gigante) {
+          mesmaPessoa(sessao);
+          posicao = { t: gigante[colTempo], id: gigante[colChave] };
+          if (!jaVista(gigante)) banco.definirPosicao(tabela, posicao);
+        }
         continue;
       }
       if (!linhas.length) break;
@@ -932,7 +910,7 @@ function criarSync({
       if (linhas.length < limite) break;
       if (limite < PAGINA_PULL) paginas.set(tabela, Math.min(PAGINA_PULL, Math.ceil(limite * 1.5)));
     }
-    if (partida.reler && comecou != null) relidaEm.set(leitura, comecou);
+    anotarLeitura(partida);
     return { lidas, parado: null };
   }
 
@@ -1046,10 +1024,8 @@ function criarSync({
     const jaTinhaPosicao = Boolean(banco.obterPosicao(tabela));
 
     const leitura = await lerPaginas(sessao, {
-      tabela,
-      select: colunasDe(t),
-      colTempo: 'updated_at',
-      colChave: t.pk,
+      ...naOrdem(tabela),
+      campos: colunasDe(t),
       aoLer: (linhas, jaVista) => {
         const chegaram = [];
         const comEscrita = new Set([...banco.listarOutbox().filter((i) => i.tabela === tabela), ...(t.pkTipo === 'inteiro' ? banco.inclusoesRecusadas(tabela) : [])].map((i) => i.linha_id));
@@ -1094,12 +1070,12 @@ function criarSync({
       const daVez = grupo;
       try {
         for (const t of filhas) {
-          const linhas = await lerTudo(sessao, t.nome, { filtro: `paciente_id=in.(${daVez.map(encodeURIComponent).join(',')})` });
+          const linhas = await lerTudo(sessao, t.nome, { filtros: [{ col: 'paciente_id', op: 'in', valor: daVez }] });
           mesmaPessoa(sessao);
           banco.emTransacao(() => linhas.forEach((linha) => receberLinha(t, linha)));
         }
       } catch (err) {
-        if (err?.name !== 'TimeoutError' || daVez.length === 1) throw err;
+        if (!demorou(err) || daVez.length === 1) throw err;
         // Não coube no tempo: menos pacientes de cada vez.
         porPedido = Math.ceil(daVez.length / 5);
         continue;
@@ -1121,10 +1097,8 @@ function criarSync({
     let leitura;
     try {
       leitura = await lerPaginas(sessao, {
-        tabela: 'sync_exclusoes',
-        select: 'id,tabela,linha_id,excluido_em',
-        colTempo: 'excluido_em',
-        colChave: 'id',
+        ...EXCLUSOES,
+        campos: 'id, tabela, linha_id, excluido_em',
         aoLer: (linhas, jaVista) => {
           for (const linha of linhas) {
             if (!TABELAS[linha.tabela] || !linha.linha_id || !linha.excluido_em) continue;
@@ -1168,10 +1142,18 @@ function criarSync({
       erro = erro || (err instanceof Error ? err.message : String(err));
     };
 
+    let paradas;
+    try {
+      paradas = await semNovidade(sessao);
+    } catch (err) {
+      if (err?.status === 401) return { aplicados, conflitos, parado: 'sessao', erro };
+      throw err;
+    }
+
     for (const tabela of ORDEM_SYNC) {
       if (def(tabela).soInclui) continue;
       try {
-        const resultado = await puxarTabela(sessao, tabela);
+        const resultado = paradas.has(tabela) ? LEITURA_VAZIA : await puxarTabela(sessao, tabela);
         aplicados += resultado.aplicados;
         conflitos += resultado.conflitos;
         if (resultado.parado === 'sessao') return { aplicados, conflitos, parado: 'sessao', erro };
@@ -1182,7 +1164,7 @@ function criarSync({
     }
 
     try {
-      const exclusoes = await puxarExclusoes(sessao);
+      const exclusoes = paradas.has(EXCLUSOES.tabela) ? LEITURA_VAZIA : await puxarExclusoes(sessao);
       aplicados += exclusoes.aplicados;
       if (exclusoes.parado === 'sessao') return { aplicados, conflitos, parado: 'sessao', erro };
     } catch (err) {
@@ -1279,7 +1261,7 @@ function criarSync({
 
   /** Deixa a tabela com as linhas que a nuvem mostra: tira a que saiu e volta a ler do começo se falta alguma. */
   async function conferirLista(sessao, tabela) {
-    const ids = new Set((await lerTudo(sessao, tabela, { select: 'id' })).map((l) => String(l.id)));
+    const ids = new Set((await lerTudo(sessao, tabela, { campos: 'id' })).map((l) => String(l.id)));
     mesmaPessoa(sessao);
     const aqui = new Set(banco.consultar(tabela).map((l) => String(l.id)));
     for (const id of aqui) if (!ids.has(id) && !banco.temPendencia(tabela, id)) banco.removerRemoto(tabela, id);
@@ -1305,21 +1287,21 @@ function criarSync({
 
   /** `{ ativo, clinicas: { '1': ['agenda', 'ficha_paciente'], '2': ['*'] } }`: onde a pessoa entra e o que pode. */
   async function acessoNaNuvem(sessao, usuario) {
-    const resposta = await pedir(sessao, 'rpc/acesso_do_aplicativo', { method: 'POST', body: '{}' });
-    if (resposta.ok) {
-      const acesso = await resposta.json();
-      return acesso?.clinicas ? { ativo: acesso.ativo !== false, clinicas: acesso.clinicas } : null;
+    try {
+      const acesso = await nuvem.chamar(sessao, '/aplicativo/acesso');
+      return acesso.clinicas ? { ativo: acesso.ativo !== false, clinicas: acesso.clinicas } : null;
+    } catch (err) {
+      if (!faltaNaNuvem(err)) throw err;
     }
-    const erro = erroDaNuvem('acesso', 'acesso_do_aplicativo', resposta.status, await resposta.text());
-    if (!faltaNaNuvem(erro)) throw erro;
     // Banco que ainda não tem a função: monta pelos vínculos, que são a mesma regra.
-    const perfil = await lerLinha(sessao, 'profissionais', `user_id=eq.${encodeURIComponent(usuario)}`);
+    const perfil = await lerLinha(sessao, 'profissionais', [{ col: 'user_id', op: 'eq', valor: usuario }]);
     if (!perfil) return null;
     if (perfil.is_super_admin === true) {
-      return { ativo: true, clinicas: Object.fromEntries((await lerTudo(sessao, 'clinicas', { select: 'id' })).map((c) => [c.id, ['*']])) };
+      return { ativo: true, clinicas: Object.fromEntries((await lerTudo(sessao, 'clinicas', { campos: 'id' })).map((c) => [c.id, ['*']])) };
     }
-    const vinculos = await lerTudo(sessao, 'profissionais_clinicas', { filtro: `profissional_id=eq.${perfil.id}` });
-    const permissoes = (await lerTudo(sessao, 'permissoes_modulos', { filtro: `profissional_id=eq.${perfil.id}` })).filter((p) => p.pode_acessar === true);
+    const dela = { filtros: [{ col: 'profissional_id', op: 'eq', valor: perfil.id }] };
+    const vinculos = await lerTudo(sessao, 'profissionais_clinicas', dela);
+    const permissoes = (await lerTudo(sessao, 'permissoes_modulos', dela)).filter((p) => p.pode_acessar === true);
     const modulos = (v) => (perfil.nivel_acesso === 'admin' && v.convidado !== true
       ? ['*'] : permissoes.filter((p) => Number(p.clinica_id) === Number(v.clinica_id)).map((p) => p.modulo).sort());
     return { ativo: perfil.ativo !== false, clinicas: Object.fromEntries(vinculos.map((v) => [v.clinica_id, modulos(v)])) };
@@ -1515,8 +1497,6 @@ function criarSync({
 
   return {
     estado: () => ({ ...estado }),
-    /** Diferença para o relógio da nuvem, em milissegundos (positivo = este computador está atrasado). */
-    desvio: () => desvioMs,
     sincronizarAgora,
     trocouDePessoa,
     acessoPronto,

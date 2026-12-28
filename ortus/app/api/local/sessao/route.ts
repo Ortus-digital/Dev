@@ -3,9 +3,6 @@ import { criarVerificadorSenha } from '@/desktop/lib/verificadorSenha.cjs';
 import { lerSessaoLocal, salvarSessaoLocal, type SessaoLocal } from '@/lib/local/ponte';
 import { exigirJanelaLocal } from '@/lib/local/rota';
 
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
-
 function expiraDoToken(token: string): number | undefined {
   const parte = token.split('.')[1];
   if (!parte) return undefined;
@@ -23,12 +20,12 @@ function expiraDoToken(token: string): number | undefined {
  *
  * - `GET` devolve só o necessário para a casca saber que está logado
  *   (nunca tokens).
- * - `POST` grava a sessão do Supabase depois do login online (é o que o
- *   sincronizador vai usar como JWT).
+ * - `POST` grava o login depois de a pessoa entrar com internet: é com ele que
+ *   o sincronizador fala com a nuvem.
  * - `DELETE` limpa (logout).
  *
- * As três exigem a prova de janela: gravar a sessão troca o JWT que o
- * sincronizador usa, e apagar desloga a clínica.
+ * As três exigem a prova de janela: gravar troca o login que o sincronizador
+ * usa, e apagar desloga a clínica.
  */
 export async function GET(req: Request) {
   const fora = exigirJanelaLocal(req);

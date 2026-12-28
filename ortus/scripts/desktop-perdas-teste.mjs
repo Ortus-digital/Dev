@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import {
-  CLINICA, PESSOA, RECUSA_CONSULTA, check, conflitos, criarMaquina, esperar, micros, novaPasta, paciente, pendentes, rodar, textoDeMicros, uuid,
+  CLINICA, PESSOA, RECUSA_CONSULTA, check, conflitos, criarMaquina, esperar, micros, noPassado, novaPasta, paciente, pendentes, rodar, textoDeMicros, uuid,
 } from './desktop-nuvem.mjs';
 
 const require = createRequire(import.meta.url);
@@ -100,8 +100,8 @@ async function recusasSeguidas(nuvem) {
 
   // A pessoa muda de novo com a primeira gravação ainda no ar.
   nuvem.recusar = (tabela, linha) => (linha.telefone === 'A' ? RECUSA_CONSULTA : false);
-  nuvem.aoPedir = (metodo, tabela) => {
-    if (metodo !== 'PATCH' || tabela !== 'pacientes') return;
+  nuvem.aoPedir = (op, tabela) => {
+    if (op !== 'update' || tabela !== 'pacientes') return;
     nuvem.aoPedir = () => {};
     pc.banco.gravar('pacientes', 'update', { telefone: 'B' }, alvo.id);
   };
@@ -157,8 +157,8 @@ async function colunaInteiraNuncaVazia(nuvem) {
       pc.banco.removerRemoto(tabela, linha.id);
       nuvem.foraDoAr = false;
       const enviados = [];
-      nuvem.recusar = (t, l, metodo) => { if (t === tabela && metodo !== 'DELETE') enviados.push(l[coluna]); return false; };
-      if (leitura === 'falha no banco') nuvem.aoPedir = (metodo, t) => { if (metodo === 'GET' && t === tabela) throw Object.assign(new Error('canceling statement due to statement timeout'), { status: 500, code: '57014' }); };
+      nuvem.recusar = (t, l, op) => { if (t === tabela && op !== 'delete') enviados.push(l[coluna]); return false; };
+      if (leitura === 'falha no banco') nuvem.aoPedir = (op, t) => { if (op === 'select' && t === tabela) throw Object.assign(new Error('canceling statement due to statement timeout'), { status: 504, code: '57014' }); };
       await jaJa(pc);
       nuvem.aoPedir = () => {};
       await jaJa(pc);
@@ -178,7 +178,7 @@ async function colunaInteiraNuncaVazia(nuvem) {
   pc.pessoa = BIA;
   pc.banco.gravar('pacientes', 'delete', null, alvo.id);
   nuvem.foraDoAr = false;
-  nuvem.recusar = (tabela, linha, metodo) => metodo === 'DELETE';
+  nuvem.recusar = (tabela, linha, op) => op === 'delete';
   await pc.ciclo();
   await pc.ciclo();
   nuvem.recusar = () => false;
@@ -194,7 +194,7 @@ async function acessoQueVaiEVolta(nuvem) {
   const podeTudo = { ativo: true, clinicas: { [CLINICA]: ['*'], [OUTRA]: ['agenda'] } };
   nuvem.acesso.set(ANA, podeTudo);
   nuvem.enxerga = (quem, tabela, linha) => !nuvem.acesso.has(quem) || linha.clinica_id == null || Number(linha.clinica_id) in nuvem.acesso.get(quem).clinicas;
-  nuvem.recusar = (tabela, linha, metodo, quem) => !nuvem.enxerga(quem, tabela, linha);
+  nuvem.recusar = (tabela, linha, op, quem) => !nuvem.enxerga(quem, tabela, linha);
   await pc.ciclo();
   const tinha = pc.banco.contar('pacientes');
 
@@ -264,10 +264,11 @@ async function gravacaoQueDemora(nuvem) {
   await pc.ciclo();
   const pedidos = nuvem.pedidosDe('pacientes').length;
   const antes = Boolean(pc.banco.obter('pacientes', devolvido.id));
-  // Um minuto depois, pelo relógio da nuvem.
+  // Um minuto depois, pelo relógio da nuvem. Que horas são lá, o computador sabe pela resposta anterior.
   nuvem.adiantada += 61_000;
   await pc.ciclo();
-  check('gravação que demorou a aparecer chega em até um minuto, sem pedir tudo a cada ciclo', !antes && pedidos === 1 && pc.banco.obter('pacientes', devolvido.id)?.nome === 'Devolvido da cópia', json([antes, pedidos]));
+  await pc.ciclo();
+  check('gravação que demorou a aparecer chega em até um minuto, sem pedir tudo a cada ciclo', !antes && pedidos === (nuvem.rotaDeNovidades ? 0 : 1) && pc.banco.obter('pacientes', devolvido.id)?.nome === 'Devolvido da cópia', json([antes, pedidos]));
   check('…e o aviso de exclusão também', !pc.banco.obter('tarefas', tarefa.id));
 
   const outra = nuvem.semear('pacientes', paciente(203, { nome: 'Outra que demorou' }), ha(nuvem, 40));
@@ -375,7 +376,7 @@ async function mesmoCadastro(nuvem) {
   await segundo.ciclo();
   nuvem.foraDoAr = true;
   const faceta = (pc, dados) => pc.banco.gravar('tratamentos_base', 'insert', { clinica_id: CLINICA, nome: 'Faceta', ativo: true, ...dados });
-  const daqui = faceta(segundo, { valor_sugerido: 900 });
+  const daqui = noPassado(2, () => faceta(segundo, { valor_sugerido: 900 }));
   const marcada = segundo.banco.gravar('agendamentos', 'insert', { paciente_id: uuid(1), clinica_id: CLINICA, data_hora: '2027-07-01T12:00:00Z', tratamento_base_id: daqui.id });
   const deLa = faceta(primeiro, { valor_sugerido: 1200, descricao: 'Por dente' });
   nuvem.foraDoAr = false;
@@ -391,7 +392,7 @@ async function mesmoCadastro(nuvem) {
 
   // O envio não chegou, a pessoa completou o cadastro, e no meio outro computador criou o mesmo.
   const lente = segundo.banco.gravar('tratamentos_base', 'insert', { clinica_id: CLINICA, nome: 'Lente', valor_sugerido: 1500 });
-  nuvem.paginaDaRede = { status: 502, metodos: ['POST'] };
+  nuvem.paginaDaRede = { status: 502, ops: ['insert'] };
   await segundo.ciclo();
   nuvem.paginaDaRede = null;
   nuvem.semear('tratamentos_base', { id: 930001, clinica_id: CLINICA, nome: 'Lente', valor_sugerido: 1700, custo_padrao: 400, created_at: ha(nuvem, 5) }, ha(nuvem, 5));
@@ -740,7 +741,7 @@ async function recusadoPorCausaDeOutraLinha(nuvem) {
   nuvem.semear('agendamentos', consulta(9_951, { status: 'faltou', valor: 200, valor_final: 200 }));
   nuvem.semear('orcamentos', { id: uuid(9_650), clinica_id: CLINICA, paciente_id: uuid(1), status: 'em_aberto', valor_total: 200, desconto: 0 });
   nuvem.semear('orcamento_itens', { id: ITEM, clinica_id: CLINICA, orcamento_id: uuid(9_650), procedimento: 'Canal', quantidade: 1, valor_unitario: 200, valor_total: 200, ordem: 0 });
-  nuvem.recusar = (tabela, linha, metodo) => (tabela === 'paciente_debitos' && metodo === 'POST' && linha.agendamento_id ? SEM_VALOR : false);
+  nuvem.recusar = (tabela, linha, op) => (tabela === 'paciente_debitos' && op === 'insert' && linha.agendamento_id ? SEM_VALOR : false);
 
   // Lançada sem internet, e cancelada também sem internet quando a consulta virou falta.
   const pc = criarMaquina(nuvem, 'nasceu-cancelada');
@@ -785,10 +786,10 @@ async function recebimentoDesfeitoEDividido(nuvem) {
   nuvem.semear('paciente_debitos', { id: 9_971, paciente_id: uuid(1), clinica_id: CLINICA, descricao: 'Canal', valor: 450, status: 'pago', data_pagamento: '2026-12-23T12:00:00.000Z', valor_liquido: 450 });
   await pc.ciclo();
   const subiram = [];
-  nuvem.recusar = (tabela, linha, metodo) => {
-    subiram.push(`${metodo} ${linha.status} ${linha.valor}`);
-    const la = nuvem.obter(tabela, metodo === 'POST' ? linha.origem_debito_id : linha.id);
-    const dividiu = metodo === 'POST' ? la.valor_original == null : linha.status === 'pago' && la.status === 'pago' && linha.valor !== la.valor;
+  nuvem.recusar = (tabela, linha, op) => {
+    subiram.push(`${op} ${linha.status} ${linha.valor}`);
+    const la = nuvem.obter(tabela, op === 'insert' ? linha.origem_debito_id : linha.id);
+    const dividiu = op === 'insert' ? la.valor_original == null : linha.status === 'pago' && la.status === 'pago' && linha.valor !== la.valor;
     return dividiu ? { status: 400, code: 'P0001', hint: 'valor_mudou', message: 'O valor em aberto deste débito mudou em outra tela.' } : false;
   };
   const debito = (dados) => pc.banco.gravar('paciente_debitos', 'update', dados, 9_971);
@@ -798,7 +799,7 @@ async function recebimentoDesfeitoEDividido(nuvem) {
   debito({ status: 'pago', data_pagamento: '2026-12-24T12:01:00.000Z', valor_liquido: 225 });
   await pc.ciclo();
   const primeira = nuvem.obter('paciente_debitos', 9_971);
-  check('recebimento desfeito, parcelado e recebido de novo sem internet: o que foi desfeito sobe antes, e nada volta para decidir', igual(subiram, ['PATCH pendente 450', 'PATCH pago 225', 'POST pendente 225']) && primeira.valor === 225 && primeira.valor_original === 450 && primeira.estorno_motivo === 'era parcelado' && nuvem.obter('paciente_debitos', segunda.id)?.valor === 225 && !conflitos(pc).length && !pendentes(pc), json([subiram, conflitos(pc).map((c) => c.motivo)]));
+  check('recebimento desfeito, parcelado e recebido de novo sem internet: o que foi desfeito sobe antes, e nada volta para decidir', igual(subiram, ['update pendente 450', 'update pago 225', 'insert pendente 225']) && primeira.valor === 225 && primeira.valor_original === 450 && primeira.estorno_motivo === 'era parcelado' && nuvem.obter('paciente_debitos', segunda.id)?.valor === 225 && !conflitos(pc).length && !pendentes(pc), json([subiram, conflitos(pc).map((c) => c.motivo)]));
 
   // Recebido e desfeito sem nunca ter subido: para a nuvem ele continuou em aberto.
   subiram.length = 0;
@@ -813,7 +814,7 @@ async function recebimentoDesfeitoEDividido(nuvem) {
   subiram.length = 0;
   for (const dados of [{ valor: 225, valor_original: 450, parcela: 1, parcelas: 2 }, { status: 'pago', valor_liquido: 220 }, { status: 'pendente', valor_liquido: null, estorno_motivo: 'forma errada' }, { status: 'pago', valor_liquido: 225 }]) pc.banco.gravar('paciente_debitos', 'update', dados, 9_972);
   await pc.ciclo();
-  check('dividido, recebido, desfeito e recebido de novo antes de subir: vai numa gravação só, já recebido', igual(subiram, ['PATCH pago 225']) && nuvem.obter('paciente_debitos', 9_972).valor_liquido === 225 && !conflitos(pc).length && !pendentes(pc), json([subiram, conflitos(pc).map((c) => c.motivo)]));
+  check('dividido, recebido, desfeito e recebido de novo antes de subir: vai numa gravação só, já recebido', igual(subiram, ['update pago 225']) && nuvem.obter('paciente_debitos', 9_972).valor_liquido === 225 && !conflitos(pc).length && !pendentes(pc), json([subiram, conflitos(pc).map((c) => c.motivo)]));
 
   // Uma parte criada aqui, desfeita e parcelada à parte: nasce inteira, como o débito de onde saiu a conhece, e só depois se divide.
   nuvem.semear('paciente_debitos', { id: 9_975, paciente_id: uuid(1), clinica_id: CLINICA, descricao: 'Coroa', valor: 130, valor_original: 330, status: 'pendente' });
@@ -823,7 +824,7 @@ async function recebimentoDesfeitoEDividido(nuvem) {
   pc.banco.gravar('paciente_debitos', 'update', { status: 'pendente', estorno_motivo: 'cliente errado' }, solta.id);
   pc.banco.gravar('paciente_debitos', 'update', { valor: 50, valor_original: 200, parcela: 1, parcelas: 4 }, solta.id);
   await pc.ciclo();
-  check('parte recebida, desfeita e parcelada antes de subir: nasce inteira, e a divisão dela vai em seguida', igual(subiram, ['POST pendente 200', 'PATCH pendente 50']) && nuvem.obter('paciente_debitos', solta.id)?.parcelas === 4 && !conflitos(pc).length && !pendentes(pc), json([subiram, conflitos(pc).map((c) => c.motivo)]));
+  check('parte recebida, desfeita e parcelada antes de subir: nasce inteira, e a divisão dela vai em seguida', igual(subiram, ['insert pendente 200', 'update pendente 50']) && nuvem.obter('paciente_debitos', solta.id)?.parcelas === 4 && !conflitos(pc).length && !pendentes(pc), json([subiram, conflitos(pc).map((c) => c.motivo)]));
 
   // O débito continua quando o tratamento dele é excluído, e recebido em parte antes de a exclusão subir não nasce apontando para ele.
   nuvem.recusar = () => false;
@@ -909,7 +910,7 @@ async function mesmoNumero(nuvem) {
     await arrependida.ciclo();
     const minhaExcluida = marcar(arrependida, { id: chegou ? undefined : NUMERO, procedimento: 'Arrependida' });
     if (chegou) nuvem.perderRespostaDoProximoEnvio = true;
-    else nuvem.paginaDaRede = { status: 502, metodos: ['POST'] };
+    else nuvem.paginaDaRede = { status: 502, ops: ['insert'] };
     await arrependida.ciclo();
     nuvem.paginaDaRede = null;
     const naNuvem = Boolean(nuvem.obter('agendamentos', minhaExcluida.id));
@@ -961,14 +962,14 @@ async function mesmoNumero(nuvem) {
 async function ordemEVaiEVolta(nuvem) {
   const pc = criarMaquina(nuvem, 'ordem');
   await pc.ciclo();
-  const escritas = () => nuvem.pedidos.filter((p) => p.metodo !== 'GET' && !p.tabela.startsWith('rpc/')).map((p) => `${p.metodo} ${p.tabela}`);
+  const escritas = () => nuvem.escritas().map((p) => `${p.op} ${p.tabela}`);
   /** O banco: orçamento aprovado só volta a recusado, e os itens dele não mudam. */
-  nuvem.recusar = (tabela, linha, metodo) => {
+  nuvem.recusar = (tabela, linha, op) => {
     const recusa = { status: 400, code: 'P0001', hint: 'orcamento_aprovado', message: 'Este orçamento já foi aprovado em outra tela. Atualize antes de mudar.' };
     const la = nuvem.obter('orcamentos', tabela === 'orcamentos' ? linha.id : linha.orcamento_id);
     if (la?.status !== 'aprovado') return false;
     if (tabela === 'orcamento_itens') return recusa;
-    return tabela === 'orcamentos' && (metodo === 'DELETE' || !['aprovado', 'recusado'].includes(linha.status) || linha.valor_total !== la.valor_total) ? recusa : false;
+    return tabela === 'orcamentos' && (op === 'delete' || !['aprovado', 'recusado'].includes(linha.status) || linha.valor_total !== la.valor_total) ? recusa : false;
   };
   nuvem.vinculos = { orcamento_itens: { orcamento_id: 'orcamentos', tratamento_id: 'paciente_tratamentos' }, paciente_tratamentos: { orcamento_id: 'orcamentos' }, paciente_debitos: { orcamento_id: 'orcamentos', tratamento_id: 'paciente_tratamentos', agendamento_id: 'agendamentos' } };
 
@@ -983,7 +984,7 @@ async function ordemEVaiEVolta(nuvem) {
   nuvem.pedidos.length = 0;
   await pc.ciclo();
   const ordem = escritas();
-  check('orçamento feito e aprovado sem internet: sobe em aberto, depois os itens e a cobrança, e a aprovação no fim', igual(ordem, ['POST orcamentos', 'POST paciente_tratamentos', 'POST orcamento_itens', 'POST paciente_debitos', 'PATCH orcamentos']) && nuvem.obter('orcamentos', novo.id).status === 'aprovado' && !conflitos(pc).length, json(ordem));
+  check('orçamento feito e aprovado sem internet: sobe em aberto, depois os itens e a cobrança, e a aprovação no fim', igual(ordem, ['insert orcamentos', 'insert paciente_tratamentos', 'insert orcamento_itens', 'insert paciente_debitos', 'update orcamentos']) && nuvem.obter('orcamentos', novo.id).status === 'aprovado' && !conflitos(pc).length, json(ordem));
 
   nuvem.foraDoAr = true;
   mudar({ status: 'recusado' });
@@ -1035,19 +1036,19 @@ async function ordemEVaiEVolta(nuvem) {
   // Recebimento desfeito e a mesma conta recebida em parte. A internet cai no meio do envio: o que já estava na fila não
   // perde a vez, senão a parte chegaria com a conta ainda recebida.
   nuvem.vinculos = {};
-  nuvem.recusar = (tabela, linha, metodo) => tabela === 'paciente_debitos' && metodo === 'POST' && nuvem.obter('paciente_debitos', linha.origem_debito_id)?.status === 'pago'
+  nuvem.recusar = (tabela, linha, op) => tabela === 'paciente_debitos' && op === 'insert' && nuvem.obter('paciente_debitos', linha.origem_debito_id)?.status === 'pago'
     && { status: 400, code: 'P0001', hint: 'debito_fechado', message: 'Esta conta já foi recebida em outra tela.' };
   nuvem.semear('paciente_debitos', { id: 820, paciente_id: uuid(1), clinica_id: CLINICA, valor: 100, status: 'pago', created_at: '2026-12-01T10:00:00+00:00' });
   await jaJa(pc);
   pc.banco.gravar('paciente_debitos', 'update', { status: 'pendente' }, 820);
   const recebida = pc.banco.gravar('paciente_debitos', 'insert', { paciente_id: uuid(1), clinica_id: CLINICA, valor: 40, status: 'pago', origem_debito_id: 820 });
   pc.banco.gravar('paciente_debitos', 'update', { valor: 60, valor_original: 100 }, 820);
-  nuvem.paginaDaRede = { status: 502, metodos: ['PATCH', 'POST'] };
+  nuvem.paginaDaRede = { status: 502, ops: ['update', 'insert'] };
   await jaJa(pc);
   nuvem.paginaDaRede = null;
   nuvem.pedidos.length = 0;
   await jaJa(pc);
-  check('a internet cai no meio do envio: na volta, cada gravação sobe na ordem em que foi feita', igual(escritas(), ['PATCH paciente_debitos', 'PATCH paciente_debitos', 'POST paciente_debitos']) && nuvem.obter('paciente_debitos', recebida.id)?.valor === 40 && !conflitos(pc).length && !pendentes(pc), json([escritas(), conflitos(pc).map((c) => [c.tabela, c.frase])]));
+  check('a internet cai no meio do envio: na volta, cada gravação sobe na ordem em que foi feita', igual(escritas(), ['update paciente_debitos', 'update paciente_debitos', 'insert paciente_debitos']) && nuvem.obter('paciente_debitos', recebida.id)?.valor === 40 && !conflitos(pc).length && !pendentes(pc), json([escritas(), conflitos(pc).map((c) => [c.tabela, c.frase])]));
   nuvem.recusar = () => false;
 
   // A nuvem recusa a consulta, e a pessoa a descarta: a cobrança que apontava para ela não fica presa.
@@ -1115,7 +1116,7 @@ async function ordemEVaiEVolta(nuvem) {
   pc.banco.gravar('comissoes_lancamentos', 'update', { status: 'pago' }, uuid(620));
   nuvem.pedidos.length = 0;
   await jaJa(pc);
-  check('a comissão paga sobe antes do recebimento que a gerou', escritas()[0] === 'PATCH comissoes_lancamentos', json(escritas()));
+  check('a comissão paga sobe antes do recebimento que a gerou', escritas()[0] === 'update comissoes_lancamentos', json(escritas()));
 }
 
 /** Um computador, várias pessoas da mesma clínica: cada uma lê o que leria no site. */
@@ -1166,8 +1167,8 @@ async function dadosDaEquipe(nuvem) {
   await pc.ciclo();
   pc.banco.gravar('profissionais', 'update', { cargo: 'Ortodontista' }, 82);
   await jaJa(pc);
-  const pedidos = nuvem.pedidosDe('profissionais').map((p) => decodeURIComponent(new URLSearchParams(p.busca).get('select') || '*'));
-  check('toda leitura e gravação da equipe diz as colunas, e nenhuma é pessoal', pedidos.length > 1 && pedidos.every((s) => s !== '*' && !pessoais.some((c) => s.split(',').includes(c))), json([...new Set(pedidos)]));
+  const pedidos = nuvem.pedidosDe('profissionais').map((p) => p.campos ?? '*');
+  check('toda leitura e gravação da equipe diz as colunas, e nenhuma é pessoal', pedidos.length > 1 && pedidos.every((s) => s !== '*' && !pessoais.some((c) => s.split(', ').includes(c))), json([...new Set(pedidos)]));
   check('…e a pessoa continua mudando o próprio cadastro', nuvem.obter('profissionais', 82).cargo === 'Ortodontista' && nuvem.obter('profissionais', 82).cpf === eu.cpf);
   pc.banco.fechar();
   const bruto = fs.readFileSync(arquivo);

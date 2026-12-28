@@ -18,8 +18,8 @@ const RAIZ = path.dirname(fileURLToPath(import.meta.url));
 
 carregarEnvLocal();
 
-// SQLite da clínica (desktop) ou Supabase com service role (nuvem). Escolhido
-// por ORTUS_LOCAL_DB, que o Electron injeta no processo filho.
+// SQLite da clínica (aplicativo de computador) ou o Postgres do Ortus (servidor).
+// Escolhido por ORTUS_LOCAL_DB, que o Electron injeta no processo filho.
 const repositorio = criarRepositorio();
 const AGENDADOR_ATIVO = repositorio.agendadorAtivo;
 
@@ -57,7 +57,7 @@ if (!AGENDADOR_ATIVO) {
   if (repositorio.modalidade === 'local') {
     console.warn('ORTUS_LOCAL_DB=1 sem ORTUS_DB_URL e ORTUS_DB_SEGREDO: mensagens automáticas e agendadas ficam desligadas.');
   } else {
-    console.warn('Sem NEXT_PUBLIC_SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY: mensagens automáticas e agendadas ficam desligadas.');
+    console.warn('Sem DATABASE_URL: mensagens automáticas e agendadas ficam desligadas.');
   }
 }
 
@@ -1511,7 +1511,7 @@ servidor.listen(PORTA, HOST, () => {
   }
   if (AGENDADOR_ATIVO) {
     void repositorio.verificar().catch((err) => {
-      console.warn(`Banco ${repositorio.modalidade === 'local' ? 'local' : 'da nuvem'} indisponível:`, paraLog(err));
+      console.warn(`Banco ${repositorio.modalidade === 'local' ? 'local' : 'do servidor'} indisponível:`, paraLog(err));
     });
   }
   void restaurarSessoesSalvas().catch((err) => {
