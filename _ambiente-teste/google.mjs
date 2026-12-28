@@ -34,6 +34,8 @@ export function criarGoogleFalso({ base }) {
   const semAgenda = new Set();
   const config = { falhar: false, porPagina: 250 };
   const FUSO = 'America/Sao_Paulo';
+  // Com a hora no nome: o banco lembra dos eventos de antes de este serviço reiniciar.
+  const desta = Date.now().toString(36);
   let seq = 0;
 
   const agora = () => new Date().toISOString();
@@ -53,7 +55,7 @@ export function criarGoogleFalso({ base }) {
   };
   const escapar = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-  function evento(email, dados, id = `evt${++seq}`) {
+  function evento(email, dados, id = `evt${desta}${++seq}`) {
     const e = {
       id,
       status: 'confirmed',

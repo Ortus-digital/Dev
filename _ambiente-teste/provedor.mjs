@@ -23,8 +23,10 @@ export function criarProvedorFalso({ base, segredo = 'segredo-do-webhook-local',
   const avisos = [];
   const NORMAL = { webhook: true, assinatura: 'certa', recusarPreferencia: false, fora: false, token, pagina: true, demora: 0, avisarEm: null };
   const config = { ...NORMAL };
-  let seq = 91000000;
-  let seqAviso = 5000;
+  // Começa pela hora: isto recomeça a cada publicação do develop e do staging, mas o banco deles continua, e um pagamento com o
+  // número de outro seria recusado.
+  let seq = Math.floor(Date.now() / 1000) * 100;
+  let seqAviso = seq;
 
   const agora = () => new Date().toISOString();
   const autorizado = (req) => String(req.headers.authorization || '') === `Bearer ${config.token}`;
