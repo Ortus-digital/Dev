@@ -4,7 +4,7 @@
 #   sudo bash publicar.sh <sistema>                       a versão mais nova do `main`
 #   sudo bash publicar.sh <sistema> --versao=<commit>     uma versão certa
 #   sudo bash publicar.sh <sistema> --pacote=<arquivo> --versao=<nome>   um .tar.gz com `ortus/` e `_ambiente-teste/`
-#   sudo bash publicar.sh <sistema> --so-nginx            só o Nginx da versão que já está no ar (depois de tirar o certificado)
+#   sudo bash publicar.sh <sistema> --so-nginx            só o Nginx, refeito com o modelo da versão que está no ar
 #
 # <sistema> é um arquivo de deploy/sistemas: `ortus` (o oficial) ou `ortus-demo` (a demonstração).
 #
@@ -193,19 +193,29 @@ trocar() {
 }
 
 # ------------------------------------------------------------------ 7
-frente() {
+preencher_nginx() {
+  preencher "$MODELOS/nginx.conf"
+  [[ "$DEMONSTRACAO" != 1 ]] || preencher "$NOVA/_ambiente-teste/vps/nginx-mentira.conf"
+}
+
+frente() { # `refazer` = escreve de novo, mesmo que já exista
   passo "Nginx"
-  local conf="/etc/nginx/sites-available/$S"
-  if [[ -e "$conf" ]]; then echo "$conf já existe: não mexo"; return; fi
+  local conf="/etc/nginx/sites-available/$S" anterior=""
+  if [[ -e "$conf" && "${1:-}" != refazer ]]; then
+    # Só quando o modelo muda é que alguém precisa olhar: pode haver ajuste feito à mão no que está lá.
+    preencher_nginx | cmp -s - "$conf" || echo "$conf não é igual ao modelo desta versão. Para refazer: publicar.sh $S --so-nginx"
+    return
+  fi
   [[ -e "/etc/letsencrypt/live/$DOMINIO/fullchain.pem" ]] || { echo "falta o certificado de $DOMINIO: sudo certbot certonly --webroot -w /var/www/html -d $DOMINIO. Depois rode de novo com --so-nginx."; return; }
-  preencher "$MODELOS/nginx.conf" > "$conf"
-  [[ "$DEMONSTRACAO" == 1 ]] && preencher "$NOVA/_ambiente-teste/vps/nginx-mentira.conf" >> "$conf"
+  if [[ -e "$conf" ]]; then anterior="$conf.anterior"; cp -a "$conf" "$anterior"; fi
+  preencher_nginx > "$conf"
   ln -sfn "$conf" "/etc/nginx/sites-enabled/$S"
   # Nunca deixar os outros sites da máquina com o Nginx quebrado.
   if ! nginx -t 2>/dev/null; then
     nginx -t 2>&1 | tail -4 >&2 || true
-    rm -f "/etc/nginx/sites-enabled/$S"; mv "$conf" "$conf.recusada"
-    morrer "o Nginx recusou a configuração, que foi retirada (ficou em $conf.recusada). Os outros sites seguem como estavam"
+    mv "$conf" "$conf.recusada"
+    if [[ -n "$anterior" ]]; then mv "$anterior" "$conf"; else rm -f "/etc/nginx/sites-enabled/$S"; fi
+    morrer "o Nginx recusou a configuração, que foi retirada (ficou em $conf.recusada). Este site e os outros seguem como estavam"
   fi
   systemctl reload nginx
 }
@@ -221,7 +231,7 @@ arrumar() {
 if [[ "$SO_NGINX" == 1 ]]; then
   NOVA="$(readlink -f "$RAIZ/atual")"; MODELOS="$NOVA/ortus/deploy/modelos"
   [[ -d "$MODELOS" ]] || morrer "não há versão de $S no ar"
-  frente; exit 0
+  frente refazer; exit 0
 fi
 
 preparar

@@ -31,7 +31,8 @@ sudo bash /opt/ortus/atual/ortus/deploy/publicar.sh ortus             # depois n
 
 Baixa o `main`, compila, tira uma cópia do banco, aplica as migrations que faltam, sobe a versão nova à parte para ver se
 funciona e só então troca, em segundos. Se ela não responder, volta sozinho para a anterior. Uma versão certa: `--versao=<commit>`. Mudou só uma variável do
-`site.env`? Publique a mesma versão de novo (as da API pedem só `sudo systemctl restart ortus-api`).
+`site.env`? Publique a mesma versão de novo (as da API pedem só `sudo systemctl restart ortus-api`). O Nginx não é refeito
+sozinho: quando o modelo muda, a publicação avisa, e `--so-nginx` refaz (o arquivo de antes fica ao lado, com `.anterior`).
 
 **A primeira vez** numa máquina nova: instale Node 22, Postgres 16, Nginx e Certbot; aponte o domínio para ela; tire o
 certificado (`sudo certbot certonly --webroot -w /var/www/html -d <domínio>`); ponha o domínio e as portas em

@@ -64,6 +64,10 @@ async function fora() {
   const fechada = await fetch(`${API}/caixa?para=ana.admin@maissorriso.test`).then((x) => x.text());
   ok('caixa de conta de exemplo fica fechada', /caixa dela fica fechada/.test(fechada));
 
+  // Um redirecionamento no caminho transformaria o POST em GET, e nenhum arquivo subiria.
+  const envio = await fetch(`${SITE}/api/armazenamento`, { method: 'POST', headers: json, body: '{}', redirect: 'manual' });
+  ok('o pedido de envio de arquivo chega à API como foi feito', envio.status === 401, String(envio.status));
+
   // Google Agenda: só o consentimento é público; token, agenda e controles de teste, não.
   ok('rotina rápida sem o segredo: 401', (await fetch(`${SITE}/api/rotinas/rapida`)).status === 401);
   const consentimento = await fetch(`${API}/google/o/oauth2/v2/auth?client_id=teste-ortus&redirect_uri=${encodeURIComponent(`${SITE}/api/google/retorno`)}&state=x`);
