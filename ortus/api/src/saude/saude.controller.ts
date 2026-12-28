@@ -4,8 +4,6 @@ import { SoAgendador } from '../comum/agendador';
 import { Aberta } from '../login/pessoa';
 import { versao } from './maquina';
 import { VigiaService, type RespostaVigia, type SaudePublica } from './vigia.service';
-import { portaDoGateway } from '@/lib/whatsappGateway';
-import { diagnosticarGateway } from '../whatsapp/processo';
 
 @Controller('saude')
 export class SaudeController {
@@ -36,13 +34,6 @@ export class SaudeController {
     if (await this.vigia.viva()) return { ok: true, versao: versao() };
     res.status(503);
     return { ok: false };
-  }
-
-  /** Diagnóstico do navegador do WhatsApp (temporário, para saber por que o Chrome não abre no servidor). */
-  @Aberta()
-  @Get('navegador')
-  async navegador(): Promise<unknown> {
-    return diagnosticarGateway(portaDoGateway());
   }
 
   /**

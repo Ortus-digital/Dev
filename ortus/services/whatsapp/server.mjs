@@ -346,7 +346,6 @@ async function diagnosticarNavegador() {
     const puppeteer = require('puppeteer');
     const combinacoes = [
       ['base', ARGS_CHROME_BASE],
-      ['sem-no-zygote', ARGS_CHROME_BASE.filter((a) => a !== '--no-zygote')],
       ['single-process', [...ARGS_CHROME_BASE, '--single-process']],
     ];
     for (const [nome, args] of combinacoes) {
@@ -615,7 +614,7 @@ async function abrirNavegador(sessao, anterior) {
     puppeteer: {
       headless: true,
       executablePath: CHROME,
-      args: [...ARGS_CHROME_BASE, '--no-zygote'],
+      args: ARGS_CHROME_BASE,
     },
   });
   sessao.client = client;

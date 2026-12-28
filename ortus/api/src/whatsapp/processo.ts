@@ -160,18 +160,3 @@ export async function garantirServico(porta: number): Promise<MotivoFalha | null
   return subida;
 }
 
-
-/** Diagnóstico do navegador do gateway (GET /api/saude/navegador): sobe o serviço e pergunta o que o Chrome respondeu. */
-export async function diagnosticarGateway(porta: number): Promise<unknown> {
-  const impedimento = await garantirServico(porta);
-  if (impedimento) return { ok: false, impedimento };
-  try {
-    const resposta = await fetch(`http://127.0.0.1:${porta}/diagnostico`, {
-      headers: { 'x-ortus-whatsapp-secret': process.env.WHATSAPP_GATEWAY_SECRET || '' },
-      signal: AbortSignal.timeout(180_000),
-    });
-    return await resposta.json();
-  } catch (erro) {
-    return { ok: false, erro: erro instanceof Error ? erro.message : String(erro) };
-  }
-}
