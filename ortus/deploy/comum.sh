@@ -90,9 +90,14 @@ responde() { # porta, versão
   curl -fsS --max-time 8 "http://127.0.0.1:$1/api/saude/viva" 2>/dev/null | grep -F "+${2%%.*}\"" > /dev/null
 }
 
+# Depois de várias falhas seguidas o systemd espera até 2 minutos para tentar de novo (modelos/api.service), e reiniciar à mão não
+# zera essa conta. Isto zera: uma tentativa nova começa sem o castigo da anterior.
+zerar_espera() { systemctl reset-failed "$S-api" "$S-site" 2>/dev/null || true; }
+
 # Reinicia e confere que quem responde é a versão pedida: se o systemd recusasse a unidade, o processo velho seguiria
 # respondendo na mesma porta.
 ligar() { # versão
+  zerar_espera
   if [[ "$EXEMPLO" == 1 ]]; then systemctl restart "$S-mentira" && no_ar "http://127.0.0.1:$PORTA_MENTIRA/caixa" 20 || return 1; fi
   systemctl restart "$S-api" || return 1
   no_ar "http://127.0.0.1:$PORTA_API/api/saude/viva" 40 && responde "$PORTA_API" "$1" || return 1
@@ -112,7 +117,7 @@ por_no_ar() { # pasta da versão
 
 # Nem a nova nem a de antes responderam: o defeito não é da versão (o banco caiu, faltou memória). A de antes já funcionou, então
 # fica tentando subir, com intervalos cada vez maiores (modelos/site.service), e volta sozinha quando o resto voltar.
-insistir() { systemctl restart "$S-api" "$S-site" 2>/dev/null || true; }
+insistir() { zerar_espera; systemctl restart "$S-api" "$S-site" 2>/dev/null || true; }
 # Sem versão anterior não há por que tentar: seria gastar a máquina dos outros sistemas.
 desligar() { systemctl stop "$S-site" "$S-api" 2>/dev/null || true; }
 
