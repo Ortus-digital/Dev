@@ -26,11 +26,11 @@ const PORTA = Number(process.env.PORTA || 54321);
 const PORTA_API = Number(process.env.PORTA_API || 3510);
 const BANCO = process.env.BANCO || 'ortus';
 const SEM_API = process.env.SEM_API === '1';
-// Endereço que sai nos links (e-mail, tela de pagamento). Na demonstração
-// pública é o https do proxy; o servidor continua escutando só em 127.0.0.1.
+// Endereço que sai nos links (e-mail, tela de pagamento). Nos ambientes publicados
+// (develop, staging) é o https do proxy; o servidor continua escutando só em 127.0.0.1.
 const BASE = (process.env.BASE_PUBLICA || `http://127.0.0.1:${PORTA}`).replace(/\/$/, '');
-// Demonstração pública (DEMO_PUBLICA=1): sem SQL aberto nem controles de teste,
-// caixa de e-mails só para leitura, memória com teto. O banco e a API dela são outros serviços da VM.
+// Ambiente publicado (DEMO_PUBLICA=1): sem SQL aberto nem controles de teste,
+// caixa de e-mails só para leitura, memória com teto. O banco e a API dele são outros serviços da VM.
 const DEMO = process.env.DEMO_PUBLICA === '1';
 if (DEMO) {
   const faltam = ['S3_CHAVE_DEMO', 'S3_SEGREDO_DEMO'].filter((v) => !String(process.env[v] || '').trim());
@@ -291,7 +291,7 @@ async function utilitarios(req, res, url, corpo) {
 }
 
 // ---------------------------------------------------------------------------
-// Caixa de e-mails da demonstração (só leitura, por endereço)
+// Caixa de e-mails dos ambientes publicados (só leitura, por endereço)
 // ---------------------------------------------------------------------------
 const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -324,7 +324,7 @@ ${corpo}
 </article>`;
   }).join('\n');
   const pagina = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow"><title>Caixa de e-mails · demonstração do Ortus</title>
+<meta name="robots" content="noindex,nofollow"><title>Caixa de e-mails · Ortus de teste</title>
 <style>
 :root{color-scheme:light;--borda:#e5e5e5;--texto:#171717;--fraco:#737373}
 *{box-sizing:border-box}body{margin:0;background:#fafafa;color:var(--texto);font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
@@ -343,11 +343,11 @@ pre{white-space:pre-wrap;font:13px/1.5 ui-monospace,monospace;margin:0}
 .vazio{color:var(--fraco);border:1px dashed var(--borda);border-radius:8px;padding:20px;text-align:center}
 </style></head><body><main>
 <h1>Caixa de e-mails</h1>
-<p class="aviso">Demonstração do Ortus: nenhum e-mail sai daqui para a internet. Os e-mails de acesso, convite e senha param nesta caixa. Quem souber o endereço vê as mensagens, então use só endereços de teste. Tudo volta ao começo quando a demonstração reinicia.</p>
+<p class="aviso">Ambiente de teste do Ortus: nenhum e-mail sai daqui para a internet. Os e-mails de acesso, convite e senha param nesta caixa. Quem souber o endereço vê as mensagens, então use só endereços de teste. A caixa esvazia a cada publicação.</p>
 <form method="get" action="/caixa"><label for="para">E-mail do destinatário</label>
 <input id="para" name="para" type="email" required placeholder="nome@exemplo.test" value="${esc(para)}"><button type="submit">Abrir caixa</button></form>
-<p class="exemplos">Para ver um e-mail chegando: assine um plano na demonstração com um endereço inventado (ex.: voce@exemplo.test), pague na tela de teste e abra a caixa desse endereço aqui.</p>
-${exemplo ? `<p class="vazio">${esc(para)} é uma conta de exemplo: a caixa dela fica fechada na demonstração.</p>` : para ? (cartoes || `<p class="vazio">Nenhum e-mail para ${esc(para)} até agora.</p>`) : ''}
+<p class="exemplos">Para ver um e-mail chegando: assine um plano por aqui com um endereço inventado (ex.: voce@exemplo.test), pague na tela de teste e abra a caixa desse endereço.</p>
+${exemplo ? `<p class="vazio">${esc(para)} é uma conta de exemplo: a caixa dela fica fechada.</p>` : para ? (cartoes || `<p class="vazio">Nenhum e-mail para ${esc(para)} até agora.</p>`) : ''}
 </main></body></html>`;
   res.writeHead(200, {
     'content-type': 'text/html; charset=utf-8',

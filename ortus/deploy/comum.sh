@@ -1,32 +1,57 @@
-# O que publicar.sh, voltar.sh e comando.sh têm em comum. Não roda sozinho: quem chama já definiu S (o sistema) e DEPLOY
-# (esta pasta).
+# O que os programas desta pasta têm em comum. Não roda sozinho: quem chama já definiu S (o sistema) e DEPLOY (esta pasta).
+#
+# Regra da casa: esta pasta roda como root, numa máquina dividida com outros sistemas, e um push publica sozinho. Por isso o
+# root só executa o que está em /opt/ortus-esteira/deploy, que muda quando alguém da máquina manda (esteira/atualizar.sh). O
+# código que chega pelas branches é extraído, compilado e posto no ar por usuários que não podem nada fora do lugar deles.
 
 [[ "$S" =~ ^[a-z][a-z-]*$ && -f "$DEPLOY/sistemas/$S.conf" ]] || { echo "não conheço o sistema \"$S\"" >&2; exit 2; }
 [[ $EUID -eq 0 ]] || { echo "rode com sudo" >&2; exit 2; }
-DEMONSTRACAO=0; OUTROS_DOMINIOS=""
+ESTEIRA="${ESTEIRA:-/opt/ortus-esteira}"
+REPOSITORIO="${REPOSITORIO:-https://github.com/Ortus-digital/Dev.git}"
+OUTROS_DOMINIOS=""; PROVISORIO=""; PORTA_MENTIRA=""; EXEMPLO=0; GUARDAR=3
 # shellcheck disable=SC1090
 source "$DEPLOY/sistemas/$S.conf"
 RAIZ=/opt/$S; ETC=/etc/$S; DADOS=/var/lib/$S; NOME="${S//-/_}"; MODELOS="$DEPLOY/modelos"
+VERSOES="$ESTEIRA/versoes"; REPO="$ESTEIRA/repo.git"
+# O endereço definitivo vale quando já tem certificado. Até lá, o provisório.
+tem_certificado() { [[ -e "/etc/letsencrypt/live/$1/fullchain.pem" ]]; }
+DEFINITIVO="$DOMINIO"
+[[ -z "$PROVISORIO" ]] || tem_certificado "$DEFINITIVO" || DOMINIO="$PROVISORIO"
 
 passo() { printf '\n== %s\n' "$*"; }
 morrer() { echo "PAREI: $*" >&2; exit 1; }
+# Vale para a esteira e para quem está no terminal. Publicar é um por vez na máquina; voltar uma versão não compila nada, e só
+# espera o que estiver em andamento no próprio ambiente.
+travar() { local fd; exec {fd}> "/run/ortus-$1.trava"; flock -n "$fd" || { echo "esperando $2 terminar"; flock "$fd"; }; }
+uma_por_vez() { travar publicar "outra publicação"; }
+so_neste() { travar "ambiente-$S" "o que está em andamento em $S"; }
+variavel() { grep -E "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2- || true; }
 
-# Um modelo com os nomes deste sistema no lugar dos @…@.
+# As últimas palavras de uma unidade que não subiu, para o registro. O --sync espera o que ela acabou de escrever.
+queixa() { local u=(); for x in "$@"; do u+=(-u "$x"); done; journalctl --sync; journalctl "${u[@]}" -n 25 --no-pager -o cat | cut -c1-300 >&2; }
+
+# Um modelo com os nomes deste sistema no lugar dos @…@. PASTA é a da versão.
 preencher() {
-  local trancas cabecalhos=""; trancas="$(cat "$MODELOS/trancas.txt")"
-  # Dado inventado não é para aparecer em busca.
-  [[ "$DEMONSTRACAO" == 1 ]] && cabecalhos='add_header X-Robots-Tag "noindex, nofollow" always;'
-  sed -e "s|@SISTEMA@|$S|g; s|@NOME@|$NOME|g; s|@DOMINIO@|$DOMINIO|g; s|@DOMINIOS@|$DOMINIO${OUTROS_DOMINIOS:+ $OUTROS_DOMINIOS}|g; s|@PORTA_SITE@|$PORTA_SITE|g; s|@PORTA_API@|$PORTA_API|g; s|@BANCO@|$BANCO|g; s|@CABECALHOS@|$cabecalhos|g; s|@PORTA_MENTIRA@|${PORTA_MENTIRA:-}|g; s|@DOMINIO_MENTIRA@|${DOMINIO_MENTIRA:-}|g" "$1" \
-    | awk -v t="$trancas" '$0 == "@TRANCAS@" { print t; next } { print }'
+  local trancas cabecalhos="" exemplo="" peso=100; trancas="$(cat "$MODELOS/trancas.txt")"
+  if [[ "$EXEMPLO" == 1 ]]; then
+    # Dado inventado não é para aparecer em busca, e ambiente de teste cede a vez à produção.
+    cabecalhos='add_header X-Robots-Tag "noindex, nofollow" always;'; peso=30
+    exemplo="$(sed "s|@PORTA_MENTIRA@|$PORTA_MENTIRA|g" "$MODELOS/nginx-exemplo.txt")"
+  fi
+  sed -e "s|@SISTEMA@|$S|g; s|@NOME@|$NOME|g; s|@DOMINIO@|$DOMINIO|g; s|@DOMINIOS@|$DOMINIO${OUTROS_DOMINIOS:+ $OUTROS_DOMINIOS}|g; s|@PORTA_SITE@|$PORTA_SITE|g; s|@PORTA_API@|$PORTA_API|g; s|@BANCO@|$BANCO|g; s|@CABECALHOS@|$cabecalhos|g; s|@PASTA@|${PASTA:-}|g; s|@DEPLOY@|$ESTEIRA/deploy|g; s|@PESO@|$peso|g" "$1" \
+    | awk -v t="$trancas" -v e="$exemplo" '$0 == "@TRANCAS@" { print t; next } $0 == "@EXEMPLO@" { if (e != "") print e; next } { print }'
 }
 
+# As mesmas trancas dos serviços, para o que roda fora deles com código de uma versão.
+mapfile -t TRANCAS < <(sed -n 's/^[A-Z][A-Za-z]*=.*/--property=&/p' "$MODELOS/trancas.txt")
 # Um comando avulso, com as variáveis dos arquivos pedidos, num usuário que só existe enquanto ele roda.
 avulso() { # pasta, "arquivo de variáveis arquivo…", comando…
   local pasta="$1" e variaveis=(); for e in $2; do variaveis+=(-p "EnvironmentFile=$e"); done; shift 2
-  systemd-run --quiet --pipe --wait --collect -p "${QUEM:-DynamicUser=yes}" -p WorkingDirectory="$pasta" "${variaveis[@]}" "$@"
+  systemd-run --quiet --pipe --wait --collect "${TRANCAS[@]}" -p "${QUEM:-DynamicUser=yes}" -p WorkingDirectory="$pasta" "${variaveis[@]}" "$@"
 }
 
 # ------------------------------------------------------------------ unidades do systemd
+unidade() { preencher "$MODELOS/$1" > "/etc/systemd/system/$S-$1"; }
 rotina() { # nome, caminho, repetições, horários…
   local h=""; for x in "${@:4}"; do h+="$x"$'\n'; done
   preencher "$MODELOS/rotina.service" | sed "s|@ROTINA@|$1|g; s|@CAMINHO@|$2|g; s|@REPETICOES@|$3|g" > "/etc/systemd/system/$S-$1.service"
@@ -34,9 +59,8 @@ rotina() { # nome, caminho, repetições, horários…
 }
 
 servicos() {
-  preencher "$MODELOS/site.service" > "/etc/systemd/system/$S-site.service"
-  preencher "$MODELOS/api.service" > "/etc/systemd/system/$S-api.service"
-  preencher "$MODELOS/copia.service" > "/etc/systemd/system/$S-copia.service"
+  unidade site.service; unidade api.service; unidade copia.service
+  [[ "$EXEMPLO" != 1 ]] || unidade mentira.service
   preencher "$MODELOS/rotina.timer" | sed 's|@ROTINA@|copia|g; s|^@HORARIOS@$|OnCalendar=*-*-* 05:30:00 UTC|' > "/etc/systemd/system/$S-copia.timer"
   # Horários em UTC: 13:00 é 10h em Brasília. As passadas a mais só fazem o que a primeira não fez.
   rotina rapida "/api/rotinas/rapida" 1 "OnCalendar=*:0/2" "OnBootSec=2min"
@@ -52,22 +76,84 @@ no_ar() { # endereço, segundos
   local i; for i in $(seq 1 "$2"); do curl -fsS -o /dev/null --max-time 5 "$1" 2>/dev/null && return 0; sleep 1; done; return 1
 }
 
-apontar() { ln -sfn "$1" "$RAIZ/atual.novo" && mv -Tf "$RAIZ/atual.novo" "$RAIZ/atual"; }
+# A API que responde é a desta versão? O nome da pasta é o commit, às vezes com a receita da compilação depois do ponto.
+responde() { # porta, versão
+  curl -fsS --max-time 8 "http://127.0.0.1:$1/api/saude/viva" 2>/dev/null | grep -qF "+${2%%.*}\""
+}
 
 # Reinicia e confere que quem responde é a versão pedida: se o systemd recusasse a unidade, o processo velho seguiria
 # respondendo na mesma porta.
 ligar() { # versão
+  if [[ "$EXEMPLO" == 1 ]]; then systemctl restart "$S-mentira" && no_ar "http://127.0.0.1:$PORTA_MENTIRA/caixa" 20 || return 1; fi
   systemctl restart "$S-api" || return 1
-  no_ar "http://127.0.0.1:$PORTA_API/api/saude/viva" 40 || return 1
-  curl -fsS --max-time 5 "http://127.0.0.1:$PORTA_API/api/saude/viva" | grep -qF "+$1\"" || return 1
+  no_ar "http://127.0.0.1:$PORTA_API/api/saude/viva" 40 && responde "$PORTA_API" "$1" || return 1
   systemctl restart "$S-site" || return 1
   no_ar "http://127.0.0.1:$PORTA_SITE/login" 60
 }
 
-# As unidades vão junto com a versão: o defeito pode estar nelas.
 por_no_ar() { # pasta da versão
-  MODELOS="$1/ortus/deploy/modelos"; apontar "$1"; servicos; ligar "$(basename "$1")"
+  PASTA="$1"
+  # As peças das telas têm o nome do conteúdo. As de antes continuam sendo servidas: quem está com o Ortus aberto durante a
+  # publicação ainda vai pedi-las.
+  install -d -m 0755 "$RAIZ/estaticos/_next/static"; cp -rl --update=none "$PASTA/ortus/.next/static/." "$RAIZ/estaticos/_next/static/"
+  servicos; ligar "$(basename "$PASTA")" || return 1
+  ln -sfn "$PASTA" "$RAIZ/atual.novo" && mv -Tf "$RAIZ/atual.novo" "$RAIZ/atual"
 }
 
 # O que não sobe não fica tentando para sempre, gastando a máquina dos outros sistemas.
 desligar() { systemctl stop "$S-site" "$S-api" 2>/dev/null || true; }
+
+# As que já foram ao ar neste ambiente, da mais antiga para a mais nova: é para uma delas que se volta.
+anotar_publicada() {
+  local v; v="$(basename "$1")"; touch "$RAIZ/publicadas"
+  { awk -v v="$v" '$1 != v' "$RAIZ/publicadas"; echo "$v $(date +%s)"; } > "$RAIZ/publicadas.novo" && mv "$RAIZ/publicadas.novo" "$RAIZ/publicadas"
+}
+
+# ------------------------------------------------------------------ Nginx e certificado
+certificado() { # domínio
+  tem_certificado "$1" || certbot certonly --webroot -w /var/www/html -d "$1" --non-interactive --agree-tos --quiet --deploy-hook "systemctl reload nginx"
+}
+
+nginx_deste_sistema() {
+  preencher "$MODELOS/nginx.conf"
+  # Quem guardou o endereço provisório é levado ao definitivo.
+  if [[ -n "$PROVISORIO" && "$DOMINIO" == "$DEFINITIVO" ]] && tem_certificado "$PROVISORIO"; then
+    sed "s|@PROVISORIO@|$PROVISORIO|g; s|@DOMINIO@|$DOMINIO|g" "$MODELOS/nginx-provisorio.conf"
+  fi
+}
+
+# Escreve uma configuração e recarrega. Se o Nginx recusar, desfaz: os outros sites da máquina não podem cair por causa desta.
+por_no_nginx() { # nome, com o conteúdo pela entrada
+  local conf="/etc/nginx/sites-available/$1" anterior=""
+  if [[ -e "$conf" ]]; then anterior="$conf.anterior"; cp -a "$conf" "$anterior"; fi
+  cat > "$conf"; ln -sfn "$conf" "/etc/nginx/sites-enabled/$1"
+  if ! nginx -t 2>/dev/null; then
+    nginx -t 2>&1 | tail -4 >&2 || true
+    mv "$conf" "$conf.recusada"
+    if [[ -n "$anterior" ]]; then mv "$anterior" "$conf"; else rm -f "/etc/nginx/sites-enabled/$1"; fi
+    morrer "o Nginx recusou a configuração, que foi retirada (ficou em $conf.recusada). Este site e os outros seguem como estavam"
+  fi
+  systemctl reload nginx
+}
+
+# ------------------------------------------------------------------ código
+usuarios() { local u; for u in "$@"; do id "$u" > /dev/null 2>&1 || useradd --system --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$u"; done; }
+
+# O git roda no usuário dele: o que vem do GitHub nunca é aberto pelo root.
+git_() { runuser -u ortus-git -- env HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git -C "$REPO" "$@"; }
+buscar_codigo() {
+  if [[ ! -d "$REPO" ]]; then
+    install -d -o ortus-git -g ortus-git -m 0755 "$REPO"
+    git_ init --quiet --bare; git_ remote add origin "$REPOSITORIO"
+  fi
+  git_ fetch --quiet --prune origin '+refs/heads/*:refs/heads/*' || morrer "não consegui falar com o GitHub"
+}
+
+# Compilar roda código de centenas de pacotes. Vai num usuário sem poder nenhum, que só grava onde o resultado dele fica, e
+# não enxerga os outros sistemas. A máquina é dividida: ele tem teto, e cede a vez a todos.
+construir() { # pasta, "onde pode gravar", comando… (NOVA é a pasta da versão, só para ler)
+  local pasta="$1" gravar="$2"; shift 2
+  systemd-run --quiet --pipe --wait --collect --uid=ortus-build --gid=ortus-build "${TRANCAS[@]}" -p WorkingDirectory="$pasta" \
+    -p TemporaryFileSystem="/opt:ro /var/lib:ro /var/www:ro /srv:ro" -p BindReadOnlyPaths="$NOVA" -p BindPaths="$ESTEIRA/build $gravar" -p ReadWritePaths="$ESTEIRA/build $gravar" -p InaccessiblePaths="-/etc/letsencrypt -/etc/nginx" \
+    -p Nice=10 -p CPUWeight=20 -p IOWeight=20 -p MemoryMax=3500M -p CPUQuota=170% --setenv=HOME="$ESTEIRA/build" --setenv=NEXT_TELEMETRY_DISABLED=1 --setenv=NPM_CONFIG_UPDATE_NOTIFIER=false "$@"
+}

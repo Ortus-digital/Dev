@@ -1,0 +1,12 @@
+    # Os serviços de mentira. Da internet só se chega à caixa de e-mails, à tela de pagamento e ao consentimento do Google.
+    location = /caixa {
+        proxy_pass http://127.0.0.1:@PORTA_MENTIRA@;
+    }
+
+    location ^~ /provedor/pagar {
+        proxy_pass http://127.0.0.1:@PORTA_MENTIRA@;
+    }
+
+    location ^~ /google/o/oauth2/ {
+        proxy_pass http://127.0.0.1:@PORTA_MENTIRA@;
+    }

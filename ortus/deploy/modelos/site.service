@@ -11,10 +11,10 @@ StartLimitIntervalSec=0
 Type=simple
 User=@SISTEMA@
 Group=@SISTEMA@
-WorkingDirectory=/opt/@SISTEMA@/atual/ortus
+WorkingDirectory=@PASTA@/ortus
 EnvironmentFile=/etc/@SISTEMA@/site.env
 Environment=NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
-ExecStart=/usr/bin/node /opt/@SISTEMA@/atual/ortus/node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port @PORTA_SITE@
+ExecStart=/usr/bin/node @PASTA@/ortus/node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port @PORTA_SITE@
 Restart=always
 # Se não sobe, espera cada vez mais (até 2 minutos) em vez de gastar o processador dos outros sistemas.
 RestartSec=3
@@ -25,9 +25,13 @@ SyslogIdentifier=@SISTEMA@-site
 # A máquina é dividida com outros sistemas.
 MemoryHigh=900M
 MemoryMax=1200M
+CPUWeight=@PESO@
 
 @TRANCAS@
-ReadWritePaths=-/opt/@SISTEMA@/atual/ortus/.next/cache
+# A versão é a mesma pasta para todos os ambientes, e ninguém escreve nela. O cache das páginas e imagens é de cada um.
+CacheDirectory=@SISTEMA@
+BindPaths=/var/cache/@SISTEMA@:@PASTA@/ortus/.next/cache
+ReadWritePaths=@PASTA@/ortus/.next/cache
 UMask=0027
 
 [Install]

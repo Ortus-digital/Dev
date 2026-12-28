@@ -1,4 +1,4 @@
-# @SISTEMA@: os serviços de mentira da demonstração. Gerado na publicação.
+# @SISTEMA@: os serviços de mentira (e-mail, pagamento e Google) deste ambiente. Gerado por deploy/publicar.sh.
 
 [Unit]
 Description=@SISTEMA@ - serviços de mentira
@@ -9,9 +9,9 @@ StartLimitIntervalSec=0
 Type=simple
 User=@SISTEMA@
 Group=@SISTEMA@
-WorkingDirectory=/opt/@SISTEMA@/atual/_ambiente-teste
+WorkingDirectory=@PASTA@/_ambiente-teste
 EnvironmentFile=/etc/@SISTEMA@/mentira.env
-ExecStart=/usr/bin/node /opt/@SISTEMA@/atual/_ambiente-teste/servidor.mjs
+ExecStart=/usr/bin/node @PASTA@/_ambiente-teste/servidor.mjs
 Restart=always
 # Se não sobe, espera cada vez mais (até 2 minutos) em vez de gastar o processador dos outros sistemas.
 RestartSec=3
@@ -21,6 +21,7 @@ SyslogIdentifier=@SISTEMA@-mentira
 MemoryHigh=400M
 MemoryMax=600M
 CPUQuota=80%
+CPUWeight=@PESO@
 
 @TRANCAS@
 UMask=0077

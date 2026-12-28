@@ -11,7 +11,8 @@ DEPLOY="$(cd "$(dirname "$0")" && pwd -P)"
 source "$DEPLOY/comum.sh"
 cd /
 PASTA="$(readlink -f "$RAIZ/atual")/ortus"
-PROGRAMA="$(node -p "require('$PASTA/package.json').scripts[process.argv[1]] ?? ''" "$C")"
+# Só lido, nunca executado: quem roda aqui ainda é o root.
+PROGRAMA="$(node -e 'const { scripts } = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(scripts[process.argv[2]] ?? "")' "$PASTA/package.json" "$C")"
 [[ "$PROGRAMA" =~ ^node\ (scripts/[a-z0-9-]+\.mjs)$ ]] || morrer "não conheço o comando \"$C\""
 PROGRAMA="${BASH_REMATCH[1]}"
 # Só quem mexe nos arquivos precisa ser a API, que é a dona deles. Os outros rodam num usuário que some no fim.

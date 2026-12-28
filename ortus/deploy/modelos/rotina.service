@@ -11,7 +11,7 @@ Type=oneshot
 User=@SISTEMA@-api
 Group=@SISTEMA@-api
 Environment=ORTUS_ENV_FILE=/etc/@SISTEMA@/api.env ROTINA_PORTA=@PORTA_API@ ROTINA_REPETICOES=@REPETICOES@ ROTINA_TEMPO_MAX=120
-ExecStart=/usr/bin/bash /opt/@SISTEMA@/atual/ortus/deploy/chamar-rotina.sh @ROTINA@ "@CAMINHO@"
+ExecStart=/usr/bin/bash @DEPLOY@/chamar-rotina.sh @ROTINA@ "@CAMINHO@"
 TimeoutStartSec=900
 SyslogIdentifier=@SISTEMA@-@ROTINA@
 

@@ -4,6 +4,7 @@ import './globals.css';
 import AuthGuard from '@/components/AuthGuard';
 import { ClinicaProvider } from '@/app/context/ClinicaContext';
 import CookieBanner from '@/components/CookieBanner';
+import SeloDoAmbiente from '@/components/SeloDoAmbiente';
 import { CustomAlertProvider } from '@/components/ui/CustomAlert';
 import BentoHoverTooltip from '@/components/bento/BentoHoverTooltip';
 
@@ -59,6 +60,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           </ClinicaProvider>
           <CookieBanner />
           <BentoHoverTooltip />
+          <SeloDoAmbiente />
         </CustomAlertProvider>
       </body>
     </html>

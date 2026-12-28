@@ -5,8 +5,7 @@
  *   PG_ADMIN=postgresql://postgres:senha@127.0.0.1:5432/postgres \
  *   SENHA_DONO=... SENHA_API=... npm run db:instalar -- --banco=ortus
  *
- * PG_ADMIN é um superusuário, usado só aqui. Na VM, sem senha, pelo soquete:
- * é o que deploy/publicar.sh faz na primeira publicação.
+ * PG_ADMIN é um superusuário, usado só aqui.
  *
  * Cria:
  *   anon, authenticated, service_role   os papéis que as regras de acesso citam (não entram no banco);
@@ -14,6 +13,9 @@
  *   <banco>_api                         o login da API: sozinho não lê nada, e troca de papel a cada pedido.
  *
  * Recusa um banco que já existe. Para atualizar um: npm run db:pendentes -- --aplicar
+ *
+ * No servidor quem cria o banco e os papéis é deploy/publicar.sh, e este aqui só põe as tabelas, com o login do dono (DATABASE_URL):
+ *   node scripts/instalar-banco.mjs --so-montar --banco=ortus
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -50,7 +52,7 @@ export async function criarBanco(admin, banco) {
   await admin.query(`GRANT CONNECT ON DATABASE ${banco} TO ${banco}_api`);
 }
 
-/** Base e migrations, como o dono. `db` é uma conexão de superusuário já no banco novo. Devolve as que falharam. */
+/** Base e migrations, como o dono. `db` é uma conexão do dono, ou de superusuário, já no banco novo. Devolve as que falharam. */
 export async function montar(db, banco, { ate = null, aoAplicar = () => {} } = {}) {
   await db.query(`SET ROLE ${banco}_dono`);
   await db.query(fs.readFileSync(BASE, 'utf8'));
@@ -75,8 +77,25 @@ export function noBanco(url, banco) {
   return u.toString();
 }
 
+/** Põe as tabelas num banco vazio, por esta conexão. Para e diz o que falhou se não ficar completo. */
+async function montarTudo(url, banco) {
+  const db = new pg.Client({ connectionString: url });
+  await db.connect();
+  try {
+    if ((await db.query(`SELECT to_regclass('public.clinicas') IS NOT NULL AS sim`)).rows[0].sim) throw new Error(`O banco "${banco}" já tem tabelas. Nada foi mudado.`);
+    let quantas = 0;
+    const falhas = await montar(db, banco, { aoAplicar: () => { quantas += 1; } });
+    for (const f of falhas) console.error(`FALHA ${f.arquivo}: ${f.codigo || ''} ${f.erro}`);
+    if (falhas.length) throw new Error(`O banco "${banco}" ficou incompleto. Apague-o e rode de novo depois de corrigir.`);
+    console.log(`Banco "${banco}" pronto: ${quantas} migrations.`);
+  } finally {
+    await db.end();
+  }
+}
+
 async function principal() {
   const banco = process.argv.find((a) => a.startsWith('--banco='))?.slice('--banco='.length) || 'ortus';
+  if (process.argv.includes('--so-montar')) return montarTudo(process.env.DATABASE_URL, banco);
   const { PG_ADMIN, SENHA_DONO, SENHA_API } = process.env;
   const faltam = Object.entries({ PG_ADMIN, SENHA_DONO, SENHA_API }).filter(([, v]) => !v).map(([k]) => k);
   if (faltam.length) throw new Error(`Faltam variáveis: ${faltam.join(', ')}.`);
@@ -93,17 +112,7 @@ async function principal() {
   } finally {
     await admin.end();
   }
-  const db = new pg.Client({ connectionString: noBanco(PG_ADMIN, banco) });
-  await db.connect();
-  try {
-    let quantas = 0;
-    const falhas = await montar(db, banco, { aoAplicar: () => { quantas += 1; } });
-    for (const f of falhas) console.error(`FALHA ${f.arquivo}: ${f.codigo || ''} ${f.erro}`);
-    if (falhas.length) throw new Error(`O banco "${banco}" ficou incompleto. Apague-o e rode de novo depois de corrigir.`);
-    console.log(`Banco "${banco}" pronto: ${quantas} migrations.`);
-  } finally {
-    await db.end();
-  }
+  return montarTudo(noBanco(PG_ADMIN, banco), banco);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -1,4 +1,5 @@
-// Põe as contas e os dados de exemplo no banco da demonstração, recém-criado e vazio. Chamado por demonstracao.sh.
+// Põe as contas e os dados de exemplo no banco de um ambiente (develop, staging), recém-criado e vazio. Chamado por
+// ortus/deploy/publicar.sh.
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +13,7 @@ if (!process.env.SENHA_DEMO) throw new Error('Falta SENHA_DEMO: a senha local es
 const db = new pg.Client({ connectionString: process.env.DATABASE_URL });
 await db.connect();
 try {
-  if (!/_demo$/.test(new URL(process.env.DATABASE_URL).pathname)) throw new Error('Isto só roda no banco da demonstração.');
+  if (!/_(develop|staging|ensaio)$/.test(new URL(process.env.DATABASE_URL).pathname)) throw new Error('Isto só roda em banco de exemplo.');
   await db.query('BEGIN');
   const senha = hashSync(SENHA_PADRAO, 10);
   await semear((texto, params = []) => db.query(texto, params), () => senha);

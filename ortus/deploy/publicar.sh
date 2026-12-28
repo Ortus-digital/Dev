@@ -1,51 +1,42 @@
 #!/usr/bin/env bash
-# Publica uma versão do Ortus nesta máquina. O mesmo comando serve para a primeira vez e para todas as outras.
+# Põe uma versão do Ortus no ar num dos ambientes. O mesmo comando serve para a primeira vez e para todas as outras.
+# No dia a dia quem chama é a esteira, a cada push (esteira/esteira.mjs). À mão:
 #
-#   sudo bash publicar.sh <sistema>                       a versão mais nova do `main`
-#   sudo bash publicar.sh <sistema> --versao=<commit>     uma versão certa
-#   sudo bash publicar.sh <sistema> --pacote=<arquivo> --versao=<nome>   um .tar.gz com `ortus/` e `_ambiente-teste/`
-#   sudo bash publicar.sh <sistema> --so-nginx            só o Nginx, refeito com o modelo da versão que está no ar
+#   sudo bash publicar.sh <sistema>                     a ponta da branch do ambiente
+#   sudo bash publicar.sh <sistema> --versao=<commit>   uma versão certa
+#   sudo bash publicar.sh <sistema> --banco-do-zero     refaz o banco com os dados de exemplo (nunca em produção)
+#   sudo bash publicar.sh <sistema> --so-nginx          só o Nginx, refeito com o modelo desta pasta
 #
-# <sistema> é um arquivo de deploy/sistemas: `ortus` (o oficial) ou `ortus-demo` (a demonstração).
+# <sistema> é um arquivo de sistemas/: ortus (produção), ortus-staging ou ortus-develop.
 #
 # O que faz, nesta ordem. Até o passo 6 o que está no ar não é tocado:
 #   1. usuários, pastas, variáveis e segredos (só o que faltar);
-#   2. baixa a versão para uma pasta só dela;
-#   3. instala as dependências e compila, num usuário que só grava o resultado;
+#   2. acha o commit;
+#   3. compila, num usuário que só grava o resultado. Cada commit é compilado uma vez, e a mesma compilação serve aos três
+#      ambientes: o que chega à produção é, arquivo por arquivo, o que foi testado antes;
 #   4. banco: na primeira vez cria; nas outras, tira uma cópia e aplica as migrations que faltam;
 #   5. sobe a versão nova à parte, para ver se ela funciona;
-#   6. troca a versão e reinicia (alguns segundos). Se não responder, volta sozinho para a anterior;
-#   7. na primeira vez, o Nginx.
+#   6. troca e reinicia (um ou dois segundos). Se não responder, volta sozinho para a anterior;
+#   7. na primeira vez, o certificado e o Nginx.
 set -euo pipefail
 umask 022
 
-REPOSITORIO="${REPOSITORIO:-https://github.com/Ortus-digital/Dev.git}"
-S="${1:?uso: sudo bash publicar.sh <sistema> [--versao=<commit>] [--pacote=<arquivo>] [--so-nginx]}"; shift
+S="${1:?uso: sudo bash publicar.sh <sistema> [--versao=<commit>] [--banco-do-zero] [--so-nginx]}"; shift
 DEPLOY="$(cd "$(dirname "$0")" && pwd -P)"
 source "$DEPLOY/comum.sh"
-VERSAO=""; PACOTE=""; SO_NGINX=0
-for a in "$@"; do case "$a" in --versao=*) VERSAO="${a#*=}";; --pacote=*) PACOTE="${a#*=}";; --so-nginx) SO_NGINX=1;; *) echo "não entendi: $a" >&2; exit 2;; esac; done
-[[ -z "$PACOTE" ]] || PACOTE="$(realpath -e "$PACOTE")"
+PEDIDA=""; SO_NGINX=0; DO_ZERO=0
+for a in "$@"; do case "$a" in --versao=*) PEDIDA="${a#*=}";; --so-nginx) SO_NGINX=1;; --banco-do-zero) DO_ZERO=1;; *) echo "não entendi: $a" >&2; exit 2;; esac; done
+[[ "$DO_ZERO" == 0 || "$EXEMPLO" == 1 ]] || morrer "--banco-do-zero apaga tudo: só vale onde os dados são de exemplo"
 cd /  # a pasta de quem chama pode não abrir para os usuários abaixo
+uma_por_vez; so_neste
 
-variavel() { grep -E "^$2=" "$1" 2>/dev/null | tail -1 | cut -d= -f2- || true; }
-
-# Compilar roda código de centenas de pacotes. Vai num usuário sem poder nenhum, que só grava onde o resultado dele fica: nem
-# o que o root roda depois, nem a versão no ar. A máquina é dividida: ele tem teto, e cede a vez aos outros sistemas.
-construir() { # pasta, "onde pode gravar", comando…
-  local pasta="$1" gravar="$2"; shift 2
-  systemd-run --quiet --pipe --wait --collect --uid="$S-build" --gid="$S-build" -p WorkingDirectory="$pasta" \
-    -p ProtectSystem=strict -p ReadWritePaths="$RAIZ/build $gravar" -p InaccessiblePaths="-$ETC -$DADOS" -p ProtectHome=yes -p PrivateTmp=yes -p NoNewPrivileges=yes \
-    -p Nice=10 -p CPUWeight=20 -p IOWeight=20 -p MemoryMax=3500M -p CPUQuota=170% --setenv=HOME="$RAIZ/build" --setenv=NEXT_TELEMETRY_DISABLED=1 --setenv=NPM_CONFIG_UPDATE_NOTIFIER=false "$@"
-}
 
 # ------------------------------------------------------------------ 1
 preparar() {
   passo "usuários e pastas"
-  local u
-  for u in "$S" "$S-api" "$S-build"; do id "$u" > /dev/null 2>&1 || useradd --system --home-dir "/nonexistent" --no-create-home --shell /usr/sbin/nologin "$u"; done
-  install -d -o root -g root -m 0755 "$RAIZ" "$RAIZ/versoes" "$DADOS" "$ETC"
-  install -d -o "$S-build" -g "$S-build" -m 0755 "$RAIZ/build"
+  usuarios "$S" "$S-api" ortus-build ortus-git
+  install -d -o root -g root -m 0755 "$ESTEIRA" "$VERSOES" "$RAIZ" "$DADOS" "$ETC"
+  install -d -o ortus-build -g ortus-build -m 0755 "$ESTEIRA/build"
   install -d -o "$S-api" -g "$S-api" -m 0700 "$DADOS/arquivos"
   # A cópia é do `postgres`; a API só confere a data e o tamanho dela.
   install -d -o postgres -g "$S-api" -m 0750 "$DADOS/backup"
@@ -77,101 +68,133 @@ variaveis() {
 }
 
 # ------------------------------------------------------------------ 2
-# A pasta que está no ar nunca é mexida: a mesma versão publicada de novo ganha outra.
-pasta_nova() {
-  NOVA="$RAIZ/versoes/$VERSAO"
-  if [[ "$(readlink -f "$RAIZ/atual" 2>/dev/null)" == "$NOVA" ]]; then VERSAO="$VERSAO-$(date +%m%d%H%M%S)"; NOVA="$RAIZ/versoes/$VERSAO"; fi
-  rm -rf "$NOVA"; install -d -m 0755 "$NOVA"
-}
-
-baixar() {
-  passo "versão"
-  if [[ -n "$PACOTE" ]]; then
-    [[ "$VERSAO" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || morrer "com --pacote, diga o nome: --versao=<nome>"
-    pasta_nova
-    tar -xzf "$PACOTE" -C "$NOVA" --no-same-owner
-  else
-    # Fora do alcance de quem compila: é daqui que saem os programas que o root roda.
-    local repo="$RAIZ/repo.git" commit
-    if [[ -d "$repo" ]]; then git -C "$repo" fetch --quiet --prune; else git clone --quiet --mirror "$REPOSITORIO" "$repo"; fi
-    commit="$(git -C "$repo" rev-parse --verify "${VERSAO:-main}^{commit}")"
-    VERSAO="${commit:0:7}"; pasta_nova
-    git -C "$repo" archive "$commit" ortus _ambiente-teste | tar -x -C "$NOVA" --no-same-owner
-  fi
-  chown -R root:root "$NOVA"; chmod -R u=rwX,go=rX "$NOVA"
-  [[ -f "$NOVA/ortus/api/package.json" ]] || morrer "a versão $VERSAO não tem a API"
-  echo "ORTUS_COMMIT=$VERSAO" > "$NOVA/versao.env"
-  echo "$VERSAO → $NOVA"
+achar() {
+  passo "commit"
+  # A esteira já trouxe o commit que ela pede: publicar de novo não depende do GitHub.
+  [[ "$PEDIDA" =~ ^[0-9a-f]{40}$ ]] && git_ cat-file -e "$PEDIDA^{commit}" 2>/dev/null || buscar_codigo
+  COMMIT="$(git_ rev-parse --verify --quiet "${PEDIDA:-$RAMO}^{commit}")" || morrer "não achei \"${PEDIDA:-$RAMO}\" no repositório"
+  git_ log -1 --format='%h %s (%an)' "$COMMIT"
 }
 
 # ------------------------------------------------------------------ 3
-# Dependências iguais às da versão no ar são reaproveitadas (sem ocupar disco de novo). Ficam do root: ninguém as muda depois.
+# O que vai para dentro do site ao compilar. Ambientes com os mesmos valores dividem a mesma compilação. O endereço fica de
+# fora: o site não sabe onde está.
+embutidas() { grep -E '^NEXT_PUBLIC_[A-Z0-9_]+=' "$ETC/site.env" | grep -v '^NEXT_PUBLIC_APP_URL=' | LC_ALL=C sort || true; }
+
+versao() {
+  local receita; receita="$(embutidas | sha256sum | cut -c1-6)"
+  VERSAO="${COMMIT:0:7}"; NOVA="$VERSOES/$VERSAO"
+  if [[ -e "$NOVA/pronta" && "$(cat "$NOVA/pronta")" != "$receita" ]]; then VERSAO+=".$receita"; NOVA="$VERSOES/$VERSAO"; fi
+  if [[ -e "$NOVA/pronta" ]]; then passo "compilação"; echo "a mesma já feita para este commit"; return; fi
+  extrair; compilar
+  echo "$receita" > "$NOVA/pronta"
+}
+
+extrair() {
+  passo "código"
+  rm -rf "$NOVA"; install -d -m 0755 "$NOVA"
+  git_ archive "$COMMIT" ortus _ambiente-teste | tar -x -C "$NOVA" --no-same-owner --no-same-permissions
+  # Um atalho apontando para fora faria o root, daqui para baixo, mexer onde não deve.
+  [[ -z "$(find "$NOVA" -type l -print -quit)" ]] || morrer "este commit tem um atalho (symlink) no lugar de um arquivo: $(find "$NOVA" -type l -printf '%P ' -quit)"
+  rm -rf "$NOVA"/ortus/{node_modules,.next,next-env.d.ts} "$NOVA"/ortus/api/{node_modules,dist}
+  chown -R root:root "$NOVA"; chmod -R u=rwX,go=rX "$NOVA"
+  [[ -f "$NOVA/ortus/api/package.json" ]] || morrer "este commit é de antes da API: não dá para publicar"
+  echo "ORTUS_COMMIT=${COMMIT:0:7}" > "$NOVA/versao.env"
+}
+
+# Dependências iguais às de outra versão são reaproveitadas, sem ocupar disco de novo. Ficam do root: ninguém as muda depois.
 dependencias() {
-  local pasta="$NOVA/$1" antes; antes="$(readlink -f "$RAIZ/atual" 2>/dev/null || true)/$1"
-  if [[ -d "$antes/node_modules" ]] && cmp -s "$antes/package-lock.json" "$pasta/package-lock.json"; then
-    cp -al "$antes/node_modules" "$pasta/node_modules"; echo "$1: as mesmas de antes"; return
-  fi
-  install -d -o "$S-build" -g "$S-build" "$pasta/node_modules"
+  local pasta="$NOVA/$1" v
+  for v in "$VERSOES"/*/; do
+    if [[ -e "$v/pronta" ]] && cmp -s "$v/$1/package-lock.json" "$pasta/package-lock.json"; then
+      cp -al "$v/$1/node_modules" "$pasta/node_modules"; echo "$1: as mesmas da $(basename "$v")"; return
+    fi
+  done
+  install -d -o ortus-build -g ortus-build "$pasta/node_modules"
   # Sem os programas de instalação dos pacotes: até aqui nenhum código deles roda.
-  construir "$pasta" "$pasta/node_modules" npm ci --ignore-scripts --no-audit --no-fund --loglevel=error "${@:2}" | tail -1
+  construir "$pasta" "$pasta/node_modules" npm ci --ignore-scripts --include=dev --no-audit --no-fund --loglevel=error | tail -1
   chown -R root:root "$pasta/node_modules"; echo "$1: instaladas"
 }
 
 compilar() {
   passo "dependências"
-  dependencias ortus --include=dev
-  dependencias ortus/api --include=dev
-  local site="$NOVA/ortus" api="$NOVA/ortus/api"
-  install -d -o "$S-build" -g "$S-build" "$api/dist" "$site/.next"
-  install -o "$S-build" -g "$S-build" -m 0644 /dev/null "$site/next-env.d.ts"
+  dependencias ortus
+  dependencias ortus/api
+  local site="$NOVA/ortus" api="$NOVA/ortus/api" linha variaveis=()
+  install -d -o ortus-build -g ortus-build "$api/dist" "$site/.next"
+  install -o ortus-build -g ortus-build -m 0644 /dev/null "$site/next-env.d.ts"
   passo "API"
   construir "$api" "$api/dist" node node_modules/@nestjs/cli/bin/nest.js build
-  passo "site (alguns minutos)"
-  construir "$site" "$site/.next $site/next-env.d.ts" --setenv=NODE_ENV=production -p EnvironmentFile="$ETC/site.env" node node_modules/next/dist/bin/next build | tail -4
+  passo "site"
+  while IFS= read -r linha; do [[ -z "$linha" ]] || variaveis+=(--setenv="$linha"); done < <(embutidas)
+  construir "$site" "$site/.next $site/next-env.d.ts" --setenv=NODE_ENV=production "${variaveis[@]}" node node_modules/next/dist/bin/next build | tail -4
+  # Lugar do cache de cada ambiente, que entra por cima (modelos/site.service).
+  rm -rf "$site/.next/cache"; install -d "$site/.next/cache"
   chown -R root:root "$api/dist" "$site/.next" "$site/next-env.d.ts"
-  # Só o site grava aqui: o cache das páginas e imagens dele.
-  install -d "$site/.next/cache"; chown -R "$S:$S" "$site/.next/cache"
 }
 
 # ------------------------------------------------------------------ 4
 do_dono() { avulso "$NOVA/ortus" "$ETC/banco.env" /usr/bin/node "$@"; }
-existe_banco() { [[ "$(sudo -u postgres psql -Atqc "SELECT 1 FROM pg_database WHERE datname = '$BANCO'")" == 1 ]]; }
+senha_de() { variavel "$1" DATABASE_URL | sed -E 's|^[^:]+://[^:]+:([^@]+)@.*$|\1|'; }
+existe_banco() { [[ "$(runuser -u postgres -- psql -XAtqc "SELECT 1 FROM pg_database WHERE datname = '$BANCO'")" == 1 ]]; }
+
+# O que precisa de superusuário é só isto, e está aqui. As tabelas quem cria é o dono do banco, que não manda em mais nada.
+criar_banco() {
+  local dono api; dono="$(senha_de "$ETC/banco.env")"; api="$(senha_de "$ETC/api.env")"
+  [[ "$dono" =~ ^[0-9a-f]{32,}$ && "$api" =~ ^[0-9a-f]{32,}$ ]] || morrer "as senhas do banco em $ETC não são as que a publicação gera"
+  # As senhas entram pela entrada do psql: a linha de comando qualquer usuário da máquina vê. E um erro aqui não é anotado.
+  runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -d postgres <<SQL || morrer "o banco não foi criado"
+SET log_min_error_statement = panic;
+SELECT 'CREATE ROLE ' || papel FROM (VALUES ('anon'), ('authenticated'), ('service_role'), ('${BANCO}_dono'), ('${BANCO}_api')) AS x(papel) WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = papel) \gexec
+ALTER ROLE service_role BYPASSRLS;
+ALTER ROLE ${BANCO}_dono LOGIN PASSWORD '$dono';
+ALTER ROLE ${BANCO}_api LOGIN NOINHERIT PASSWORD '$api';
+GRANT anon, authenticated, service_role TO ${BANCO}_api, ${BANCO}_dono;
+CREATE DATABASE $BANCO OWNER ${BANCO}_dono ENCODING 'UTF8' TEMPLATE template0;
+ALTER DATABASE $BANCO SET timezone TO 'UTC';
+REVOKE ALL ON DATABASE $BANCO FROM PUBLIC;
+GRANT CONNECT ON DATABASE $BANCO TO ${BANCO}_api;
+SQL
+}
+apagar_banco() { runuser -u postgres -- dropdb --if-exists --force "$BANCO"; }
+
 banco() {
-  passo "banco $BANCO"
+  passo "banco"
+  if [[ "$DO_ZERO" == 1 ]]; then systemctl stop "$S-api" 2>/dev/null || true; apagar_banco 2>/dev/null; fi
   if ! existe_banco; then
-    local senha_dono senha_api
-    senha_dono="$(variavel "$ETC/banco.env" DATABASE_URL | sed -E 's|^[^:]+://[^:]+:([^@]+)@.*$|\1|')"
-    senha_api="$(variavel "$ETC/api.env" DATABASE_URL | sed -E 's|^[^:]+://[^:]+:([^@]+)@.*$|\1|')"
-    # As senhas vão pelo ambiente do processo: a linha de comando qualquer usuário da máquina vê. E com `runuser`, porque o
-    # `sudo` anota no registro da máquina as variáveis que repassa.
-    ( cd "$NOVA/ortus" && export PG_ADMIN='postgresql:///postgres?host=/var/run/postgresql' SENHA_DONO="$senha_dono" SENHA_API="$senha_api" \
-      && runuser -u postgres -- node scripts/instalar-banco.mjs "--banco=$BANCO" ) || morrer "o banco não foi criado"
-  else
-    # A hora no nome: publicar de novo depois de uma migration que deu errado não pode gravar por cima da cópia boa.
-    sudo -u postgres bash "$NOVA/ortus/deploy/copiar-banco.sh" "$BANCO" "$DADOS/backup" "antes-$VERSAO-$(date +%Y%m%d%H%M%S)" || morrer "sem a cópia de antes, não mexo no banco"
-    do_dono scripts/migrations-pendentes.mjs --aplicar "--banco=$BANCO" || morrer "uma migration falhou. O que está no ar continua como estava"
+    criar_banco
+    if ! do_dono scripts/instalar-banco.mjs --so-montar "--banco=$BANCO" || { [[ "$EXEMPLO" == 1 ]] && ! semear; }; then
+      apagar_banco; morrer "o banco $BANCO não ficou completo, e foi desfeito"
+    fi
+    return
   fi
+  if [[ "$EXEMPLO" != 1 ]]; then
+    # A hora no nome: publicar de novo depois de uma migration que deu errado não pode gravar por cima da cópia boa.
+    runuser -u postgres -- bash "$DEPLOY/copiar-banco.sh" "$BANCO" "$DADOS/backup" "antes-$VERSAO-$(date +%Y%m%d%H%M%S)" || morrer "sem a cópia de antes, não mexo no banco"
+  fi
+  do_dono scripts/migrations-pendentes.mjs --aplicar "--banco=$BANCO" || morrer "uma migration falhou. O que está no ar continua como estava"
 }
 
 # ------------------------------------------------------------------ 5
-# A versão nova sobe primeiro à parte, noutra porta, com as variáveis e o banco de verdade. Se nem isso consegue, quem está
-# usando nem percebe.
+# A versão nova sobe primeiro à parte, a API e o site, noutras portas e com as variáveis e o banco de verdade. Se nem isso
+# consegue, quem está usando nem percebe.
 experimentar() {
   passo "experimentar"
-  local porta=$((PORTA_API + 10000)) unidade="$S-experiencia" i subiu=0
-  systemctl stop "$unidade" 2>/dev/null || true
-  systemd-run --quiet --collect --unit="$unidade" --uid="$S-api" --gid="$S-api" -p WorkingDirectory="$NOVA/ortus/api" \
-    -p EnvironmentFile="$ETC/api.env" -p EnvironmentFile="$NOVA/versao.env" -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p NoNewPrivileges=yes -p MemoryMax=1000M \
-    --setenv=NODE_ENV=production --setenv=API_PORT="$porta" /usr/bin/node dist/api/src/main.js
-  for i in $(seq 1 40); do
-    curl -fsS --max-time 8 "http://127.0.0.1:$porta/api/saude/viva" 2>/dev/null | grep -qF "+$VERSAO\"" && { subiu=1; break; }
-    systemctl is-active --quiet "$unidade" || break
+  local api=$((PORTA_API + 10000)) site=$((PORTA_SITE + 10000)) u="$S-experiencia" subiu=0 i
+  systemctl stop "$u-api" "$u-site" 2>/dev/null || true
+  systemd-run --quiet --collect --unit="$u-api" --uid="$S-api" --gid="$S-api" "${TRANCAS[@]}" -p WorkingDirectory="$NOVA/ortus/api" -p MemoryMax=1000M \
+    -p EnvironmentFile="$ETC/api.env" -p EnvironmentFile="$NOVA/versao.env" --setenv=NODE_ENV=production /usr/bin/env API_PORT="$api" /usr/bin/node dist/api/src/main.js
+  systemd-run --quiet --collect --unit="$u-site" --uid="$S" --gid="$S" "${TRANCAS[@]}" -p WorkingDirectory="$NOVA/ortus" -p MemoryMax=1000M -p TemporaryFileSystem="$NOVA/ortus/.next/cache:mode=1777" \
+    -p EnvironmentFile="$ETC/site.env" --setenv=NODE_ENV=production --setenv=NEXT_TELEMETRY_DISABLED=1 /usr/bin/env ORTUS_API_URL="http://127.0.0.1:$api" /usr/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port "$site"
+  for i in $(seq 1 45); do
+    if responde "$api" "$VERSAO" && no_ar "http://127.0.0.1:$site/login" 1; then subiu=1; break; fi
+    systemctl is-active --quiet "$u-api" && systemctl is-active --quiet "$u-site" || break
     sleep 1
   done
-  [[ "$subiu" == 1 ]] || journalctl -u "$unidade" -n 25 --no-pager -o cat | cut -c1-300 >&2
-  systemctl stop "$unidade" 2>/dev/null || true
+  [[ "$subiu" == 1 ]] || queixa "$u-api" "$u-site"
+  systemctl stop "$u-api" "$u-site" 2>/dev/null || true
   [[ "$subiu" == 1 ]] || morrer "a versão $VERSAO não sobe. O que está no ar continua como estava"
-  echo "a versão $VERSAO sobe e fala com o banco"
+  echo "a versão $VERSAO sobe: a API fala com o banco, e o site abre"
 }
 
 # ------------------------------------------------------------------ 6
@@ -179,72 +202,55 @@ trocar() {
   passo "trocar"
   local anterior; anterior="$(readlink -f "$RAIZ/atual" 2>/dev/null || true)"; [[ -d "$anterior/ortus" ]] || anterior=""
   if ! por_no_ar "$NOVA"; then
-    journalctl -u "$S-api" -u "$S-site" -n 25 --no-pager -o cat | cut -c1-300 >&2
+    queixa "$S-api" "$S-site"
     if [[ -n "$anterior" ]] && por_no_ar "$anterior"; then morrer "a versão $VERSAO não respondeu: voltei para $(basename "$anterior"), que está no ar"; fi
     desligar
     morrer "a versão $VERSAO não respondeu${anterior:+, nem a anterior}. Está tudo desligado: veja journalctl -u $S-api -u $S-site"
   fi
-  # A marca de que esta já funcionou: é para uma destas que se volta.
-  touch "$NOVA/no-ar"
-  systemctl enable --quiet "$S-api" "$S-site"
+  anotar_publicada "$NOVA"
+  systemctl enable --quiet "$S-api" "$S-site"; [[ "$EXEMPLO" != 1 ]] || systemctl enable --quiet "$S-mentira"
   systemctl enable --quiet --now "$S-copia.timer" "$S-rapida.timer" "$S-vigia.timer" "$S-backup.timer" "$S-assinaturas.timer" "$S-lembretes.timer"
-  [[ -n "$anterior" ]] && basename "$anterior" > "$RAIZ/anterior.txt"
   echo "no ar: $VERSAO"
 }
 
 # ------------------------------------------------------------------ 7
-preencher_nginx() {
-  preencher "$MODELOS/nginx.conf"
-  [[ "$DEMONSTRACAO" != 1 ]] || preencher "$NOVA/_ambiente-teste/vps/nginx-mentira.conf"
-}
-
 frente() { # `refazer` = escreve de novo, mesmo que já exista
   passo "Nginx"
-  local conf="/etc/nginx/sites-available/$S" anterior=""
+  local conf="/etc/nginx/sites-available/$S"
   if [[ -e "$conf" && "${1:-}" != refazer ]]; then
     # Só quando o modelo muda é que alguém precisa olhar: pode haver ajuste feito à mão no que está lá.
-    preencher_nginx | cmp -s - "$conf" || echo "$conf não é igual ao modelo desta versão. Para refazer: publicar.sh $S --so-nginx"
+    nginx_deste_sistema | cmp -s - "$conf" || echo "$conf não é igual ao modelo. Para refazer: publicar.sh $S --so-nginx"
     return
   fi
-  [[ -e "/etc/letsencrypt/live/$DOMINIO/fullchain.pem" ]] || { echo "falta o certificado de $DOMINIO: sudo certbot certonly --webroot -w /var/www/html -d $DOMINIO. Depois rode de novo com --so-nginx."; return; }
-  if [[ -e "$conf" ]]; then anterior="$conf.anterior"; cp -a "$conf" "$anterior"; fi
-  preencher_nginx > "$conf"
-  ln -sfn "$conf" "/etc/nginx/sites-enabled/$S"
-  # Nunca deixar os outros sites da máquina com o Nginx quebrado.
-  if ! nginx -t 2>/dev/null; then
-    nginx -t 2>&1 | tail -4 >&2 || true
-    mv "$conf" "$conf.recusada"
-    if [[ -n "$anterior" ]]; then mv "$anterior" "$conf"; else rm -f "/etc/nginx/sites-enabled/$S"; fi
-    morrer "o Nginx recusou a configuração, que foi retirada (ficou em $conf.recusada). Este site e os outros seguem como estavam"
-  fi
-  systemctl reload nginx
+  certificado "$DOMINIO" || { echo "ainda não deu para tirar o certificado de $DOMINIO (o endereço aponta para esta máquina?). Depois: publicar.sh $S --so-nginx"; return; }
+  nginx_deste_sistema | por_no_nginx "$S"
 }
 
+# Ficam as que estão no ar em algum ambiente, as últimas de cada um, para voltar, e as compiladas agora há pouco.
 arrumar() {
-  local atual v; atual="$(readlink -f "$RAIZ/atual")"
-  # Tentativa que não chegou ao ar não serve para voltar, e ocuparia o lugar de uma que serve.
-  for v in "$RAIZ"/versoes/*/; do [[ -e "$v/no-ar" || "$(readlink -f "$v")" == "$atual" ]] || rm -rf "$v"; done
-  # Ficam a que está no ar e as duas últimas: é para onde deploy/voltar.sh volta.
-  ls -1dt "$RAIZ"/versoes/*/ 2>/dev/null | tail -n +4 | while IFS= read -r v; do [[ "$(readlink -f "$v")" == "$atual" ]] || rm -rf "$v"; done
+  local c r v ficam
+  ficam="$(for c in "$DEPLOY"/sistemas/*.conf; do
+    r="/opt/$(basename "$c" .conf)"; [[ -d "$r" ]] || continue
+    [[ ! -e "$r/atual" ]] || basename "$(readlink -f "$r/atual")"
+    # O histórico não existe antes da primeira publicação.
+    [[ ! -f "$r/publicadas" ]] || tail -n "$(sed -n 's/^GUARDAR=//p' "$c" | grep . || echo 3)" "$r/publicadas" | cut -d' ' -f1
+  done | sort -u)"
+  for v in "$VERSOES"/*/; do grep -qxF "$(basename "$v")" <<< "$ficam" || [[ -n "$(find "$v" -maxdepth 0 -mmin -120)" ]] || rm -rf "$v"; done
+  # Peça de tela que só existe aqui (a versão dela já saiu) fica um mês.
+  find "$RAIZ/estaticos" -type f -links 1 -mtime +30 -delete 2>/dev/null || true
 }
 
-if [[ "$SO_NGINX" == 1 ]]; then
-  NOVA="$(readlink -f "$RAIZ/atual")"; MODELOS="$NOVA/ortus/deploy/modelos"
-  [[ -d "$MODELOS" ]] || morrer "não há versão de $S no ar"
-  frente refazer; exit 0
-fi
+if [[ "$SO_NGINX" == 1 ]]; then frente refazer; exit 0; fi
 
 preparar
-baixar
-# Daqui em diante valem os modelos da versão que está sendo publicada.
-MODELOS="$NOVA/ortus/deploy/modelos"
 variaveis
-compilar
-if [[ "$DEMONSTRACAO" == 1 ]]; then passo "demonstração"; source "$NOVA/_ambiente-teste/vps/demonstracao.sh"; else banco; fi
+source "$DEPLOY/exemplo.sh"
+achar
+versao
+banco
 experimentar
 trocar
 frente
 arrumar
 passo "pronto"
 echo "https://$DOMINIO  versão $VERSAO"
-echo "voltar para a anterior: sudo bash $RAIZ/atual/ortus/deploy/voltar.sh $S"

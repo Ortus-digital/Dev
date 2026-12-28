@@ -94,7 +94,7 @@ node producao.mjs start      # http://localhost:3000
 
 É assim que a conferência automática do GitHub roda
 (`.github/workflows/testes.yml`): tipos, lint, regras, banco, aplicativo e telas
-a cada envio ao `main`. Os testes de tela usam o Chrome ou o Edge do
+a cada envio ao `develop`, ao `staging` e ao `main`. Os testes de tela usam o Chrome ou o Edge do
 computador; se ele estiver em outro lugar, informe em `NAVEGADOR`.
 
 ## Controles de teste
@@ -113,11 +113,10 @@ integração com `teste-ortus`.
 - `node psql.mjs "SQL" [--como email]`: consulta no Postgres local, se quiser como uma das contas; desfaz tudo no fim.
 - `node postgres.mjs subir | descer | estado | banco [nome]`: o Postgres de teste.
 
-## Demonstração pública
+## develop e staging
 
-`vps/` tem o que só a demonstração usa: os serviços de mentira e as contas de
-exemplo com outra senha. Ela é publicada pelo mesmo comando do oficial
-(`ortus/deploy`). Veja `vps/README.md`; `fumaca-demo.mjs` confere no ar.
+Os dois ambientes publicados usam estes serviços de mentira e estas contas, com
+outra senha. Veja `vps/README.md`; `fumaca-ambiente.mjs` confere no ar.
 
 Ficam fora do repositório (`.gitignore`): `env.gerado` (chaves do ambiente,
 geradas ao subir), `.pg/`, logs, `node_modules`, `edicoes/` e a senha da demonstração

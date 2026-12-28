@@ -19,3 +19,5 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallArchitectures=native
 CapabilityBoundingSet=
 AmbientCapabilities=
+# Os metadados da nuvem são da máquina, não do Ortus.
+IPAddressDeny=169.254.0.0/16
