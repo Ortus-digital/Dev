@@ -29,7 +29,7 @@ code, pre, .codigo { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo
 .topo .pessoa { margin-left: auto; display: flex; align-items: center; gap: 14px; color: var(--suave); font-size: 14px; }
 
 .botao { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 0 16px; border: 0; border-radius: 10px; background: var(--realce); font-weight: 550; cursor: pointer; }
-.botao:hover { filter: brightness(.96); }
+.botao:hover { filter: brightness(.96); text-decoration: none; }
 .botao:disabled { cursor: default; opacity: .5; filter: none; }
 .botao.principal { background: var(--acao); color: var(--sobre-acao); }
 .botao.principal:hover:not(:disabled) { background: var(--acao-forte); filter: none; }
