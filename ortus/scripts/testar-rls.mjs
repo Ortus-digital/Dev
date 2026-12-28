@@ -9,7 +9,7 @@
  * vale igual num banco cheio e num banco só com os donos da plataforma.
  *
  * Cada ação é feita no papel `authenticated` com as claims do JWT, exatamente
- * como o PostgREST faz, então quem responde é a RLS de verdade.
+ * como a API faz, então quem responde é a RLS de verdade.
  *
  * Uso:  npm test
  *       ORTUS_SUPER_ADMINS="a@x.com,b@y.com" npm test   (confere os donos)
@@ -17,7 +17,7 @@
  */
 import pg from 'pg';
 import crypto from 'node:crypto';
-import { conexaoPg, env, projectRef } from './_env.mjs';
+import { conexaoPg, env, ondeMexe } from './_env.mjs';
 
 const db = new pg.Client(conexaoPg());
 const resultados = [];
@@ -65,7 +65,7 @@ async function linhas(user, sql, params = [], opcoes) {
 }
 
 await db.connect();
-console.log(`Projeto: ${projectRef()}\n`);
+console.log(`Banco: ${ondeMexe()}\n`);
 await db.query('BEGIN');
 
 try {
@@ -118,7 +118,7 @@ try {
       AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(p.proconfig, '{}')) cfg WHERE cfg LIKE 'search_path=%') ORDER BY 1`);
   check(G1, 'toda função SECURITY DEFINER fixa o search_path', definerSolto.length === 0, definerSolto.map((r) => r.proname).join(', '));
 
-  // Função SECURITY DEFINER passa por cima da RLS, e no Supabase toda função nova nasce aberta a quem está logado.
+  // Função SECURITY DEFINER passa por cima da RLS, e toda função nova nasce aberta a quem está logado (base.sql).
   // Interna: REVOKE na migration. Da tela: entra nesta lista depois de ganhar o teste de quem ela recusa.
   const CHAMAVEIS = new Set(['acesso_do_aplicativo', 'assinatura_situacao', 'assinatura_uso_do_plano', 'chamada_proxima_senha', 'clinica_rede', 'clinicas_com_modulo',
     'clinicas_com_vinculo', 'clinicas_da_pessoa', 'convite_pode_gerenciar', 'criar_backup_completo', 'equipe_cancelar_convite', 'equipe_confirmar_email', 'equipe_convidar',
@@ -258,6 +258,14 @@ try {
   const equipeAlheia = await como(adminX, () => rows(`SELECT id FROM public.profissionais WHERE id = $1`, [adminY.prof]));
   check(G3, 'não enxerga a equipe de outra rede', !equipeAlheia.erro && equipeAlheia.length === 0, JSON.stringify(equipeAlheia));
 
+  // Do cadastro da equipe as telas usam o nome, o cargo e o registro profissional. O que é pessoal fica para a API.
+  for (const coluna of ['cpf', 'telefone', 'email', 'usuario_email', 'endereco', 'cep']) {
+    const r = await como(adminX, () => rows(`SELECT ${coluna} FROM public.profissionais WHERE id = $1`, [comumX.prof]));
+    check(G3, `o cadastro da equipe não entrega ${coluna} a quem está logado`, /permission denied/.test(r.erro || ''), JSON.stringify(r));
+  }
+  const doCadastro = await como(adminX, () => rows(`SELECT id, user_id, nome, cargo, foto_url, nivel_acesso, ativo, is_super_admin, precisa_trocar_senha, conselho, cro, created_at, updated_at FROM public.profissionais WHERE id = $1`, [comumX.prof]));
+  check(G3, 'e entrega o que as telas usam', doCadastro.length === 1, JSON.stringify(doCadastro));
+
   // ==================================================================
   // 4. Privilégios dentro da clínica
   // ==================================================================
@@ -353,6 +361,14 @@ try {
     check(G7, 'convidado confirma o convite com o link do e-mail', !confirmou?.erro, confirmou?.erro || '');
     const aceite = await como(adminX, () => rows(`SELECT public.equipe_responder_convite($1, true) AS r`, [conviteId]), { manter: true });
     check(G7, 'convidado aceita o próprio convite', !aceite.erro && aceite[0]?.r?.status === 'aceito', aceite.erro || '');
+    // Convite sem a conta gravada (dado trazido de fora): só a pessoa daquele e-mail pode usá-lo.
+    const semConta = await um(`INSERT INTO public.convites_equipe (rede_id, clinica_ids, convidado_email, aceite_hash) SELECT rede_id, clinica_ids, $2, aceite_hash FROM public.convites_equipe WHERE id = $1 RETURNING id`, [conviteId, adminX.email]);
+    check(G7, 'convite sem a conta gravada não se confirma nem se aceita por outra pessoa',
+      Boolean((await como(comumX, () => db.query(`SELECT public.equipe_confirmar_email($1, $2)`, [semConta.id, chave]))).erro)
+      && Boolean((await como(comumX, () => db.query(`SELECT public.equipe_responder_convite($1, true)`, [semConta.id]))).erro));
+    check(G7, 'e continua servindo a quem é dono daquele e-mail',
+      !(await como(adminX, () => db.query(`SELECT public.equipe_confirmar_email($1, $2)`, [semConta.id, chave])))?.erro);
+    await db.query('DELETE FROM public.convites_equipe WHERE id = $1', [semConta.id]);
     // to_jsonb: se a coluna ainda não existir (migration de reforço não aplicada), o teste falha em vez de abortar.
     const vinculo = await um(`SELECT to_jsonb(pc) ->> 'convidado' AS convidado FROM public.profissionais_clinicas pc WHERE profissional_id = $1 AND clinica_id = $2`, [adminX.prof, clinY]);
     check(G7, 'vínculo nasce marcado como convidado', vinculo?.convidado === 'true', JSON.stringify(vinculo));

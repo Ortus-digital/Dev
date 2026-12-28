@@ -11,9 +11,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
-import { ehBancoLocal, projectRef } from './_env.mjs';
+import { ehBancoDeTeste, nomeDoBanco, ondeMexe } from './_env.mjs';
 
-export const PASTA = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'supabase', 'migrations');
+export const PASTA = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'banco', 'migrations');
 
 const GRUPOS = [
   ['20260514_super_admin.sql', '20260514_equipe_onboarding.sql', '20260514_rls_multi_tenant.sql', '20260514_rls_fix_recursion.sql'],
@@ -40,10 +40,20 @@ export function listarMigrations() {
 /** O nome com que a migration fica registrada no banco. */
 export const idDe = (arquivo) => arquivo.replace(/\.sql$/, '');
 
-/** A migration grava o próprio nome em `ortus_schema_migrations`? (as mais antigas não gravam) */
-export function registraSozinha(arquivo) {
+/** Até esta, nem toda migration deixou o nome no banco. */
+const ULTIMA_SEM_REGISTRO = '20261002_paciente_foto.sql';
+
+/** O nome dela fica em `ortus_schema_migrations`? Se não, é das mais antigas: num banco que já funciona, está lá. */
+export function temRegistro(arquivo) {
+  if (arquivo > ULTIMA_SEM_REGISTRO) return true;
   const sql = fs.readFileSync(path.join(PASTA, arquivo), 'utf8');
   return sql.includes('ortus_schema_migrations') && sql.includes(`'${idDe(arquivo)}'`);
+}
+
+/** Roda o arquivo e anota o nome dele no banco. A migration que esquece de se anotar não pode ficar para trás sem ninguém ver. */
+export async function rodar(db, arquivo) {
+  await db.query(fs.readFileSync(path.join(PASTA, arquivo), 'utf8'));
+  if (temRegistro(arquivo)) await db.query('INSERT INTO public.ortus_schema_migrations (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [idDe(arquivo)]);
 }
 
 /** As que este banco já registrou. */
@@ -52,20 +62,20 @@ export async function feitasNoBanco(db) {
   return new Set(rows[0].sim ? (await db.query('SELECT id FROM public.ortus_schema_migrations')).rows.map((l) => l.id) : []);
 }
 
-/** Fora do banco de teste, só segue quem disser o nome do projeto: digitando, ou com --projeto=<nome>. */
-export async function confirmarProjeto() {
-  if (ehBancoLocal()) return true;
-  let dito = process.argv.find((a) => a.startsWith('--projeto='))?.slice('--projeto='.length);
+/** Fora do banco de teste, só segue quem disser o nome do banco: digitando, ou com --banco=<nome>. */
+export async function confirmarBanco() {
+  if (ehBancoDeTeste()) return true;
+  let dito = process.argv.find((a) => a.startsWith('--banco='))?.slice('--banco='.length);
   if (!dito && !process.stdin.isTTY) {
-    console.error(`\nIsto muda o banco de verdade, e aqui não há teclado para confirmar. Rode de novo com --projeto=${projectRef()}`);
+    console.error(`\nIsto muda o banco de verdade, e aqui não há teclado para confirmar. Rode de novo com --banco=${nomeDoBanco()}`);
     return false;
   }
   if (!dito) {
     const pergunta = readline.createInterface({ input: process.stdin, output: process.stdout });
-    dito = (await pergunta.question(`\nIsto muda o banco de verdade. Digite o nome do projeto (${projectRef()}) para continuar: `)).trim();
+    dito = (await pergunta.question(`\nIsto muda o banco de verdade (${ondeMexe()}). Digite o nome dele para continuar: `)).trim();
     pergunta.close();
   }
-  return dito === projectRef();
+  return dito === nomeDoBanco();
 }
 
 /** A internet (ou o servidor) caiu no meio da gravação. */
@@ -78,7 +88,7 @@ export async function aplicarLista(db, arquivos) {
   for (const arquivo of arquivos) {
     process.stdout.write(`  ${arquivo} … `);
     try {
-      await db.query(fs.readFileSync(path.join(PASTA, arquivo), 'utf8'));
+      await rodar(db, arquivo);
       console.log('ok');
     } catch (e) {
       await db.query('ROLLBACK').catch(() => undefined);

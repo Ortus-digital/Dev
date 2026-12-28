@@ -7,7 +7,7 @@
  * ROLLBACK no fim. As pessoas, clínicas e pacientes do teste são criados na
  * própria transação e somem com ela; nenhum dado real é criado, alterado ou
  * apagado. Cada ação de pessoa roda no papel `authenticated` com as claims do
- * JWT, como o PostgREST faz.
+ * JWT, como a API faz.
  *
  * O aplicativo de Windows aparece aqui como ele é para o banco: "incluir ou
  * atualizar" pela chave primária, com número negativo nas consultas e débitos
@@ -20,7 +20,7 @@
 import pg from 'pg';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { conexaoPg, ehBancoLocal, projectRef } from './_env.mjs';
+import { conexaoPg, ehBancoDeTeste, ondeMexe } from './_env.mjs';
 
 const db = new pg.Client(conexaoPg());
 const resultados = [];
@@ -53,7 +53,7 @@ async function como(pessoa, fn, { manter = false } = {}) {
   }
 }
 const manter = { manter: true };
-const COM_COPIA = ehBancoLocal() || process.argv.includes('--copia');
+const COM_COPIA = ehBancoDeTeste() || process.argv.includes('--copia');
 /** Um cenário que se desfaz inteiro, com várias pessoas dentro. */
 async function cenario(grupo, nome, fn) {
   await db.query('SAVEPOINT cena');
@@ -75,7 +75,7 @@ const enviarDoApp = async (tabela, linha) => um(
    ON CONFLICT (id) DO UPDATE SET ${colunas(linha).map((c) => `${c} = EXCLUDED.${c}`).join(', ')} RETURNING *`, valores(linha));
 
 await db.connect();
-console.log(`Projeto: ${projectRef()}\n`);
+console.log(`Banco: ${ondeMexe()}\n`);
 await db.query('BEGIN');
 
 try {
@@ -104,7 +104,7 @@ try {
      WHERE n.nspname = 'public' AND p.proname = ANY ($1) AND has_function_privilege('authenticated', p.oid, 'EXECUTE')`, [internas]);
   const existem = await um(`SELECT count(DISTINCT p.proname)::int AS n FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = ANY ($1)`, [internas]);
   check(G0, 'função interna não é chamável pela API', soltas.length === 0 && existem.n === internas.length, { soltas, existem, esperadas: internas.length });
-  // agendamentos nasceu no painel do Supabase: o tipo da duração lá não está escrito em nenhuma migration.
+  // agendamentos nasceu à mão, antes das migrations: num banco antigo o tipo da duração pode ser outro.
   await cenario(G0, 'a duração da consulta serve em qualquer tipo de número', async () => {
     const minutos = await um(`SELECT ARRAY[public.agenda_minutos(40::smallint), public.agenda_minutos(40), public.agenda_minutos(40::bigint), public.agenda_minutos(40::numeric), public.agenda_minutos(40::real),
       public.agenda_minutos(40::float8), public.agenda_minutos(NULL), public.agenda_minutos(2), public.agenda_minutos(9000)] AS m`);
@@ -1270,6 +1270,39 @@ try {
     check(G9, 'o aviso de encaixe diz a hora no fuso da clínica', horaNoAviso.null === '09:00' && horaNoAviso['America/Manaus'] === '08:00' && horaNoAviso['America/Rio_Branco'] === '07:00', horaNoAviso);
   });
 
+  await cenario(G9, 'aviso a quem atende', async () => {
+    const avisos = (quem) => rows(`SELECT titulo, mensagem FROM public.notificacoes WHERE user_id = $1 AND tipo = 'agenda' ORDER BY id`, [quem.sub]);
+    const nomeDe = async (quem) => (await um('SELECT nome FROM public.profissionais WHERE id = $1', [quem.prof])).nome;
+    const [recepcao, casa] = [await nomeDe(rita), (await um('SELECT nome FROM public.clinicas WHERE id = $1', [matriz])).nome];
+    const c = await marcar(rita, { data_hora: hora(22, 17) });
+    const marcada = await avisos(davi);
+    check(G9, 'a recepção marca: quem atende é avisado, com o paciente, a hora da clínica, a unidade e quem marcou',
+      marcada.length === 1 && marcada[0].titulo === 'Nova consulta para você' && marcada[0].mensagem.startsWith('Paula Paciente, ')
+      && marcada[0].mensagem.endsWith(` às 14:00 (${casa}). Marcada por ${recepcao}.`), marcada);
+    check(G9, 'e só ele: a recepção não recebe nada', (await avisos(rita)).length === 0);
+    await como(rita, () => rows(`UPDATE public.agendamentos SET procedimento = 'Outro', status = 'confirmado' WHERE id = $1`, [c.id]), manter);
+    check(G9, 'confirmar e mudar o texto não avisam', (await avisos(davi)).length === 1);
+    await como(rita, () => rows(`UPDATE public.agendamentos SET status = 'cancelado' WHERE id = $1`, [c.id]), manter);
+    const cancelada = (await avisos(davi)).slice(1);
+    check(G9, 'a recepção cancela: outro aviso, com quem cancelou', cancelada.length === 1 && cancelada[0].titulo === 'Consulta cancelada' && cancelada[0].mensagem.endsWith(`Cancelada por ${recepcao}.`), cancelada);
+
+    const propria = await marcar(davi, { data_hora: hora(22, 18) });
+    await como(davi, () => rows(`UPDATE public.agendamentos SET status = 'cancelado' WHERE id = $1`, [propria.id]), manter);
+    await marcar(rita, { data_hora: hora(-3, 17) });
+    await marcar(rita, { data_hora: hora(22, 19), tipo_registro: 'debito_manual' });
+    await marcar(rita, { data_hora: hora(22, 20), profissional_id: null });
+    await db.query(`SELECT set_config('request.jwt.claims', '{"role":"service_role"}', true)`);
+    await incluir('agendamentos', consulta({ data_hora: hora(22, 21) }));
+    await limparClaims();
+    check(G9, 'não avisa do que a própria pessoa fez, do que já passou, de cobrança, de consulta sem profissional nem de carga do servidor', (await avisos(davi)).length === 2, await avisos(davi));
+
+    const quando = hora(23, 12);
+    await marcar(rita, { data_hora: quando });
+    await como(rita, () => enviarDoApp('agendamentos', { id: -921, ...consulta({ data_hora: quando, paciente_id: joao }) }), manter);
+    const doisDoApp = (await avisos(davi)).slice(3);
+    check(G9, 'marcada sem internet em horário ocupado: um aviso só, o do encaixe', doisDoApp.length === 1 && /encaixe/.test(doisDoApp[0].mensagem), doisDoApp);
+  });
+
   // ==================================================================
   // 11. Lembrete, Google e lista de pacientes
   // ==================================================================
@@ -1439,7 +1472,12 @@ try {
     check(G11, 'administrador de clínica não cria, não devolve e não lê a cópia', [pessoa, devolver, ler].every((r) => r.codigo === '42501'), { pessoa, devolver, ler });
   });
   await cenarioDaCopia(G11, 'o que continuou no banco', async () => {
-    const devolver = async (copia, clinica = matriz, pacientes = null) => (await um(`SELECT public.backup_devolver($1, $2, $3::uuid[], false) AS r`, [copia, clinica, pacientes])).r;
+    const devolver = async (copia, clinica = matriz, pacientes = null) => {
+      // Aqui tudo é uma transação só. Fora do teste, o que espera o fim dela já teria rodado quando alguém pede a cópia.
+      await db.query('SET CONSTRAINTS public.trg_encerrar_login_sem_unidade IMMEDIATE');
+      await db.query('SET CONSTRAINTS public.trg_encerrar_login_sem_unidade DEFERRED');
+      return (await um(`SELECT public.backup_devolver($1, $2, $3::uuid[], false) AS r`, [copia, clinica, pacientes])).r;
+    };
 
     // Parte de um registro que ainda existe: saiu porque alguém tirou.
     const orc = (await incluir('orcamentos', { paciente_id: joao, clinica_id: matriz, status: 'enviado', valor_total: 800 })).id;

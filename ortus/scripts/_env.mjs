@@ -41,48 +41,41 @@ export function exigir(...nomes) {
   return Object.fromEntries(nomes.map((nome) => [nome, env(nome)]));
 }
 
-/** Banco em 127.0.0.1/localhost é sempre um banco de teste: sem TLS. */
-export function ehBancoLocal(url = env('DATABASE_URL')) {
+const NESTA_MAQUINA = ['127.0.0.1', 'localhost', '[::1]', '::1'];
+
+function lerEndereco(url) {
   try {
-    const host = new URL(url).hostname;
-    return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    const u = new URL(url);
+    return { local: NESTA_MAQUINA.includes(u.hostname), usuario: decodeURIComponent(u.username), banco: decodeURIComponent(u.pathname.slice(1)), maquina: u.hostname || 'soquete' };
   } catch {
-    return false;
+    return null;
   }
+}
+
+/**
+ * Banco que se pode mudar sem perguntar: nesta máquina E com o superusuário `postgres`, que só os servidores de teste
+ * deixam entrar por senha. Na VM o banco de verdade também está em 127.0.0.1, mas com os logins `…_dono` e `…_api`.
+ */
+export function ehBancoDeTeste(url = env('DATABASE_URL')) {
+  const e = lerEndereco(url);
+  return Boolean(e?.local) && e.usuario === 'postgres';
 }
 
 /** Configuração do `pg.Client` para a DATABASE_URL atual. */
 export function conexaoPg() {
   const { DATABASE_URL } = exigir('DATABASE_URL');
-  return {
-    connectionString: DATABASE_URL,
-    ssl: ehBancoLocal(DATABASE_URL) ? false : { rejectUnauthorized: false },
-  };
+  const e = lerEndereco(DATABASE_URL);
+  return { connectionString: DATABASE_URL, ssl: !e || e.local || e.maquina === 'soquete' ? false : { rejectUnauthorized: false } };
 }
 
-/** O projeto que um endereço do Supabase diz: o do site, o do banco direto ou, no pooler, o do usuário (postgres.<projeto>). */
-function projetoDe(endereco) {
-  if (ehBancoLocal(endereco)) return 'local (ambiente de teste)';
-  try {
-    const u = new URL(endereco);
-    return (/^(?:db\.)?([a-z0-9]+)\.supabase\.co$/i.exec(u.hostname) ?? /\.([a-z0-9]+)$/i.exec(decodeURIComponent(u.username)))?.[1] ?? '';
-  } catch {
-    return '';
-  }
+/** O banco em que o comando mexe. Nunca é segredo. */
+export function nomeDoBanco(url = env('DATABASE_URL')) {
+  return lerEndereco(url)?.banco || '(desconhecido)';
 }
 
-/**
- * Project ref do Supabase (ou "local" no banco de teste). Nunca é segredo.
- * Vale o da DATABASE_URL, que é o banco em que os scripts mexem: o endereço do site pode ser o de outro projeto.
- */
-export function projectRef() {
-  return projetoDe(env('DATABASE_URL')) || env('SUPABASE_PROJECT_REF') || projetoDe(env('NEXT_PUBLIC_SUPABASE_URL')) || '(desconhecido)';
-}
-
-/** Para os scripts que apagam arquivo pelo que está no banco: com um de cada projeto, todo arquivo de paciente pareceria sobra. */
-export function exigirMesmoProjeto() {
-  const [banco, site] = [projetoDe(env('DATABASE_URL')), projetoDe(env('NEXT_PUBLIC_SUPABASE_URL'))];
-  if (!banco || !site || banco === site) return;
-  console.error(`A DATABASE_URL é do projeto ${banco}, e o NEXT_PUBLIC_SUPABASE_URL é do ${site}. Nada foi feito: acerte as variáveis e rode de novo.`);
-  process.exit(2);
+/** O mesmo, para mostrar: qual banco e em que máquina. */
+export function ondeMexe(url = env('DATABASE_URL')) {
+  const e = lerEndereco(url);
+  if (!e) return '(desconhecido)';
+  return `${nomeDoBanco(url)} em ${e.maquina}${ehBancoDeTeste(url) ? ' (teste)' : ''}`;
 }

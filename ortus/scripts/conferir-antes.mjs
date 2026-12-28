@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { conexaoPg, projectRef } from './_env.mjs';
+import { conexaoPg, ondeMexe } from './_env.mjs';
 import { listarMigrations, PASTA } from './_migrations.mjs';
 
 /** A primeira das que esta conferência prepara: depois dela aplicada, não há mais o que conferir. */
@@ -35,7 +35,7 @@ const HORA = ['timestamp with time zone'];
 const DIA = ['date', 'timestamp with time zone'];
 const UUID = ['uuid'];
 /**
- * Estas tabelas nasceram no painel do Supabase, e nenhuma migration diz o tipo das colunas. As de 23 a 27/12 usam as
+ * Estas tabelas nasceram à mão, no painel de antes, e nenhuma migration diz o tipo das colunas. As de 23 a 27/12 usam as
  * colunas abaixo e foram provadas com cada um destes tipos. Função de banco só reclama do tipo quando roda: sem esta
  * conferência, o erro apareceria para quem fosse marcar uma consulta.
  */
@@ -79,7 +79,7 @@ const CONFERENCIAS = [
     ok: 'Versão do Postgres',
     sql: `SELECT split_part(current_setting('server_version'), ' ', 1) AS versao WHERE current_setting('server_version_num')::int < 150000`,
     titulo: (l) => `O banco está no Postgres ${l[0].versao}, e o sistema pede o 15 ou mais novo`,
-    fazer: 'Atualize a versão no painel do Supabase, em Settings > Infrastructure, e confira de novo.',
+    fazer: 'Atualize o Postgres do servidor e confira de novo.',
   },
   {
     pare: true,
@@ -343,7 +343,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const db = new pg.Client(conexaoPg());
   await db.connect();
   try {
-    console.log(`Projeto: ${projectRef()}\nConferindo o banco, sem mudar nada.\n`);
+    console.log(`Banco: ${ondeMexe()}\nConferindo o banco, sem mudar nada.\n`);
     const ja = await jaAplicadas(db);
     if (ja) console.log('  As migrations de 23/12 já estão neste banco. Para conferir o resultado: npm test\n');
     const achados = await conferir(db);

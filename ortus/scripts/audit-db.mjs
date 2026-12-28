@@ -36,13 +36,6 @@ try {
   `);
   console.log('\n=== configuracoes_clinica keys ===');
   console.log(cfgKeys.map((r) => r.chave).join(', ') || '(empty)');
-  const { rows: migrations } = await client.query(`
-    SELECT EXISTS (
-      SELECT 1 FROM information_schema.tables
-      WHERE table_schema = 'supabase_migrations' AND table_name = 'schema_migrations'
-    ) AS has_migrations_table
-  `);
-  console.log('\n=== supabase_migrations tracking ===', migrations[0]?.has_migrations_table ? 'YES' : 'NO');
 } catch (e) {
   console.error('ERROR:', e.message);
   process.exit(1);

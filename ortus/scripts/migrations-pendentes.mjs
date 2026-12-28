@@ -6,8 +6,8 @@
  *   npm run db:pendentes -- --aplicar    aplica as que faltam, uma por uma
  *
  * Usa a DATABASE_URL do ambiente ou de .env.local. Fora do banco de teste,
- * pede o nome do projeto antes de mudar qualquer coisa (sem teclado, como numa
- * rotina do servidor, passe --projeto=<nome>). Para na primeira que falhar:
+ * pede o nome do banco antes de mudar qualquer coisa (sem teclado, como numa
+ * rotina do servidor, passe --banco=<nome>). Para na primeira que falhar:
  * cada arquivo é uma transação, então a que falhou não deixa nada pela metade
  * e as anteriores ficam aplicadas.
  *
@@ -15,8 +15,8 @@
  * (scripts/conferir-antes.mjs) e não começa se algo impedir.
  */
 import pg from 'pg';
-import { conexaoPg, projectRef } from './_env.mjs';
-import { aplicarLista, confirmarProjeto, feitasNoBanco, idDe, listarMigrations, ordenar, registraSozinha } from './_migrations.mjs';
+import { conexaoPg, ondeMexe } from './_env.mjs';
+import { aplicarLista, confirmarBanco, feitasNoBanco, idDe, listarMigrations, ordenar, temRegistro } from './_migrations.mjs';
 import { conferir, mostrarConferencia, PRIMEIRA_CONFERIDA } from './conferir-antes.mjs';
 
 const aplicar = process.argv.includes('--aplicar');
@@ -26,10 +26,10 @@ await db.connect();
 try {
   const feitas = await feitasNoBanco(db);
   const todas = ordenar(listarMigrations());
-  const pendentes = todas.filter((a) => registraSozinha(a) && !feitas.has(idDe(a)));
-  const antigas = todas.filter((a) => !registraSozinha(a));
+  const pendentes = todas.filter((a) => temRegistro(a) && !feitas.has(idDe(a)));
+  const antigas = todas.filter((a) => !temRegistro(a));
 
-  console.log(`Projeto: ${projectRef()}`);
+  console.log(`Banco: ${ondeMexe()}`);
   console.log(`Aplicadas: ${todas.length - antigas.length - pendentes.length} | faltam: ${pendentes.length}`);
   for (const a of pendentes) console.log(`  falta  ${a}`);
   if (antigas.length) console.log(`(${antigas.length} das mais antigas, até ${antigas.at(-1)}, não deixam registro. Num banco que já funciona, estão lá.)`);
@@ -47,8 +47,8 @@ try {
         process.exitCode = 1;
       }
     }
-    if (!process.exitCode && !(await confirmarProjeto())) {
-      console.error('Nada foi mudado: o nome do projeto não confere.');
+    if (!process.exitCode && !(await confirmarBanco())) {
+      console.error('Nada foi mudado: o nome do banco não confere.');
       process.exitCode = 1;
     }
     if (!process.exitCode) {

@@ -1,157 +1,156 @@
 #!/usr/bin/env node
 /**
- * ORTUS — Arquivos órfãos no R2 e no Storage do Supabase.
+ * ORTUS — Arquivos que sobraram no armazenamento (R2 ou a pasta do servidor).
  *
- * Órfão = arquivo de paciente cujo paciente não existe mais no banco
- * (pacientes/<uuid>/...), ou arquivo da pasta legado/ que nenhuma linha do
- * banco cita. Foi assim que sobraram as 4 fotos de HOF e o jpeg antigo
- * apontados no levantamento de 18/11.
+ * Sobra é: arquivo de paciente que não existe mais no banco
+ * (pacientes/<uuid>/...), arquivo da pasta legado/ que nenhuma linha do banco
+ * cita e envio de mais de um dia que ninguém confirmou.
  *
  * Sem parâmetros: só lista (nada é apagado).
- *   node scripts/limpar-orfaos.mjs
- *   node scripts/limpar-orfaos.mjs --apagar --projeto=<project ref mostrado>
+ *   npm run db:orfaos
+ *   npm run db:orfaos -- --apagar --banco=<nome do banco mostrado>
  *
- * Variáveis: DATABASE_URL, NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
- * e as R2_* (do ambiente ou de .env.local).
+ * Variáveis: DATABASE_URL (o login `…_dono`) e as R2_* ou ORTUS_ARQUIVOS_PASTA. Na VM:
+ *   sudo bash deploy/comando.sh ortus db:orfaos
  */
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import pg from 'pg';
-import { createClient } from '@supabase/supabase-js';
 import { DeleteObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
-import { conexaoPg, env, exigir, exigirMesmoProjeto, projectRef } from './_env.mjs';
+import { conexaoPg, env, exigir, ondeMexe } from './_env.mjs';
+import { confirmarBanco } from './_migrations.mjs';
 
-const args = process.argv.slice(2);
-const APAGAR = args.includes('--apagar');
-const projetoArg = args.find((a) => a.startsWith('--projeto='))?.split('=').slice(1).join('=') ?? null;
-const UUID = /^pacientes\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\//;
+const APAGAR = process.argv.includes('--apagar');
+const DIA_MS = 24 * 60 * 60 * 1000;
+const DE_PACIENTE = /^pacientes\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\//;
 
-exigir('DATABASE_URL', 'NEXT_PUBLIC_SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY');
-exigirMesmoProjeto();
-const db = new pg.Client(conexaoPg());
-const supa = createClient(env('NEXT_PUBLIC_SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'), { auth: { persistSession: false, autoRefreshToken: false } });
-let s3 = null;
+/** Por que este arquivo é sobra, ou null. */
+export function motivoDaSobra({ caminho, em }, { pacientes, citados, agora = Date.now() }) {
+  const paciente = DE_PACIENTE.exec(caminho)?.[1];
+  if (paciente) return pacientes.has(paciente) ? null : 'o paciente não existe mais';
+  if (caminho.startsWith('envios/')) return agora - em > DIA_MS ? 'envio que ninguém confirmou' : null;
+  if (!caminho.startsWith('legado/')) return null;
+  const citado = [...citados].some((c) => c === caminho || c.endsWith(`/${caminho}`) || c.includes(`/${caminho}?`));
+  return citado ? null : 'pasta legado, e nada no banco aponta para ele';
+}
 
-function clienteR2() {
-  if (!env('R2_ACCOUNT_ID') || !env('R2_ACCESS_KEY_ID') || !env('R2_SECRET_ACCESS_KEY')) return null;
+/**
+ * O banco e os arquivos são do mesmo lugar? O banco guarda o caminho de cada arquivo: no par certo, quase todos estão
+ * lá. Com o banco de um sistema e os arquivos de outro, todo arquivo de paciente pareceria sobra.
+ */
+export function doMesmoLugar(registrados, arquivos) {
+  const nomes = new Set(arquivos.map((a) => a.caminho));
+  const achados = registrados.filter((caminho) => nomes.has(caminho)).length;
+  return achados > 0 && achados >= registrados.length / 2;
+}
+
+function noR2() {
   const teste = process.env.NODE_ENV !== 'production' ? env('ORTUS_TESTE_URL_R2') : '';
-  return new S3Client({
+  const s3 = new S3Client({
     region: 'auto',
     endpoint: teste || `https://${env('R2_ACCOUNT_ID')}.r2.cloudflarestorage.com`,
     forcePathStyle: Boolean(teste),
     credentials: { accessKeyId: env('R2_ACCESS_KEY_ID'), secretAccessKey: env('R2_SECRET_ACCESS_KEY') },
   });
+  const buckets = [...new Set([env('R2_BUCKET_PUBLICO') || 'ortus-publico', env('R2_BUCKET_PRIVADO') || 'ortus-privado'])];
+  return {
+    onde: `R2 (${buckets.join(' e ')})`,
+    async listar() {
+      const saida = [];
+      for (const bucket of buckets) {
+        let token;
+        do {
+          const r = await s3.send(new ListObjectsV2Command({ Bucket: bucket, ContinuationToken: token, MaxKeys: 1000 }));
+          for (const o of r.Contents || []) saida.push({ caminho: o.Key, em: new Date(o.LastModified).getTime(), bucket });
+          token = r.IsTruncated ? r.NextContinuationToken : undefined;
+        } while (token);
+      }
+      return saida;
+    },
+    apagar: ({ bucket, caminho }) => s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: caminho })),
+  };
 }
 
-async function listarR2(bucket) {
-  const saida = [];
-  let token;
-  do {
-    const r = await s3.send(new ListObjectsV2Command({ Bucket: bucket, ContinuationToken: token, MaxKeys: 1000 }));
-    for (const o of r.Contents || []) saida.push(o.Key);
-    token = r.IsTruncated ? r.NextContinuationToken : undefined;
-  } while (token);
-  return saida;
+const noDisco = (pasta) => ({
+  onde: `a pasta ${pasta}`,
+  async listar() {
+    const itens = await fs.readdir(pasta, { recursive: true, withFileTypes: true });
+    return Promise.all(itens.filter((item) => item.isFile()).map(async (item) => {
+      const inteiro = path.join(item.parentPath, item.name);
+      return { caminho: path.relative(pasta, inteiro).split(path.sep).join('/'), em: (await fs.stat(inteiro)).mtimeMs };
+    }));
+  },
+  apagar: ({ caminho }) => fs.rm(path.join(pasta, caminho)),
+});
+
+/** O mesmo que a API usa, escolhido do mesmo jeito (api/src/arquivos). */
+function abrirArmazem() {
+  if (['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'].every((nome) => env(nome))) return noR2();
+  return noDisco(exigir('ORTUS_ARQUIVOS_PASTA').ORTUS_ARQUIVOS_PASTA);
 }
 
-async function listarStorage(bucket, prefixo = '', saida = [], nivel = 0) {
-  if (nivel > 6) return saida;
-  const { data, error } = await supa.storage.from(bucket).list(prefixo, { limit: 1000 });
-  if (error) throw new Error(error.message);
-  for (const item of data || []) {
-    const caminho = prefixo ? `${prefixo}/${item.name}` : item.name;
-    if (item.id) saida.push(caminho);
-    else await listarStorage(bucket, caminho, saida, nivel + 1);
-  }
-  return saida;
-}
+async function principal(db, armazem) {
+  const coluna = async (sql) => (await db.query(sql)).rows.map((linha) => linha.c);
+  const pacientes = new Set(await coluna('SELECT id::text AS c FROM public.pacientes'));
+  const registrados = await coluna(`SELECT caminho AS c FROM public.armazenamento_objetos WHERE confirmado AND caminho ~ '^(pacientes|clinicas|avatares)/'`);
+  const citados = new Set([
+    ...registrados,
+    ...await coluna('SELECT storage_path AS c FROM public.paciente_documentos WHERE storage_path IS NOT NULL'),
+    ...await coluna('SELECT foto_url AS c FROM public.pacientes WHERE foto_url IS NOT NULL'),
+  ]);
 
-async function principal() {
-  const ref = projectRef() || '(desconhecido)';
-  console.log(`=== ORTUS — arquivos órfãos ===\nProjeto Supabase: ${ref}\n${APAGAR ? 'MODO: APAGAR' : 'MODO: só lista (nada é apagado)'}\n`);
-  if (APAGAR && projetoArg !== ref) {
-    console.error(`Recusado: --projeto=${projetoArg || '(vazio)'} não confere com o projeto deste banco (${ref}).`);
+  const arquivos = await armazem.listar();
+  if (arquivos.length && !doMesmoLugar(registrados, arquivos)) {
+    console.error(`O banco e os arquivos não parecem ser do mesmo lugar: quase nada do que ele registrou (${registrados.length}) está entre os ${arquivos.length} arquivos. Nada foi feito: acerte as variáveis e rode de novo.`);
     return 2;
   }
-
-  const pacientes = new Set((await db.query('SELECT id::text AS id FROM public.pacientes')).rows.map((r) => r.id));
-  // Caminhos citados em qualquer coluna de texto das tabelas que guardam arquivo.
-  const citados = new Set();
-  for (const sql of [
-    `SELECT caminho AS c FROM public.armazenamento_objetos`,
-    `SELECT storage_path AS c FROM public.paciente_documentos WHERE storage_path IS NOT NULL`,
-    `SELECT foto_url AS c FROM public.pacientes WHERE foto_url IS NOT NULL`,
-  ]) {
-    try {
-      for (const r of (await db.query(sql)).rows) if (r.c) citados.add(String(r.c));
-    } catch {
-      /* coluna ou tabela ausente neste banco: segue sem ela */
-    }
-  }
-  const citado = (chave) => [...citados].some((c) => c === chave || c.endsWith(`/${chave}`) || c.includes(`/${chave}?`));
-  const orfao = (chave) => {
-    const m = chave.match(UUID);
-    if (m) return !pacientes.has(m[1]) ? 'paciente não existe' : null;
-    if (chave.startsWith('legado/')) return citado(chave) ? null : 'pasta legado sem referência';
-    return null;
-  };
-
-  s3 = clienteR2();
-  const achados = [];
-  for (const bucket of [env('R2_BUCKET_PUBLICO'), env('R2_BUCKET_PRIVADO')].filter(Boolean)) {
-    if (!s3) {
-      console.log(`R2 ${bucket}: não configurado neste ambiente`);
-      continue;
-    }
-    for (const chave of await listarR2(bucket)) {
-      const motivo = orfao(chave);
-      if (motivo) achados.push({ onde: 'r2', bucket, chave, motivo });
-    }
-  }
-  for (const bucket of ['arquivos_ortus', 'avatars']) {
-    try {
-      for (const chave of await listarStorage(bucket)) {
-        const motivo = orfao(chave);
-        if (motivo) achados.push({ onde: 'storage', bucket, chave, motivo });
-      }
-    } catch (e) {
-      console.log(`Storage ${bucket}: não deu para listar (${e.message})`);
-    }
-  }
-
-  if (!achados.length) {
-    console.log('Nenhum arquivo órfão.');
+  const conhecidos = new Set(registrados);
+  const semRegistro = arquivos.filter((a) => /^(pacientes|clinicas|avatares)\//.test(a.caminho) && !conhecidos.has(a.caminho)).length;
+  if (semRegistro) console.log(`${semRegistro} arquivo(s) sem registro em armazenamento_objetos: não contam na cota, e no R2 o logotipo e a foto de perfil não abrem.\n`);
+  const sobras = arquivos.map((a) => ({ ...a, motivo: motivoDaSobra(a, { pacientes, citados }) })).filter((a) => a.motivo);
+  if (!sobras.length) {
+    console.log(`Nenhuma sobra entre ${arquivos.length} arquivo(s).`);
     return 0;
   }
-  console.log(`${achados.length} arquivo(s) órfão(s):`);
-  for (const a of achados) console.log(`  ${a.onde} ${a.bucket}: ${a.chave} — ${a.motivo}`);
+  console.log(`${sobras.length} sobra(s) entre ${arquivos.length} arquivo(s):`);
+  for (const a of sobras) console.log(`  ${a.caminho} — ${a.motivo}`);
   if (!APAGAR) {
-    console.log(`\nNada foi apagado. Para apagar: --apagar --projeto=${ref}`);
+    console.log('\nNada foi apagado. Para apagar, rode de novo com --apagar.');
     return 0;
   }
 
   let apagados = 0;
-  for (const a of achados) {
+  for (const a of sobras) {
     try {
-      if (a.onde === 'r2') await s3.send(new DeleteObjectCommand({ Bucket: a.bucket, Key: a.chave }));
-      else {
-        const { error } = await supa.storage.from(a.bucket).remove([a.chave]);
-        if (error) throw error;
-      }
+      await armazem.apagar(a);
+      // Sem isto o arquivo continuaria contando no espaço da clínica.
+      await db.query('DELETE FROM public.armazenamento_objetos WHERE caminho = $1', [a.caminho]);
       apagados += 1;
     } catch (e) {
-      console.warn(`  não apagou ${a.chave}: ${e.message}`);
+      console.warn(`  não apagou ${a.caminho}: ${e.message}`);
     }
   }
-  console.log(`\n${apagados} de ${achados.length} apagados.`);
-  return apagados === achados.length ? 0 : 1;
+  console.log(`\n${apagados} de ${sobras.length} apagados.`);
+  return apagados === sobras.length ? 0 : 1;
 }
 
-await db.connect();
-try {
-  process.exitCode = await principal();
-} catch (e) {
-  console.error('ERRO:', e.message);
-  process.exitCode = 1;
-} finally {
-  await db.end().catch(() => undefined);
-  s3?.destroy();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  exigir('DATABASE_URL');
+  const armazem = abrirArmazem();
+  console.log(`Banco: ${ondeMexe()}\nArquivos: ${armazem.onde}\n${APAGAR ? 'MODO: APAGAR' : 'MODO: só lista (nada é apagado)'}\n`);
+  if (APAGAR && !(await confirmarBanco())) {
+    console.error('Nada foi apagado: o nome do banco não confere.');
+    process.exit(1);
+  }
+  const db = new pg.Client(conexaoPg());
+  await db.connect();
+  try {
+    process.exitCode = await principal(db, armazem);
+  } catch (e) {
+    console.error('ERRO:', e.message);
+    process.exitCode = 1;
+  } finally {
+    await db.end().catch(() => undefined);
+  }
 }
