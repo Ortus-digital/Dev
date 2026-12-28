@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
 #
-# Ortus — chama uma rotina agendada do próprio site.
+# Ortus — chama uma rotina agendada da própria API.
 #
-# Quem roda: os serviços ortus-backup, ortus-lembretes, ortus-assinaturas,
-# ortus-vigia e ortus-rapida (timers do systemd), como usuário `ortus`.
-# Instalado em /usr/local/bin/ortus-chamar-rotina (veja docs/ORACLE.md).
+# Quem roda: os timers do systemd que deploy/publicar.sh cria (backup,
+# lembretes, assinaturas, vigia e rapida), com o usuário da API.
 #
 # Uso:
-#   ortus-chamar-rotina <nome> <caminho>
-#   ortus-chamar-rotina lembretes '/api/lembretes/processar?enviar=true'
+#   chamar-rotina.sh <nome> <caminho>
+#   chamar-rotina.sh lembretes '/api/lembretes/processar?enviar=true'
 #
 # O que faz:
-#   1. Lê CRON_SECRET (e PORT) de /etc/ortus/ortus.env. Só essas duas linhas:
-#      as outras chaves do arquivo não entram no ambiente deste processo.
-#   2. Chama http://127.0.0.1:<PORT><caminho> com
+#   1. Lê CRON_SECRET de /etc/ortus/api.env. Só essa linha: as outras chaves do
+#      arquivo não entram no ambiente deste processo.
+#   2. Chama http://127.0.0.1:<porta><caminho> com
 #      `Authorization: Bearer <CRON_SECRET>`.
 #   3. Registra o código HTTP, o tempo e um resumo com números e
 #      verdadeiro/falso da resposta. O corpo nunca é impresso, e nenhum texto
@@ -29,25 +28,26 @@
 # nos argumentos. Não ligue `set -x` neste arquivo.
 #
 # Ajustes pelo ambiente (a unidade do systemd define os que precisa):
+#   ROTINA_PORTA         a porta da API (padrão 3510)
 #   ROTINA_TEMPO_MAX     segundos por chamada (padrão 120)
 #   ROTINA_REPETICOES    quantas chamadas no máximo enquanto a resposta
 #                        trouxer "interrompido_por_tempo": true (padrão 1)
-#   ROTINA_ESPERA_SITE   segundos esperando o site abrir a porta (padrão 60)
-#   ORTUS_ENV_FILE       outro arquivo de ambiente (para teste)
+#   ROTINA_ESPERA_API    segundos esperando a API abrir a porta (padrão 60)
+#   ORTUS_ENV_FILE       outro arquivo de ambiente (a demonstração tem o dela)
 #
 # Códigos de saída:
 #   0  resposta 2xx
 #   1  resposta fora de 2xx (401, 500, 503...)
 #   2  uso errado ou configuração faltando
-#   3  o site não respondeu (fora do ar, porta errada ou tempo esgotado)
+#   3  a API não respondeu (fora do ar, porta errada ou tempo esgotado)
 
 set -uo pipefail
 umask 077
 
-ARQUIVO_ENV="${ORTUS_ENV_FILE:-/etc/ortus/ortus.env}"
+ARQUIVO_ENV="${ORTUS_ENV_FILE:-/etc/ortus/api.env}"
 TEMPO_MAX="${ROTINA_TEMPO_MAX:-120}"
 REPETICOES="${ROTINA_REPETICOES:-1}"
-ESPERA_SITE="${ROTINA_ESPERA_SITE:-60}"
+ESPERA_API="${ROTINA_ESPERA_API:-60}"
 
 nome="${1:-}"
 caminho="${2:-}"
@@ -58,26 +58,26 @@ avisar() {
 
 if [[ ! "$nome" =~ ^[a-z0-9_-]{1,40}$ ]] || [[ ! "$caminho" =~ ^/api/[A-Za-z0-9/_.?=\&-]{1,200}$ ]]; then
   nome="${nome:-?}"
-  avisar "ERRO de uso. Exemplo: ortus-chamar-rotina lembretes '/api/lembretes/processar?enviar=true'"
+  avisar "ERRO de uso. Exemplo: chamar-rotina.sh lembretes '/api/lembretes/processar?enviar=true'"
   exit 2
 fi
 
-for numero in "$TEMPO_MAX" "$REPETICOES" "$ESPERA_SITE"; do
+for numero in "$TEMPO_MAX" "$REPETICOES" "$ESPERA_API"; do
   if [[ ! "$numero" =~ ^[0-9]{1,5}$ ]]; then
-    avisar "ERRO: ROTINA_TEMPO_MAX, ROTINA_REPETICOES e ROTINA_ESPERA_SITE têm que ser números inteiros."
+    avisar "ERRO: ROTINA_TEMPO_MAX, ROTINA_REPETICOES e ROTINA_ESPERA_API têm que ser números inteiros."
     exit 2
   fi
 done
 (( REPETICOES >= 1 )) || REPETICOES=1
 
 if [[ ! -r "$ARQUIVO_ENV" ]]; then
-  avisar "ERRO: não consigo ler $ARQUIVO_ENV. Rode como usuário ortus e confira dono root, grupo ortus, modo 0640."
+  avisar "ERRO: não consigo ler $ARQUIVO_ENV. Ele é de root, do grupo da API, modo 0640."
   exit 2
 fi
 
 # Valor de uma variável do arquivo de ambiente. Vale a última ocorrência.
 # Tira espaços das pontas, o \r de arquivo salvo no Windows e um par de aspas
-# em volta — o mesmo valor que o systemd entrega ao site para um valor simples.
+# em volta — o mesmo valor que o systemd entrega à API para um valor simples.
 ler_variavel() {
   local linha valor
   linha="$(grep -E "^[[:space:]]*$1=" "$ARQUIVO_ENV" | tail -n 1)"
@@ -104,19 +104,18 @@ if [[ ! "$segredo" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
   exit 2
 fi
 
-porta="$(ler_variavel PORT)"
-porta="${porta:-3500}"
+porta="${ROTINA_PORTA:-3510}"
 if [[ ! "$porta" =~ ^[0-9]{2,5}$ ]]; then
-  avisar "ERRO: PORT inválida em $ARQUIVO_ENV."
+  avisar "ERRO: ROTINA_PORTA inválida."
   exit 2
 fi
 
 corpo="$(mktemp)" || { avisar "ERRO: não consegui criar arquivo temporário."; exit 2; }
 trap 'rm -f "$corpo"' EXIT
 
-# Logo depois do boot o timer pode disparar antes de o site abrir a porta.
-esperar_site() {
-  local limite=$(( SECONDS + ESPERA_SITE ))
+# Logo depois do boot o timer pode disparar antes de a API abrir a porta.
+esperar_api() {
+  local limite=$(( SECONDS + ESPERA_API ))
   while :; do
     if (exec 3<>"/dev/tcp/127.0.0.1/$porta") 2>/dev/null; then
       return 0
@@ -164,8 +163,8 @@ resumir() {
   ' "$1" 2>/dev/null || builtin printf 'nao\t(não consegui resumir)'
 }
 
-if ! esperar_site; then
-  avisar "ERRO: nada escutando em 127.0.0.1:$porta depois de ${ESPERA_SITE}s. Veja: systemctl status ortus"
+if ! esperar_api; then
+  avisar "ERRO: nada escutando em 127.0.0.1:$porta depois de ${ESPERA_API}s. Veja: systemctl status ortus-api"
   exit 3
 fi
 
@@ -183,7 +182,7 @@ while :; do
         --connect-timeout 5 \
         --max-time "$TEMPO_MAX" \
         --header 'Accept: application/json' \
-        --user-agent 'ortus-chamar-rotina' \
+        --user-agent 'chamar-rotina.sh' \
         --output "$corpo" \
         --write-out '%{http_code} %{time_total}' \
         "http://127.0.0.1:${porta}${caminho}"
@@ -194,7 +193,7 @@ while :; do
   tempo="${saida#* }"
 
   if (( falha_curl != 0 )); then
-    avisar "chamada=$chamada ERRO: o site não respondeu (curl saiu com $falha_curl). Veja: journalctl -u ortus -n 50"
+    avisar "chamada=$chamada ERRO: a API não respondeu (curl saiu com $falha_curl). Veja: journalctl -u ortus-api -n 50"
     exit 3
   fi
 
@@ -207,7 +206,7 @@ while :; do
     "$nome" "$chamada" "$codigo" "$tempo" "$bytes" "$resumo"
 
   if [[ ! "$codigo" =~ ^2[0-9][0-9]$ ]]; then
-    avisar "FALHA: resposta HTTP $codigo. O motivo, já sem dado pessoal, fica no log do site: journalctl -u ortus -n 50"
+    avisar "FALHA: resposta HTTP $codigo. O motivo, já sem dado pessoal, fica no registro da API: journalctl -u ortus-api -n 50"
     exit 1
   fi
 

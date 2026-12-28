@@ -1,0 +1,20 @@
+# @SISTEMA@: cópia diária do banco inteiro (deploy/copiar-banco.sh). Gerado por deploy/publicar.sh.
+#   Tirar uma agora:  sudo systemctl start @SISTEMA@-copia.service
+
+[Unit]
+Description=@SISTEMA@ - cópia do banco
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=postgres
+Group=@SISTEMA@-api
+ExecStart=/usr/bin/bash /opt/@SISTEMA@/atual/ortus/deploy/copiar-banco.sh @BANCO@ /var/lib/@SISTEMA@/backup
+TimeoutStartSec=1800
+Nice=10
+IOSchedulingClass=idle
+SyslogIdentifier=@SISTEMA@-copia
+
+@TRANCAS@
+ReadWritePaths=/var/lib/@SISTEMA@/backup
+UMask=0077

@@ -1,0 +1,11 @@
+# @SISTEMA@: quando roda a rotina "@ROTINA@". Gerado por deploy/publicar.sh.
+[Unit]
+Description=@SISTEMA@ - agenda da rotina @ROTINA@
+
+[Timer]
+@HORARIOS@
+Persistent=true
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

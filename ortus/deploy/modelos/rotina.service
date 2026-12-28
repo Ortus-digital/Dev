@@ -1,0 +1,22 @@
+# @SISTEMA@: rotina "@ROTINA@" (@CAMINHO@). Gerada por deploy/publicar.sh; quem dispara é o timer.
+#   Rodar agora:      sudo systemctl start @SISTEMA@-@ROTINA@.service
+#   Ver o resultado:  journalctl -u @SISTEMA@-@ROTINA@ -n 20 --no-pager
+
+[Unit]
+Description=@SISTEMA@ - rotina @ROTINA@
+After=@SISTEMA@-api.service
+
+[Service]
+Type=oneshot
+User=@SISTEMA@-api
+Group=@SISTEMA@-api
+Environment=ORTUS_ENV_FILE=/etc/@SISTEMA@/api.env ROTINA_PORTA=@PORTA_API@ ROTINA_REPETICOES=@REPETICOES@ ROTINA_TEMPO_MAX=120
+ExecStart=/usr/bin/bash /opt/@SISTEMA@/atual/ortus/deploy/chamar-rotina.sh @ROTINA@ "@CAMINHO@"
+TimeoutStartSec=900
+SyslogIdentifier=@SISTEMA@-@ROTINA@
+
+@TRANCAS@
+UMask=0077
+# Só fala com a própria API, na própria máquina.
+IPAddressDeny=any
+IPAddressAllow=localhost

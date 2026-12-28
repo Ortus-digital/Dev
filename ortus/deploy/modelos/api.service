@@ -1,0 +1,35 @@
+# @SISTEMA@: a API (NestJS), em 127.0.0.1:@PORTA_API@. Gerado por deploy/publicar.sh.
+# É a única que fala com o banco. As variáveis (e os segredos) estão em /etc/@SISTEMA@/api.env.
+
+[Unit]
+Description=@SISTEMA@ - API (127.0.0.1:@PORTA_API@)
+After=network-online.target postgresql.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@SISTEMA@-api
+Group=@SISTEMA@-api
+WorkingDirectory=/opt/@SISTEMA@/atual/ortus/api
+EnvironmentFile=/etc/@SISTEMA@/api.env
+EnvironmentFile=-/opt/@SISTEMA@/atual/versao.env
+Environment=NODE_ENV=production API_PORT=@PORTA_API@
+ExecStart=/usr/bin/node /opt/@SISTEMA@/atual/ortus/api/dist/api/src/main.js
+Restart=always
+# Se não sobe, espera cada vez mais (até 2 minutos) em vez de gastar o processador dos outros sistemas.
+RestartSec=3
+RestartSteps=5
+RestartMaxDelaySec=2min
+TimeoutStopSec=30
+SyslogIdentifier=@SISTEMA@-api
+MemoryHigh=700M
+MemoryMax=1000M
+
+@TRANCAS@
+# As fotos e os documentos, quando não há R2. É só aqui que ela grava.
+ReadWritePaths=/var/lib/@SISTEMA@/arquivos
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,34 @@
+# @SISTEMA@: o site (Next.js), em 127.0.0.1:@PORTA_SITE@. Gerado por deploy/publicar.sh.
+# Só desenha as telas: não tem senha de banco nem segredo nenhum. Quem tem é a API.
+
+[Unit]
+Description=@SISTEMA@ - site (127.0.0.1:@PORTA_SITE@)
+After=network-online.target @SISTEMA@-api.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@SISTEMA@
+Group=@SISTEMA@
+WorkingDirectory=/opt/@SISTEMA@/atual/ortus
+EnvironmentFile=/etc/@SISTEMA@/site.env
+Environment=NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
+ExecStart=/usr/bin/node /opt/@SISTEMA@/atual/ortus/node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port @PORTA_SITE@
+Restart=always
+# Se não sobe, espera cada vez mais (até 2 minutos) em vez de gastar o processador dos outros sistemas.
+RestartSec=3
+RestartSteps=5
+RestartMaxDelaySec=2min
+TimeoutStopSec=20
+SyslogIdentifier=@SISTEMA@-site
+# A máquina é dividida com outros sistemas.
+MemoryHigh=900M
+MemoryMax=1200M
+
+@TRANCAS@
+ReadWritePaths=-/opt/@SISTEMA@/atual/ortus/.next/cache
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
