@@ -8,11 +8,11 @@ export default function DashboardLoading() {
           para nada mudar de lugar quando ela chega. */}
       <div className="flex min-h-0 flex-1 flex-col gap-2.5 lg:hidden">
         <div className="-mx-2.5 -mt-2.5 flex shrink-0 flex-col items-center gap-3 rounded-b-[2rem] bg-[var(--painel-noite)] px-3 pb-3 pt-[calc(env(safe-area-inset-top)+1rem)] sm:-mx-3 sm:-mt-3 md:-mx-4 md:-mt-3.5">
-          <div className="flex w-full gap-2">
-            <div className="h-11 flex-1 animate-pulse rounded-xl bg-white/10" />
-            <div className="h-11 w-11 animate-pulse rounded-xl bg-white/10" />
+          <div className={`${s.topo} w-full`}>
+            <div className="h-40 animate-pulse rounded-[1.35rem] bg-white/90" />
+            <Atalhos />
           </div>
-          <div className="h-40 w-full animate-pulse rounded-[1.35rem] bg-white/90" />
+          <div className="h-11 w-full animate-pulse rounded-xl bg-white/10" />
         </div>
         <div className="flex shrink-0 items-center justify-between">
           <div className="h-10 w-10 animate-pulse rounded-full bg-neutral-200" />
@@ -26,9 +26,11 @@ export default function DashboardLoading() {
       </div>
 
       <div className="hidden min-h-0 flex-1 grid-cols-[minmax(0,1fr)_17.75rem] gap-3 lg:grid" aria-hidden="true">
-        <div className="grid min-h-0 grid-rows-[37px_10rem_1fr] gap-3">
-          <div className="w-[clamp(240px,24vw,340px)] animate-pulse rounded-xl bg-white" />
-          <div className="rounded-[1.35rem] bg-[var(--painel-noite)]" />
+        <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-3">
+          <div className={s.topo}>
+            <div className="rounded-[1.35rem] bg-[var(--painel-noite)]" />
+            <Atalhos />
+          </div>
           {NO_APLICATIVO ? (
             <div className="grid grid-cols-2 gap-3">
               <div className="grid grid-rows-[6rem_1fr] gap-3">
@@ -43,7 +45,7 @@ export default function DashboardLoading() {
           ) : (
             <div className={s.area}>
               <div className={s.bento}>
-                <span className={`${s.resumo} ${s.card} h-24`} />
+                <span className={`${s.resumo} ${s.card}`} />
                 <span className={`${s.calculadora} ${s.card}`} />
                 <span className={`${s.tarefas} ${s.card}`} />
                 <span className="rounded-[1.35rem] bg-neutral-200" style={{ gridArea: 'som' }} />
@@ -57,6 +59,14 @@ export default function DashboardLoading() {
           <div className="rounded-[1.35rem] bg-white" />
         </div>
       </div>
+    </div>
+  );
+}
+
+function Atalhos() {
+  return (
+    <div className={s.ferramentas} aria-hidden>
+      {[1, 2, 3].map((n) => <span key={n} className={`${s.icone} animate-pulse`} />)}
     </div>
   );
 }

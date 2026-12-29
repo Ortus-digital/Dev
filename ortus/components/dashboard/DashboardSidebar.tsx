@@ -24,7 +24,7 @@ import {
   Smile,
   User,
   Users,
-} from 'lucide-react';
+} from './IconeMenu';
 import BentoClinicSwitcher from '@/components/dashboard/BentoClinicSwitcher';
 import { useImagemSdr } from '@/lib/imagemSdr';
 import { WHATSAPP_ATIVO } from '@/lib/whatsappCliente';

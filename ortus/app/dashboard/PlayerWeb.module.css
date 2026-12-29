@@ -1,7 +1,70 @@
-.player {
+.som {
   --verde: #1ed760;
   --carvao: #171717;
   grid-area: som;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(44px, 4.6cqw, 56px);
+  gap: 9px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.volume {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 5px 5px 0;
+  color: white;
+  background: #0a0a0a;
+  border-radius: 1.1rem;
+}
+
+.trilho {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  border-radius: .8rem;
+}
+
+.nivel {
+  position: absolute;
+  inset: auto 0 0;
+  border-radius: inherit;
+  background: linear-gradient(var(--verde), #cbf4d7);
+}
+
+.trilho input {
+  position: absolute;
+  inset: 0 -5px;
+  margin: 0;
+  width: calc(100% + 10px);
+  height: 100%;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  cursor: ns-resize;
+  touch-action: none;
+  opacity: 0;
+}
+
+.volume button {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 2px;
+  height: 48px;
+  margin-inline: -5px;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  border-radius: 1rem;
+}
+
+.volume button:hover { color: var(--verde); }
+.som .volume button:focus-visible,
+.trilho:has(:focus-visible) { outline: 2px solid white; outline-offset: -3px; }
+.trilho:has(:focus-visible) { outline-offset: 1px; }
+
+.player {
   container-type: size;
   display: grid;
   grid-template-rows: 18% minmax(0, 1fr);
@@ -180,5 +243,5 @@
 .controles button:nth-child(2) svg { width: 46%; height: 46%; margin-left: 5%; }
 
 @media (max-width: 639px) {
-  .player { height: clamp(270px, 94vw, 410px); }
+  .som { height: clamp(270px, 89vw, 410px); }
 }

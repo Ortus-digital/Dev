@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Building2, Check, ChevronsUpDown, Globe } from 'lucide-react';
+import { Building2, Check, ChevronsUpDown, Globe } from './IconeMenu';
 import { getClinicLabel, redeDaUnidade, useClinica } from '@/app/context/ClinicaContext';
 import BentoSidebarTooltip from '@/components/bento/BentoSidebarTooltip';
 import { andarComSetas, useLista } from '@/components/ui/popup';

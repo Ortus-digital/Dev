@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { IconVolume, IconVolumeOff } from '@tabler/icons-react';
 import { Check, Play, SkipBack, SkipForward } from 'lucide-react';
 import s from './PlayerWeb.module.css';
 
@@ -23,50 +25,89 @@ function Capa() {
   );
 }
 
+function Volume() {
+  const [nivel, setNivel] = useState(65);
+  const [anterior, setAnterior] = useState(65);
+
+  function alternarSom() {
+    if (nivel > 0) {
+      setAnterior(nivel);
+      setNivel(0);
+    } else {
+      setNivel(anterior);
+    }
+  }
+
+  return (
+    <div className={s.volume}>
+      <div className={s.trilho}>
+        <div aria-hidden className={s.nivel} style={{ height: nivel + '%' }} />
+        <input
+          type="range"
+          min={0}
+          max={100}
+          value={nivel}
+          aria-label="Volume"
+          aria-orientation="vertical"
+          aria-valuetext={nivel + '%'}
+          onChange={(evento) => setNivel(evento.currentTarget.valueAsNumber)}
+        />
+      </div>
+      <button type="button" aria-label={nivel ? 'Silenciar' : 'Restaurar volume'} onClick={alternarSom}>
+        {nivel ? <IconVolume size={16} stroke={1.7} /> : <IconVolumeOff size={16} stroke={1.7} />}
+        {nivel}%
+      </button>
+    </div>
+  );
+}
+
 /** Modelo visual da web. O tocador do aplicativo continua em PlayerClinica. */
 export default function PlayerWeb({ agora }: { agora: number }) {
   const hora = new Date(agora).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
   return (
-    <section className={s.player} aria-label="Spotify, prévia visual sem reprodução">
-      <div className={s.aba}>
-        <svg className={s.curva} viewBox="0 0 100 50" preserveAspectRatio="none" aria-hidden>
-          <path d="M0 50V0H51C63 0 59 50 78 50Z" />
-        </svg>
-        <h2>
-          <svg viewBox="0 0 32 32" aria-hidden>
-            <circle cx="16" cy="16" r="16" fill="currentColor" />
-            <path d="M6 11c6-2 15-1.6 21 1.7m-20 3c5.5-1.6 13-1.3 18 1.8m-17 3c5-1.2 10.5-1.1 15 1.6" fill="none" stroke="#101010" strokeWidth="2.6" strokeLinecap="round" />
+    <section className={s.som} aria-label="Spotify, prévia visual sem reprodução">
+      <div className={s.player}>
+        <div className={s.aba}>
+          <svg className={s.curva} viewBox="0 0 100 50" preserveAspectRatio="none" aria-hidden>
+            <path d="M0 50V0H51C63 0 59 50 78 50Z" />
           </svg>
-          Spotify
-        </h2>
-        <time suppressHydrationWarning>{hora}</time>
-      </div>
-      <div className={s.corpo}>
-        <div className={s.faixa}>
-          <Capa />
-          <div className={s.ambiente}>
-            <div>Som ambiente <span><Check strokeWidth={3} aria-hidden /></span></div>
-            <div className={s.ondas} aria-hidden>
-              {ondas.map((altura, i) => <i key={i} style={{ height: altura + '%' }} />)}
+          <h2>
+            <svg viewBox="0 0 32 32" aria-hidden>
+              <circle cx="16" cy="16" r="16" fill="currentColor" />
+              <path d="M6 11c6-2 15-1.6 21 1.7m-20 3c5.5-1.6 13-1.3 18 1.8m-17 3c5-1.2 10.5-1.1 15 1.6" fill="none" stroke="#101010" strokeWidth="2.6" strokeLinecap="round" />
+            </svg>
+            Spotify
+          </h2>
+          <time suppressHydrationWarning>{hora}</time>
+        </div>
+        <div className={s.corpo}>
+          <div className={s.faixa}>
+            <Capa />
+            <div className={s.ambiente}>
+              <div>Som ambiente <span><Check strokeWidth={3} aria-hidden /></span></div>
+              <div className={s.ondas} aria-hidden>
+                {ondas.map((altura, i) => <i key={i} style={{ height: altura + '%' }} />)}
+              </div>
+            </div>
+          </div>
+          <div className={s.detalhes}>
+            <div className={s.titulo}>
+              <strong>Maré de Prata</strong>
+              <span>Orla Trio</span>
+            </div>
+            <div className={s.tempo} aria-hidden>
+              <div><i /></div>
+              <span>1:14</span><span>3:22</span>
+            </div>
+            <div className={s.controles} title="Prévia sem reprodução">
+              <button type="button" disabled aria-label="Faixa anterior"><SkipBack /></button>
+              <button type="button" disabled aria-label="Reproduzir"><Play /></button>
+              <button type="button" disabled aria-label="Próxima faixa"><SkipForward /></button>
             </div>
           </div>
         </div>
-        <div className={s.detalhes}>
-          <div className={s.titulo}>
-            <strong>Maré de Prata</strong>
-            <span>Orla Trio</span>
-          </div>
-          <div className={s.tempo} aria-hidden>
-            <div><i /></div>
-            <span>1:14</span><span>3:22</span>
-          </div>
-          <div className={s.controles} title="Prévia sem reprodução">
-            <button type="button" disabled aria-label="Faixa anterior"><SkipBack /></button>
-            <button type="button" disabled aria-label="Reproduzir"><Play /></button>
-            <button type="button" disabled aria-label="Próxima faixa"><SkipForward /></button>
-          </div>
-        </div>
       </div>
+      <Volume />
     </section>
   );
 }

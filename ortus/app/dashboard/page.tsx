@@ -19,20 +19,22 @@ import ModalNovoAgendamento from '@/components/agenda/ModalNovoAgendamento';
 import { lerPessoaDaAgenda } from '@/components/agenda/pessoaDaAgenda';
 import {
   ArrowUpRight,
-  Bell,
-  Calculator,
-  CalendarDays,
   CalendarPlus,
   Check,
   ChevronLeft,
   ChevronRight,
   FileText,
-  ListChecks,
   RotateCw,
-  Search,
-  Settings2,
   X,
 } from 'lucide-react';
+import {
+  IconAdjustmentsHorizontal,
+  IconBell,
+  IconCalculator,
+  IconCalendarCheck,
+  IconChecklist,
+  IconSearch,
+} from '@tabler/icons-react';
 import { BotaoChamar } from '@/components/chamadas/BotaoChamar';
 import { useInboxCounts } from '@/hooks/useInboxCounts';
 import { useFotoPaciente } from '@/hooks/useFotoPaciente';
@@ -280,7 +282,7 @@ async function lerDetalhe(pacienteId: string) {
 }
 
 function GradePainel({ children }: { children: ReactNode }) {
-  const posicao = 'order-4 min-w-0 lg:col-start-1 lg:row-start-3 lg:min-h-0';
+  const posicao = 'order-4 min-w-0 lg:col-start-1 lg:row-start-2 lg:min-h-0';
   if (NO_APLICATIVO) {
     return <div className={`${posicao} grid gap-2.5 sm:grid-cols-2 lg:gap-3`}>{children}</div>;
   }
@@ -531,36 +533,117 @@ export default function Dashboard() {
   return (
     <div className={`${s.painel} flex h-full min-h-0 flex-col overflow-x-hidden overflow-y-auto px-2.5 py-2.5 sm:px-3 sm:py-3 md:px-4 md:py-3.5 lg:overflow-hidden`}>
       <Aviso mensagem={aviso?.texto ?? null} />
-      <div className="grid gap-2.5 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_17.75rem] lg:grid-rows-[auto_auto_minmax(0,1fr)] lg:gap-3">
-        <div className="relative order-1 -mx-2.5 -mt-2.5 flex flex-col gap-3 overflow-hidden rounded-b-[2rem] bg-[var(--painel-noite)] px-3 pb-3 pt-[calc(env(safe-area-inset-top)+1rem)] sm:-mx-3 sm:-mt-3 md:-mx-4 md:-mt-3.5 lg:contents">
-        <div className={`${s.reflexo} lg:hidden`} aria-hidden />
-        <header className="relative order-1 lg:col-start-1 lg:row-start-1">
-          <div className="flex w-full items-center gap-2 lg:hidden">
-            <BentoClinicSwitcher variant="sidebar" className="flex-1 [&>button]:min-h-11 [&>button]:rounded-xl" />
-            <button type="button" aria-label="Buscar" aria-haspopup="dialog" onClick={abrirBusca}
-              className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-white/10 text-white">
-              <Search size={18} />
-            </button>
-          </div>
-          <div className={s.ferramentas}>
-            <button
-              type="button"
-              onClick={abrirBusca}
-              aria-label="Buscar"
-              aria-haspopup="dialog"
-              aria-keyshortcuts="Control+k Meta+k"
-              className={s.busca}
-            >
-              <Search size={16} />
-              <span>Buscar paciente ou atalho</span>
-            </button>
+      <div className="grid gap-2.5 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_17.75rem] lg:grid-rows-[auto_minmax(0,1fr)] lg:gap-3">
+        <div className={`${s.topo} relative order-1 min-w-0 max-lg:-mx-2.5 max-lg:-mt-2.5 max-lg:overflow-hidden max-lg:rounded-b-[2rem] max-lg:bg-[var(--painel-noite)] max-lg:px-3 max-lg:pb-3 max-lg:pt-[calc(env(safe-area-inset-top)+1rem)] sm:max-lg:-mx-3 sm:max-lg:-mt-3 md:max-lg:-mx-4 md:max-lg:-mt-3.5`}>
+          <div className={`${s.reflexo} lg:hidden`} aria-hidden />
+          <section className="relative min-w-0 flex min-h-[8.5rem] flex-col justify-between overflow-hidden rounded-[1.35rem] bg-white p-4 text-neutral-900 shadow-[0_8px_24px_rgba(0,0,0,0.18)] lg:bg-[var(--painel-noite)] lg:text-white lg:shadow-none">
+            <div className={`${s.reflexo} max-lg:hidden`} aria-hidden />
+            <div className="relative z-[1] flex items-center gap-3">
+              {(emAtendimento || proximoAgendamento) && (
+                <FotoPaciente
+                  pacienteId={(emAtendimento ? pacienteCurso : proximoAgendamento?.pacientes)?.id}
+                  nome={(emAtendimento ? pacienteCurso : proximoAgendamento?.pacientes)?.nome}
+                  url={(emAtendimento ? pacienteCurso : proximoAgendamento?.pacientes)?.foto_url}
+                  claro
+                  grande
+                />
+              )}
+              <div className="min-w-0">
+                {emAtendimento ? (
+                  <>
+                    <p className="text-sm text-neutral-600 lg:text-neutral-300">Em atendimento · {hora(emAtendimento.data_hora)}</p>
+                    {/* Celular: nome e procedimento quebram a linha em vez de cortar com reticências. */}
+                    <h2 className="mt-1 break-words text-xl font-semibold tracking-tight text-neutral-900 lg:truncate lg:text-white">{pacienteCurso?.nome || 'Paciente'}</h2>
+                    <p className="mt-0.5 break-words text-sm text-neutral-500 lg:truncate lg:text-neutral-300">
+                      {emAtendimento.procedimento || 'Consulta'}
+                      {anosCurso != null ? ` · ${anosCurso} anos` : ''}
+                    </p>
+                  </>
+                ) : listaHoje === null ? (
+                  <>
+                    <p className="text-sm text-neutral-600 lg:text-neutral-300">Agenda de hoje</p>
+                    <h2 className="mt-1 break-words text-xl font-semibold tracking-tight text-neutral-900 lg:text-white">{erroHoje ? 'Não deu para carregar' : 'Carregando…'}</h2>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-sm text-neutral-600 lg:text-neutral-300">Nenhum atendimento agora</p>
+                    <h2 className="mt-1 break-words text-xl font-semibold tracking-tight text-neutral-900 lg:truncate lg:text-white">
+                      {proximoAgendamento?.pacientes?.nome || 'Nenhum paciente em curso'}
+                    </h2>
+                    <p className="mt-0.5 text-sm text-neutral-600 lg:text-neutral-300">
+                      {proximoAgendamento
+                        ? `Próxima consulta · ${hora(proximoAgendamento.data_hora)} · ${proximoAgendamento.procedimento || 'Consulta'}`
+                        : abreAgenda ? 'Abra a agenda e encaixe o próximo paciente.' : 'Não há mais consultas para hoje.'}
+                    </p>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className={`${s.acoes} relative z-[1] mt-3 flex flex-wrap gap-2`}>
+              {emAtendimento ? (
+                <>
+                  {podeConcluir(emAtendimento.clinica_id) && (
+                    <button
+                      type="button"
+                      onClick={() => setConcluindoId(Number(emAtendimento.id))}
+                      className={s.principal}
+                    >
+                      <Check size={15} />
+                      Concluir
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => openPatient(pacienteCurso?.id)}
+                    className={s.secundario}
+                  >
+                    <FileText size={15} />
+                    Ficha
+                  </button>
+                  <BotaoChamar
+                    clinicaId={emAtendimento.clinica_id ? Number(emAtendimento.clinica_id) : null}
+                    agendamentoId={Number(emAtendimento.id)}
+                    className={s.secundario}
+                  />
+                </>
+              ) : (
+                <>
+                  {abreAgenda && (
+                    <Link href="/agenda" className={s.principal}>
+                      Ver agenda
+                    </Link>
+                  )}
+                  {proximoAgendamento && (
+                    <BotaoChamar
+                      clinicaId={proximoAgendamento.clinica_id ? Number(proximoAgendamento.clinica_id) : null}
+                      agendamentoId={Number(proximoAgendamento.id)}
+                      className={s.secundario}
+                    />
+                  )}
+                </>
+              )}
+            </div>
+          </section>
+          <div className={s.ferramentas} role="group" aria-label="Atalhos do painel">
+            <DicaBotao texto="Buscar paciente ou atalho">
+              <button
+                type="button"
+                onClick={abrirBusca}
+                aria-label="Buscar"
+                aria-haspopup="dialog"
+                aria-keyshortcuts="Control+k Meta+k"
+                className={s.icone}
+              >
+                <IconSearch size={19} aria-hidden />
+              </button>
+            </DicaBotao>
             <DicaBotao texto="Mensagens e notificações">
               <Link
                 href="/mensagens"
                 aria-label="Mensagens e notificações"
                 className={s.icone}
               >
-                <Bell size={18} />
+                <IconBell size={19} aria-hidden />
                 {(mensagensCount + notificacoesCount) > 0 && (
                   <span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-red-500 ring-2 ring-white" aria-hidden />
                 )}
@@ -573,104 +656,15 @@ export default function Dashboard() {
                   aria-label="Configurações"
                   className={s.icone}
                 >
-                  <Settings2 size={18} />
+                  <IconAdjustmentsHorizontal size={19} aria-hidden />
                 </Link>
               </DicaBotao>
             )}
           </div>
-        </header>
-
-        <section className="relative order-2 flex min-h-[8.5rem] flex-col justify-between overflow-hidden rounded-[1.35rem] bg-white p-4 text-neutral-900 shadow-[0_8px_24px_rgba(0,0,0,0.18)] lg:col-start-1 lg:row-start-2 lg:bg-[var(--painel-noite)] lg:text-white lg:shadow-none">
-          <div className={`${s.reflexo} max-lg:hidden`} aria-hidden />
-          <div className="relative z-[1] flex items-center gap-3">
-            {(emAtendimento || proximoAgendamento) && (
-              <FotoPaciente
-                pacienteId={(emAtendimento ? pacienteCurso : proximoAgendamento?.pacientes)?.id}
-                nome={(emAtendimento ? pacienteCurso : proximoAgendamento?.pacientes)?.nome}
-                url={(emAtendimento ? pacienteCurso : proximoAgendamento?.pacientes)?.foto_url}
-                claro
-                grande
-              />
-            )}
-            <div className="min-w-0">
-              {emAtendimento ? (
-                <>
-                  <p className="text-sm text-neutral-600 lg:text-neutral-300">Em atendimento · {hora(emAtendimento.data_hora)}</p>
-                  {/* Celular: nome e procedimento quebram a linha em vez de cortar com reticências. */}
-                  <h2 className="mt-1 break-words text-xl font-semibold tracking-tight text-neutral-900 lg:truncate lg:text-white">{pacienteCurso?.nome || 'Paciente'}</h2>
-                  <p className="mt-0.5 break-words text-sm text-neutral-500 lg:truncate lg:text-neutral-300">
-                    {emAtendimento.procedimento || 'Consulta'}
-                    {anosCurso != null ? ` · ${anosCurso} anos` : ''}
-                  </p>
-                </>
-              ) : listaHoje === null ? (
-                <>
-                  <p className="text-sm text-neutral-600 lg:text-neutral-300">Agenda de hoje</p>
-                  <h2 className="mt-1 break-words text-xl font-semibold tracking-tight text-neutral-900 lg:text-white">{erroHoje ? 'Não deu para carregar' : 'Carregando…'}</h2>
-                </>
-              ) : (
-                <>
-                  <p className="text-sm text-neutral-600 lg:text-neutral-300">Nenhum atendimento agora</p>
-                  <h2 className="mt-1 break-words text-xl font-semibold tracking-tight text-neutral-900 lg:truncate lg:text-white">
-                    {proximoAgendamento?.pacientes?.nome || 'Nenhum paciente em curso'}
-                  </h2>
-                  <p className="mt-0.5 text-sm text-neutral-600 lg:text-neutral-300">
-                    {proximoAgendamento
-                      ? `Próxima consulta · ${hora(proximoAgendamento.data_hora)} · ${proximoAgendamento.procedimento || 'Consulta'}`
-                      : abreAgenda ? 'Abra a agenda e encaixe o próximo paciente.' : 'Não há mais consultas para hoje.'}
-                  </p>
-                </>
-              )}
-            </div>
-          </div>
-          <div className={`${s.acoes} relative z-[1] mt-3 flex flex-wrap gap-2`}>
-            {emAtendimento ? (
-              <>
-                {podeConcluir(emAtendimento.clinica_id) && (
-                  <button
-                    type="button"
-                    onClick={() => setConcluindoId(Number(emAtendimento.id))}
-                    className={s.principal}
-                  >
-                    <Check size={15} />
-                    Concluir
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => openPatient(pacienteCurso?.id)}
-                  className={s.secundario}
-                >
-                  <FileText size={15} />
-                  Ficha
-                </button>
-                <BotaoChamar
-                  clinicaId={emAtendimento.clinica_id ? Number(emAtendimento.clinica_id) : null}
-                  agendamentoId={Number(emAtendimento.id)}
-                  className={s.secundario}
-                />
-              </>
-            ) : (
-              <>
-                {abreAgenda && (
-                  <Link href="/agenda" className={s.principal}>
-                    Ver agenda
-                  </Link>
-                )}
-                {proximoAgendamento && (
-                  <BotaoChamar
-                    clinicaId={proximoAgendamento.clinica_id ? Number(proximoAgendamento.clinica_id) : null}
-                    agendamentoId={Number(proximoAgendamento.id)}
-                    className={s.secundario}
-                  />
-                )}
-              </>
-            )}
-          </div>
-        </section>
+          <BentoClinicSwitcher variant="sidebar" className="col-span-2 lg:hidden [&>button]:min-h-11 [&>button]:rounded-xl" />
         </div>
 
-        <aside className="order-3 flex min-w-0 flex-col lg:col-start-2 lg:row-span-3 lg:row-start-1 lg:min-h-0">
+        <aside className="order-3 flex min-w-0 flex-col lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:min-h-0">
           <div className="flex items-center justify-between gap-1">
             <button type="button" aria-label="Mês anterior" onClick={() => mudarMes(-1)} className="alvo-toque flex h-10 w-10 items-center justify-center rounded-full text-neutral-500 hover:bg-white lg:h-8 lg:w-8">
               <ChevronLeft size={16} strokeWidth={1.6} />
@@ -918,14 +912,26 @@ export default function Dashboard() {
           <div className="flex h-full min-h-0 min-w-0 flex-col gap-2.5 lg:gap-3">
             <section className={`${card} ${s.resumo} shrink-0 p-4`}>
               <div className="flex items-center justify-between gap-2">
-                <h2 className={s.titulo}><CalendarDays size={17} aria-hidden />Consultas do dia</h2>
+                <h2 className={s.titulo}><IconCalendarCheck size={18} aria-hidden />Consultas do dia</h2>
                 {carregandoDia ? (
                   <span className="h-5 w-20 animate-pulse rounded-full bg-neutral-100" />
                 ) : listaLida === null ? null : (
                   <span className={s.contagem}>{concluidasDia} {concluidasDia === 1 ? 'concluída' : 'concluídas'}</span>
                 )}
               </div>
-              <div className="mt-1 flex items-end gap-4">
+              <div className={`${s.marcador} mt-1 flex items-end gap-4`}>
+                {listaLida !== null && (
+                  <svg className={s.arco} viewBox="0 0 220 140" aria-hidden>
+                    {Array.from({ length: 35 }, (_, i) => (
+                      <path
+                        key={i}
+                        d="M110 10v22"
+                        transform={`rotate(${(i - 17) * 6} 110 110)`}
+                        data-ativo={i < Math.round(ratioConsultas * 35)}
+                      />
+                    ))}
+                  </svg>
+                )}
                 {carregandoDia ? (
                   <div className="h-10 w-20 animate-pulse rounded-xl bg-neutral-100" />
                 ) : listaLida === null ? (
@@ -954,14 +960,14 @@ export default function Dashboard() {
             ) : (
               <section className={`${card} ${s.tarefas} flex flex-col p-4 sm:min-h-[14rem] lg:min-h-0 lg:flex-1`}>
                 <div className="flex shrink-0 items-center justify-between gap-2">
-                  <h2 className={s.titulo}><ListChecks size={18} aria-hidden />Tarefas</h2>
+                  <h2 className={s.titulo}><IconChecklist size={18} aria-hidden />Tarefas</h2>
                   {abreTarefas && (
-                    <Link href="/tarefas" className="relative -my-2 -mr-2 inline-flex h-10 items-center px-2 gap-1 text-xs font-medium text-neutral-600 hover:text-neutral-950 lg:m-0 lg:h-auto lg:px-0">
-                      Ver todas <ArrowUpRight size={14} aria-hidden />
+                    <Link href="/tarefas" className={s.todas}>
+                      Ver todas <span><ArrowUpRight size={13} aria-hidden /></span>
                     </Link>
                   )}
                 </div>
-                <p className="shrink-0 text-xs text-neutral-500">Hoje e próximas a vencer</p>
+                <p className="mt-3 shrink-0 px-1 text-xs text-neutral-500">Hoje e próximas a vencer</p>
                 <ul className="mt-2 min-h-0 flex-1 space-y-1 lg:overflow-y-auto lg:overscroll-contain">
                   {tarefasLidas.erro && (
                     <li className="py-2 text-sm text-neutral-600" role="alert">
@@ -1026,7 +1032,7 @@ export default function Dashboard() {
 
           <div className="flex min-w-0 flex-col gap-2.5 lg:min-h-0 lg:gap-3">
             <section className={`${card} ${s.calculadora} flex flex-col overflow-hidden p-4 sm:min-h-[20rem] lg:min-h-0 lg:flex-[1.6]`}>
-              <h2 className={s.titulo}><Calculator size={17} aria-hidden />Calculadora de taxas</h2>
+              <h2 className={s.titulo}><IconCalculator size={18} aria-hidden />Calculadora de taxas</h2>
               {unidadeDasTaxas && <p className="shrink-0 text-xs text-neutral-500">Taxas de {unidadeDasTaxas}</p>}
               {/* Celular: um campo por linha; lado a lado o nome da taxa escolhida ficava cortado. */}
               <div className={`${s.campos} mt-2 grid shrink-0 items-end gap-2`}>

@@ -13,21 +13,29 @@ body.ativo [data-menu-lateral] :is(a, button):focus-visible {
   outline-offset: -2px;
 }
 
+body.ativo [data-menu-lateral="compacto"] { width: 48px; }
+body.ativo [data-menu-lateral="compacto"] > :is(nav, div) { padding-inline: 4px; }
+body.ativo [data-menu-lateral="aberto"] { width: 208px; }
+
 body.ativo [data-menu-lateral] nav {
-  gap: clamp(1px, calc(4vh - 30px), 10px);
+  gap: clamp(3px, .75vh, 9px);
   margin-bottom: 8px;
 }
 
-/* O menu compacto tem um invólucro para a dica de cada ícone. */
 body.ativo [data-menu-lateral] nav > * {
-  flex: 0 1 44px;
-  min-height: 34px;
+  flex: 0 1 35px;
+  min-height: 32px;
 }
 
 body.ativo [data-menu-lateral="compacto"] nav a {
   width: auto;
   height: 100%;
   aspect-ratio: 1;
+}
+
+body.ativo [data-menu-lateral="compacto"] > div :is(a, button) {
+  width: 35px;
+  height: 35px;
 }
 
 body.ativo [data-menu-lateral] :is(a, button) {
@@ -40,11 +48,6 @@ body.ativo [data-menu-lateral] a[aria-current="page"] {
   color: white;
 }
 
-body.ativo [data-menu-lateral] a[aria-current="page"] svg {
-  fill: currentColor;
-  stroke-width: 1.3;
-}
-
 body.ativo [data-menu-lateral="compacto"] :is(a, button) {
   border-radius: 50%;
 }
@@ -54,19 +57,19 @@ body.ativo [data-menu-lateral="compacto"] button[aria-haspopup="listbox"]:not(:h
 }
 
 body.ativo [data-menu-lateral="compacto"] :is(a, button) svg {
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   color: inherit;
 }
 
 body.ativo [data-menu-lateral="compacto"] a[href="/dashboard"] img {
-  width: 30px;
-  height: 30px;
+  width: 23px;
+  height: 23px;
 }
 
 body.ativo [data-menu-lateral="compacto"] a[href="/perfil"] {
-  width: 36px;
-  height: 36px;
+  width: 30px;
+  height: 30px;
   margin-top: 6px;
 }
 
@@ -75,52 +78,150 @@ body.ativo [data-menu-lateral="compacto"] a[href="/perfil"] > :first-child {
   height: 100%;
 }
 
-.area { container-type: inline-size; }
+.area { container: grade / inline-size; }
 
 .bento {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas: "resumo" "tarefas" "taxas" "consulta" "som";
+  grid-template-rows: auto 23rem 23rem auto auto;
   gap: 10px;
 }
 
 .bento > div { display: contents; }
 .bento .resumo { grid-area: resumo; }
 .bento .tarefas { grid-area: tarefas; }
-.bento .tarefas li p:first-child { white-space: normal; }
 .bento .calculadora { grid-area: taxas; }
+
+.bento :is(.tarefas, .calculadora) {
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0 17px 14px;
+  background: var(--painel-noite);
+}
+
+.bento :is(.tarefas, .calculadora)::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 48px 5px 5px;
+  border-radius: 17px;
+  background: white;
+}
+
+.bento :is(.tarefas > div:first-child, .calculadora > h2) {
+  flex: none;
+  height: 48px;
+  color: white;
+}
+
+.bento :is(.tarefas, .calculadora) ul {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.bento .tarefas li p:first-child { white-space: normal; }
+.bento .calculadora > p { margin-top: 10px; }
+.bento .calculadora .campos { margin-top: 12px; }
+.bento .calculadora > p + .campos { margin-top: 4px; }
+
+.todas {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: -5px;
+  padding: 3px 3px 3px 11px;
+  border-radius: 50px;
+  border: 1px solid #404040;
+  background: #242424;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.todas span {
+  display: grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  color: #101010;
+  background: white;
+}
+
+.todas:hover { background: #393939; }
+.bento .todas:focus-visible { outline-color: white; }
+.arco { display: none; }
 
 @media (min-width: 640px) {
   .bento {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-areas:
-      "resumo taxas"
-      "tarefas taxas"
+      "resumo resumo"
+      "taxas tarefas"
       "som consulta";
+    grid-template-rows: auto 24rem clamp(330px, 50vw, 460px);
   }
-}
-
-@media (min-width: 640px) and (max-width: 1023px) {
-  .bento { grid-template-rows: auto auto clamp(360px, 54vw, 485px); }
 }
 
 @media (min-width: 1024px) {
   .area { container-type: size; }
   .bento {
     height: 100%;
-    grid-template-rows: auto minmax(0, 1fr) clamp(242px, 43cqw, 47%);
+    grid-template-rows: 66px minmax(0, 1fr) clamp(236px, 39cqw, 46%);
     gap: 12px;
   }
 
-  @container (min-width: 690px) {
-    .bento {
-      grid-template-columns: minmax(0, 1.12fr) min(31cqw, 57cqh) minmax(0, 1fr);
-      grid-template-areas:
-        "resumo tarefas consulta"
-        "taxas tarefas consulta"
-        "taxas som consulta";
-      grid-template-rows: auto minmax(0, 1fr) clamp(242px, 30cqw, 52%);
+  @container grade (width < 770px) {
+    .bento .resumo {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding-block: 8px;
     }
+    .bento .contagem { display: none; }
+    .bento .marcador { flex: 1; margin-top: 0; align-items: center; }
+    .bento .progresso { max-width: none; }
+    .bento .calculadora .campos { margin-top: 6px; }
+    .bento .calculadora .campo { height: 32px; }
+  }
+
+  @container grade (min-width: 770px) {
+    .bento {
+      grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, .91fr);
+      grid-template-areas:
+        "taxas tarefas consulta"
+        "resumo som consulta";
+      grid-template-rows: minmax(0, 1fr) clamp(244px, 29cqw, 49%);
+    }
+
+    .bento .resumo { display: flex; flex-direction: column; container-type: size; }
+    .bento .marcador {
+      flex: 1;
+      position: relative;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding-top: 22cqh;
+      gap: 6px;
+    }
+    .bento .marcador p { font-size: clamp(32px, min(19cqw, 23cqh), 76px); }
+    .bento .progresso { flex: none; font-size: 15px; color: var(--painel-sinal); }
+    .bento .progresso div { display: none; }
+    .bento .arco {
+      display: block;
+      position: absolute;
+      width: 100%;
+      height: 100%;
+      inset: 0;
+      stroke-width: 4.8;
+      stroke-linecap: round;
+      stroke: #e8e9eb;
+    }
+    .arco [data-ativo="true"] { stroke: var(--painel-sinal); }
   }
 }
 
@@ -149,7 +250,31 @@ body.ativo [data-menu-lateral="compacto"] a[href="/perfil"] > :first-child {
   scrollbar-color: #d8d8d8 transparent;
 }
 
-.ferramentas { display: none; }
+.topo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 46px;
+  gap: 10px;
+}
+
+.ferramentas {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ferramentas .icone {
+  width: 46px;
+  height: 46px;
+  border-radius: 15px;
+}
+
+@media (max-width: 1023px) {
+  .ferramentas .icone { background: #ffffff21; color: white; }
+  .ferramentas .icone:hover { background: #ffffff35; }
+  .painel .ferramentas .icone:focus-visible { outline-color: white; }
+}
 
 .reflexo {
   position: absolute;
@@ -159,7 +284,7 @@ body.ativo [data-menu-lateral="compacto"] a[href="/perfil"] > :first-child {
   opacity: .46;
 }
 
-.icone, .primario, .busca, :is(.principal, .secundario) {
+.icone, .primario, :is(.principal, .secundario) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -179,7 +304,7 @@ body.ativo [data-menu-lateral="compacto"] a[href="/perfil"] > :first-child {
   color: #262626;
 }
 
-:is(.icone, .busca):hover { background: #e9e9e9; }
+.icone:hover { background: #e9e9e9; }
 
 .primario, :is(.principal, .secundario) {
   border-radius: 999px;
@@ -200,6 +325,7 @@ body.ativo [data-menu-lateral="compacto"] a[href="/perfil"] > :first-child {
 .acoes button:disabled { opacity: .6; }
 
 @media (max-width: 500px) {
+
   .acoes > :is(.principal, .secundario) {
     flex: 1;
     padding-inline: 6px;
@@ -207,7 +333,8 @@ body.ativo [data-menu-lateral="compacto"] a[href="/perfil"] > :first-child {
   }
 }
 
-@media (max-width: 350px) {
+@media (max-width: 434px) {
+  .acoes > :is(.principal, .secundario) svg { display: none; }
   .acoes > :is(.principal, .secundario) { font-size: 13px; gap: 3px; }
 }
 
@@ -315,24 +442,7 @@ body.ativo [data-busca-ortus]:focus-visible {
 }
 
 @media (min-width: 1024px) {
-  .ferramentas {
-    display: flex;
-    gap: 7px;
-  }
-
-  .busca {
-    padding: 0 14px;
-    justify-content: flex-start;
-    width: clamp(240px, 24vw, 340px);
-    margin-right: auto;
-    white-space: nowrap;
-    background: white;
-    color: #606060;
-    font-size: 13px;
-    font-weight: 420;
-  }
-
-  .icone, .primario, .busca, :is(.principal, .secundario) { height: 37px; }
+  .icone, .primario, :is(.principal, .secundario) { height: 37px; }
   .icone { width: 37px; }
   .painel .acoes > :focus-visible { outline-color: white; }
 
@@ -343,7 +453,17 @@ body.ativo [data-busca-ortus]:focus-visible {
 
   .calculadora .campo, body.ativo [data-busca-ortus] { height: 38px; font-size: 14px; }
 
-  @container (min-width: 265px) {
+  @container (width < 240px) {
+    .campos > div {
+      display: grid;
+      align-items: center;
+      grid-template-columns: 38px minmax(0, 1fr);
+    }
+    .campos label { margin: 0; }
+    .campos button.campo { padding-inline: 10px; }
+  }
+
+  @container (min-width: 240px) {
     .campos { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); }
   }
 

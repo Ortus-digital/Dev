@@ -25,7 +25,7 @@ import {
   Smile,
   User,
   Users,
-} from 'lucide-react';
+} from './IconeMenu';
 import FaixaAssinatura from '@/components/assinatura/FaixaAssinatura';
 import BentoClinicSwitcher from '@/components/dashboard/BentoClinicSwitcher';
 import type { DashboardSidebarNavOptions } from '@/components/dashboard/DashboardSidebar';
