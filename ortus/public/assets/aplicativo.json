@@ -1,10 +1,10 @@
 {
-  "versao": "0.2.2",
+  "versao": "0.2.3",
   "minima": "0.1.0",
-  "baixar": "https://github.com/Ortus-digital/Dev/releases/download/desktop-v0.2.2/Ortus-Setup-0.2.2.exe",
+  "baixar": "https://github.com/Ortus-digital/Dev/releases/download/desktop-v0.2.3/Ortus-Setup-0.2.3.exe",
   "novidades": [
     "WhatsApp com motor Baileys (sem navegador): conecta rápido e envia mensagens como no WhatsApp",
-    "QR Code pedido ao abrir a aba WhatsApp e conversas completas",
+    "Primeira conexão mais estável: o QR não some e tenta de novo sozinho se cair",
     "Responder, encaminhar, apagar, buscar, áudio, emojis, anexos até 10 MB",
     "Mensagens rápidas editáveis e agendamento de mensagem pela conversa"
   ]
