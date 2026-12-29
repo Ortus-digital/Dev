@@ -64,5 +64,10 @@
     "tailwindcss": "^3.4.17",
     "typescript": "^5"
   },
-  "main": "desktop/main.cjs"
+  "main": "desktop/main.cjs",
+  "overrides": {
+    "baileys": {
+      "better-sqlite3": "$better-sqlite3"
+    }
+  }
 }
