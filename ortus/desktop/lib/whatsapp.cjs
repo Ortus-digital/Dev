@@ -167,6 +167,7 @@ function ehExecutavelChrome(nome) {
       WHATSAPP_GATEWAY_PORT: String(ctx.porta),
       WHATSAPP_GATEWAY_HOST: '127.0.0.1',
       WHATSAPP_GATEWAY_SECRET: ctx.segredo,
+      WHATSAPP_ENGINE: 'baileys',
       WHATSAPP_DATA_DIR: ctx.pastaSessoes,
       // Se o Chromium empacotado faltar (ou estiver bloqueado), o Chrome baixado uma vez fica ao lado da sessão.
       WHATSAPP_BROWSER_DIR: path.join(path.dirname(ctx.pastaSessoes), 'whatsapp-chromium'),

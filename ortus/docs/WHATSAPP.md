@@ -7,10 +7,11 @@ processo cai e o que este recurso não garante.
 
 ## 1. O desenho, em uma frase
 
-O WhatsApp do Ortus é o **WhatsApp Web automatizado**: a biblioteca
-`whatsapp-web.js` abre um navegador sem tela (Chromium), entra no WhatsApp Web
-com o QR que a clínica escaneia e fica com esse navegador aberto. Isso exige
-**um processo que fica ligado** e uma **pasta em disco** para a sessão.
+O WhatsApp do Ortus usa o **Baileys** por padrão (`WHATSAPP_ENGINE=baileys`):
+ele fala com o WhatsApp Web por WebSocket, sem navegador nem Chromium, com o
+mesmo QR que a clínica escaneia. A sessão fica em disco (`session-<id da
+clínica>`) e o processo do gateway precisa ficar ligado. O `whatsapp-web.js`
+continua disponível como alternativa (`WHATSAPP_ENGINE=webjs`) e nos testes.
 
 O processo se chama **serviço do WhatsApp** (no código, "gateway"):
 `services/whatsapp/server.mjs`. A API nunca fala com o WhatsApp direto; a rota
@@ -88,6 +89,7 @@ arquivo é ignorado: o segredo vale só se vier do ambiente.
 | `WHATSAPP_GATEWAY_HOST` | endereço de escuta. Padrão `127.0.0.1`. Só aceita outro endereço junto com a variável abaixo. |
 | `WHATSAPP_GATEWAY_EXPOSE` | `1` autoriza sair do loopback. Sem ela, um `WHATSAPP_GATEWAY_HOST` diferente é ignorado e o log avisa. |
 | `PORT` | porta que plataformas de contêiner entregam. Só vale com `WHATSAPP_GATEWAY_EXPOSE=1`. |
+| `WHATSAPP_ENGINE` | `baileys` (padrão no site e no aplicativo) ou `webjs`. |
 | `WHATSAPP_DATA_DIR` | pasta das sessões (veja a seção 6). |
 | `WHATSAPP_MAX_SESSOES` | teto de sessões abertas no processo, cada uma com um navegador. Padrão `20` (seção 5). |
 | `PUPPETEER_EXECUTABLE_PATH` | caminho do Chromium ou Chrome. Se o arquivo não existir, é ignorado e a conexão falha depois. |

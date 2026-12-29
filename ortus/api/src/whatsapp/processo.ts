@@ -87,6 +87,7 @@ function ligar(pasta: string, porta: number, segredo: string): void {
       WHATSAPP_GATEWAY_HOST: '127.0.0.1',
       WHATSAPP_GATEWAY_PORT: String(porta),
       WHATSAPP_GATEWAY_SECRET: segredo,
+      WHATSAPP_ENGINE: 'baileys',
       WHATSAPP_DATA_DIR: sessao,
       WHATSAPP_BROWSER_DIR: navegador,
       HOME: dados,

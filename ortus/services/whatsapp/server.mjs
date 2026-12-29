@@ -13,6 +13,7 @@ import { criarAgendador } from './lib/agendador.mjs';
 import { FRASE_INTERROMPIDO, QUEDA_DO_NAVEGADOR, digitosTelefone } from './lib/regras.mjs';
 import { criarReligacao } from './lib/religacao.mjs';
 import { criarRepositorio } from './lib/repositorio.mjs';
+import { ClienteBaileys } from './lib/baileys.mjs';
 
 const require = createRequire(import.meta.url);
 const { Client, LocalAuth, MessageMedia } = require('whatsapp-web.js');
@@ -606,17 +607,23 @@ async function abrirNavegador(sessao, anterior) {
   await saindo.get(clinicaId);
   if (!ehAtual(sessao)) return; // desconectaram no meio do caminho
 
-  await comLimite(garantirChrome(), 4 * 60_000).catch(() => CHROME);
-  if (!ehAtual(sessao)) return;
-  sessao.sinalEm = Date.now();
-  const client = new Client({
-    authStrategy: new LocalAuth({ clientId: clinicaId, dataPath: PASTA_SESSAO }),
-    puppeteer: {
-      headless: true,
-      executablePath: CHROME,
-      args: ARGS_CHROME_BASE,
-    },
-  });
+  const usarBaileys = String(process.env.WHATSAPP_ENGINE || '').toLowerCase() === 'baileys';
+  let client;
+  if (usarBaileys) {
+    client = new ClienteBaileys({ clinicaId, pasta: path.join(PASTA_SESSAO, `session-${clinicaId}`) });
+  } else {
+    await comLimite(garantirChrome(), 4 * 60_000).catch(() => CHROME);
+    if (!ehAtual(sessao)) return;
+    sessao.sinalEm = Date.now();
+    client = new Client({
+      authStrategy: new LocalAuth({ clientId: clinicaId, dataPath: PASTA_SESSAO }),
+      puppeteer: {
+        headless: true,
+        executablePath: CHROME,
+        args: ARGS_CHROME_BASE,
+      },
+    });
+  }
   sessao.client = client;
   sessao.sinalEm = Date.now();
 
@@ -715,6 +722,7 @@ function esquecerConta(sessao) {
 /** O WhatsApp às vezes termina a sincronização sem o evento ready. */
 function vigiarAbertura(sessao) {
   clearInterval(sessao.vigia);
+  if (sessao.client?.baileys) return;
   sessao.vigia = setInterval(async () => {
     if (sessao.status === 'conectado') {
       clearInterval(sessao.vigia);
@@ -762,6 +770,7 @@ async function fecharNavegador(sessao) {
 }
 
 async function garantirOuvintes(sessao) {
+  if (sessao.client?.baileys) return;
   if (!sessao.client?.attachEventListeners) return;
   if (!sessao.ouvintes) {
     sessao.ouvintes = true;
@@ -809,6 +818,7 @@ async function paginaViva(page) {
 }
 
 async function religarPaginaAgora(sessao, forcar) {
+  if (sessao.client?.baileys) return sessao.client.status === 'CONNECTED';
   if (!forcar && sessao.religarEm && Date.now() - sessao.religarEm < 4000) return false;
   sessao.religarEm = Date.now();
   const client = sessao.client;
@@ -865,7 +875,7 @@ async function lerNaPagina(sessao, fn) {
 }
 
 async function instalarHook(sessao) {
-  if (!sessao.client?.pupPage) return;
+  if (!sessao.client?.pupPage || sessao.client.baileys) return;
   if (sessao.hook) {
     const segue = await sessao.client.pupPage.evaluate(() => !!window.__ortusHook).catch(() => false);
     if (segue) return;
@@ -948,13 +958,14 @@ async function instalarHook(sessao) {
 
 function observarNovas(sessao) {
   clearInterval(sessao.observador);
+  if (sessao.client?.baileys) return;
   sessao.observador = setInterval(() => {
     void drenarNovas(sessao);
   }, 1000);
 }
 
 async function drenarNovas(sessao) {
-  if (sessao.status !== 'conectado' || !sessao.client?.pupPage || sessao.drenando) return;
+  if (sessao.client?.baileys || sessao.status !== 'conectado' || !sessao.client?.pupPage || sessao.drenando) return;
   sessao.drenando = true;
   try {
     if (!(await paginaViva(sessao.client.pupPage))) {
@@ -1308,6 +1319,7 @@ function exigirConectado(sessao) {
 }
 
 async function lerConversas(client) {
+  if (client.baileys) return client.listarConversas();
   return client.pupPage.evaluate(async () => {
     const serial = (valor) => {
       if (!valor) return null;
@@ -1403,6 +1415,7 @@ async function listarConversas(clinicaId, sessao) {
 }
 
 async function buscarMensagens(client, chatId) {
+  if (client.baileys) return client.buscarMensagens(chatId);
   return client.pupPage.evaluate(async (id) => {
     const serial = (valor) => {
       if (!valor) return null;

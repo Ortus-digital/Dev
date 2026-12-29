@@ -272,6 +272,69 @@ describe('o que a tela usa', () => {
 });
 
 // ---------------------------------------------------------------------
+describe('o motor Baileys', () => {
+  test('normaliza mensagem, citação, mídia e conversa sem abrir o WhatsApp', async () => {
+    const { ClienteBaileys } = await import('../services/whatsapp/lib/baileys.mjs');
+    const c = new ClienteBaileys({ clinicaId: '1', pasta: '/tmp/ortus-baileys-teste' });
+    c.lib = { getContentType: (m) => Object.keys(m)[0] };
+    c.euJids.add('5511000000000@c.us');
+    c.registrarContato({ id: '5511999999999@s.whatsapp.net', name: 'Rosa Lima' });
+    const raw = {
+      key: { remoteJid: '5511999999999@s.whatsapp.net', id: 'ABC123', fromMe: false },
+      message: {
+        extendedTextMessage: {
+          text: 'oi',
+          contextInfo: {
+            participant: '5511000000000@s.whatsapp.net',
+            quotedMessage: { conversation: 'mensagem anterior' },
+          },
+        },
+      },
+      messageTimestamp: 1_700_000_000,
+      pushName: 'Rosa',
+    };
+    const item = c.processarMensagem(raw, { contarNaoLida: true });
+    assert.equal(item.id, 'false_5511999999999@c.us_ABC123');
+    assert.deepEqual([item.chatId, item.deMim, item.texto, item.tipo, item.em], ['5511999999999@c.us', false, 'oi', 'chat', 1_700_000_000_000]);
+    assert.deepEqual(item.citacao, { texto: 'mensagem anterior', tipo: 'chat', deMim: true, autor: '5511000000000' });
+    const conversa = (await c.listarConversas())[0];
+    assert.deepEqual([conversa.id, conversa.nome, conversa.telefone, conversa.ultima, conversa.naoLidas], ['5511999999999@c.us', 'Rosa Lima', '5511999999999', 'oi', 1]);
+    assert.equal(c.buscarMensagens('5511999999999@c.us')[0].texto, 'oi');
+
+    const imagem = c.processarMensagem({
+      key: { remoteJid: '5511999999999@s.whatsapp.net', id: 'IMG123', fromMe: true },
+      message: { imageMessage: { caption: 'foto', mimetype: 'image/jpeg', directPath: '/x' } },
+      messageTimestamp: 1_700_000_100,
+      status: 3,
+    });
+    assert.deepEqual([imagem.tipo, imagem.temMidia, imagem.texto, imagem.ack], ['image', true, 'foto', 3]);
+
+    const apagada = c.processarMensagem({
+      key: { remoteJid: '5511999999999@s.whatsapp.net', id: 'REV123', fromMe: false },
+      message: { protocolMessage: { type: 0 } },
+      messageTimestamp: 1_700_000_200,
+    });
+    assert.equal(apagada, null, 'protocolo de revogação não vira balão próprio');
+    const c2 = c.getMessageById(item.id);
+    assert.equal((await c2).hasMedia, false);
+  });
+
+  test('mídia e citação usam o @lid quando é o único endereço, e resolvem pelo número quando aparece', async () => {
+    const { ClienteBaileys } = await import('../services/whatsapp/lib/baileys.mjs');
+    const c = new ClienteBaileys({ clinicaId: '1', pasta: '/tmp/ortus-baileys-teste' });
+    c.lib = { getContentType: (m) => Object.keys(m)[0] };
+    c.registrarMapeamento('123456@lid', '5511977777777@s.whatsapp.net');
+    const item = c.processarMensagem({
+      key: { remoteJid: '123456@lid', id: 'LID123', fromMe: false },
+      message: { conversation: 'pelo lid' },
+      messageTimestamp: 1_700_000_300,
+    });
+    assert.equal(item.chatId, '5511977777777@c.us');
+    assert.equal(item.texto, 'pelo lid');
+  });
+});
+
+// ---------------------------------------------------------------------
 describe('respostas rápidas da clínica', () => {
   test('sem nada salvo valem as padrão; lista salva é respeitada, inclusive vazia', () => {
     assert.deepEqual(normalizarRespostasRapidas(null), RESPOSTAS_RAPIDAS_PADRAO);
