@@ -14,18 +14,10 @@ export default function DashboardLoading() {
           </div>
           <div className="h-11 w-full animate-pulse rounded-xl bg-white/10" />
         </div>
-        <div className="flex shrink-0 items-center justify-between">
-          <div className="h-10 w-10 animate-pulse rounded-full bg-neutral-200" />
-          <div className="h-6 w-24 animate-pulse rounded-full bg-neutral-200" />
-          <div className="h-10 w-10 animate-pulse rounded-full bg-neutral-200" />
-        </div>
-        <div className="h-[14.5rem] shrink-0 animate-pulse rounded-2xl bg-neutral-200/70" />
-        <div className="h-11 shrink-0 animate-pulse rounded-full bg-neutral-200" />
-        <div className="h-[3.25rem] shrink-0 animate-pulse rounded-xl bg-white" />
-        <div className="h-[3.25rem] shrink-0 animate-pulse rounded-xl bg-white" />
+        <AgendaCarregando />
       </div>
 
-      <div className="hidden min-h-0 flex-1 grid-cols-[minmax(0,1fr)_17.75rem] gap-3 lg:grid" aria-hidden="true">
+      <div className={`${s.gradePrincipal} hidden min-h-0 flex-1 gap-3 lg:grid`} aria-hidden="true">
         <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-3">
           <div className={s.topo}>
             <div className="rounded-[1.35rem] bg-[var(--painel-noite)]" />
@@ -49,15 +41,11 @@ export default function DashboardLoading() {
                 <span className={`${s.calculadora} ${s.card}`} />
                 <span className={`${s.tarefas} ${s.card}`} />
                 <span className="rounded-[1.35rem] bg-neutral-200" style={{ gridArea: 'som' }} />
-                <span className="rounded-[1.35rem] bg-neutral-200" style={{ gridArea: 'consulta' }} />
               </div>
             </div>
           )}
         </div>
-        <div className="grid grid-rows-[13rem_1fr] gap-3">
-          <div className="animate-pulse rounded-2xl bg-neutral-200/70" />
-          <div className="rounded-[1.35rem] bg-white" />
-        </div>
+        <AgendaCarregando />
       </div>
     </div>
   );
@@ -67,6 +55,17 @@ function Atalhos() {
   return (
     <div className={s.ferramentas} aria-hidden>
       {[1, 2, 3].map((n) => <span key={n} className={`${s.icone} animate-pulse`} />)}
+    </div>
+  );
+}
+
+function AgendaCarregando() {
+  return (
+    <div className="grid min-h-0 grid-rows-[17rem_2.5rem_minmax(16rem,1fr)_2.75rem] gap-2">
+      <div className="rounded-[1.5rem] bg-white" />
+      <div className="w-36 animate-pulse rounded-full bg-neutral-200" />
+      <div className="animate-pulse rounded-[1.5rem] bg-neutral-200" />
+      <div className="rounded-full bg-white" />
     </div>
   );
 }

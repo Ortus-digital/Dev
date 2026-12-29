@@ -83,8 +83,8 @@ body.ativo [data-menu-lateral="compacto"] a[href="/perfil"] > :first-child {
 .bento {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "resumo" "tarefas" "taxas" "consulta" "som";
-  grid-template-rows: auto 23rem 23rem auto auto;
+  grid-template-areas: "resumo" "tarefas" "taxas" "som";
+  grid-template-rows: auto 23rem 23rem auto;
   gap: 10px;
 }
 
@@ -159,70 +159,54 @@ body.ativo [data-menu-lateral="compacto"] a[href="/perfil"] > :first-child {
   .bento {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-areas:
-      "resumo resumo"
       "taxas tarefas"
-      "som consulta";
-    grid-template-rows: auto 24rem clamp(330px, 50vw, 460px);
+      "resumo som";
+    grid-template-rows: 23rem clamp(270px, 41vw, 380px);
   }
 }
 
 @media (min-width: 1024px) {
+  .gradePrincipal { grid-template-columns: minmax(0, 1fr) clamp(19.75rem, 35%, 34rem); }
   .area { container-type: size; }
   .bento {
     height: 100%;
-    grid-template-rows: 66px minmax(0, 1fr) clamp(236px, 39cqw, 46%);
+    grid-template-rows: minmax(0, 1fr) clamp(248px, min(43cqw, 100% - 324px), 49%);
     gap: 12px;
   }
-
-  @container grade (width < 770px) {
-    .bento .resumo {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      padding-block: 8px;
-    }
-    .bento .contagem { display: none; }
-    .bento .marcador { flex: 1; margin-top: 0; align-items: center; }
-    .bento .progresso { max-width: none; }
+  @container grade (width < 590px) {
     .bento .calculadora .campos { margin-top: 6px; }
-    .bento .calculadora .campo { height: 32px; }
+    .bento .calculadora .campo { height: 34px; }
+    .bento :is(.tarefas, .calculadora) { padding-inline: 13px; }
+    .bento .titulo { font-size: 14px; gap: 4px; }
+    .bento .todas { gap: 4px; padding-left: 7px; margin-right: -3px; }
   }
+}
 
-  @container grade (min-width: 770px) {
-    .bento {
-      grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, .91fr);
-      grid-template-areas:
-        "taxas tarefas consulta"
-        "resumo som consulta";
-      grid-template-rows: minmax(0, 1fr) clamp(244px, 29cqw, 49%);
-    }
-
-    .bento .resumo { display: flex; flex-direction: column; container-type: size; }
-    .bento .marcador {
-      flex: 1;
-      position: relative;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      padding-top: 22cqh;
-      gap: 6px;
-    }
-    .bento .marcador p { font-size: clamp(32px, min(19cqw, 23cqh), 76px); }
-    .bento .progresso { flex: none; font-size: 15px; color: var(--painel-sinal); }
-    .bento .progresso div { display: none; }
-    .bento .arco {
-      display: block;
-      position: absolute;
-      width: 100%;
-      height: 100%;
-      inset: 0;
-      stroke-width: 4.8;
-      stroke-linecap: round;
-      stroke: #e8e9eb;
-    }
-    .arco [data-ativo="true"] { stroke: var(--painel-sinal); }
+@media (min-width: 640px) {
+  .bento .resumo { display: flex; flex-direction: column; container-type: size; }
+  .bento .marcador {
+    flex: 1;
+    position: relative;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding-top: 22cqh;
+    gap: 6px;
   }
+  .bento .marcador p { font-size: clamp(32px, min(19cqw, 23cqh), 76px); }
+  .bento .progresso { flex: none; font-size: 15px; color: var(--painel-sinal); }
+  .bento .progresso div { display: none; }
+  .bento .arco {
+    display: block;
+    position: absolute;
+    width: 100%;
+    height: 100%;
+    inset: 0;
+    stroke-width: 4.8;
+    stroke-linecap: round;
+    stroke: #e8e9eb;
+  }
+  .arco [data-ativo="true"] { stroke: var(--painel-sinal); }
 }
 
 .painel {
@@ -284,7 +268,7 @@ body.ativo [data-menu-lateral="compacto"] a[href="/perfil"] > :first-child {
   opacity: .46;
 }
 
-.icone, .primario, :is(.principal, .secundario) {
+.icone, :is(.principal, .secundario) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -306,13 +290,13 @@ body.ativo [data-menu-lateral="compacto"] a[href="/perfil"] > :first-child {
 
 .icone:hover { background: #e9e9e9; }
 
-.primario, :is(.principal, .secundario) {
+:is(.principal, .secundario) {
   border-radius: 999px;
   background: #171717;
   color: white;
 }
 
-.primario:hover, :is(.principal, .secundario):hover { background: #292929; }
+:is(.principal, .secundario):hover { background: #292929; }
 
 .acoes .secundario {
   background: #f3f3f3;
@@ -342,9 +326,6 @@ body.ativo [data-menu-lateral="compacto"] a[href="/perfil"] > :first-child {
   border-radius: 1.35rem;
   background: white;
 }
-
-.consulta { border-radius: 12px; }
-.consulta:hover { background: #f8f8f8; }
 
 .titulo {
   display: flex;
@@ -442,7 +423,7 @@ body.ativo [data-busca-ortus]:focus-visible {
 }
 
 @media (min-width: 1024px) {
-  .icone, .primario, :is(.principal, .secundario) { height: 37px; }
+  .icone, :is(.principal, .secundario) { height: 37px; }
   .icone { width: 37px; }
   .painel .acoes > :focus-visible { outline-color: white; }
 

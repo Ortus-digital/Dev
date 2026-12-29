@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { dados as tabelas } from '@/lib/local/consulta';
@@ -19,12 +19,8 @@ import ModalNovoAgendamento from '@/components/agenda/ModalNovoAgendamento';
 import { lerPessoaDaAgenda } from '@/components/agenda/pessoaDaAgenda';
 import {
   ArrowUpRight,
-  CalendarPlus,
   Check,
-  ChevronLeft,
-  ChevronRight,
   FileText,
-  RotateCw,
   X,
 } from 'lucide-react';
 import {
@@ -40,7 +36,7 @@ import { useInboxCounts } from '@/hooks/useInboxCounts';
 import { useFotoPaciente } from '@/hooks/useFotoPaciente';
 import s from './Painel.module.css';
 import PlayerWeb from './PlayerWeb';
-import ProximaConsulta from './ProximaConsulta';
+import AgendaPainel, { CartaoConsulta, isoLocal } from './AgendaPainel';
 import Aviso from '@/components/ui/Aviso';
 import BentoClinicSwitcher from '@/components/dashboard/BentoClinicSwitcher';
 import PlayerClinica from '@/components/dashboard/PlayerClinica';
@@ -139,28 +135,12 @@ function hora(iso: string) {
   return new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 }
 
-function isoLocal(d: Date) {
-  const mes = String(d.getMonth() + 1).padStart(2, '0');
-  const dia = String(d.getDate()).padStart(2, '0');
-  return `${d.getFullYear()}-${mes}-${dia}`;
-}
-
 function limitesDia(iso: string) {
   const [ano, mes, dia] = iso.split('-').map(Number);
   return {
     inicio: new Date(ano, mes - 1, dia, 0, 0, 0, 0).toISOString(),
     fim: new Date(ano, mes - 1, dia, 23, 59, 59, 999).toISOString(),
   };
-}
-
-function gradeMes(ano: number, mes: number) {
-  const primeiro = new Date(ano, mes, 1);
-  const inicio = (primeiro.getDay() + 6) % 7;
-  const total = new Date(ano, mes + 1, 0).getDate();
-  const celulas: (number | null)[] = Array.from({ length: inicio }, () => null);
-  for (let dia = 1; dia <= total; dia += 1) celulas.push(dia);
-  while (celulas.length % 7 !== 0) celulas.push(null);
-  return celulas;
 }
 
 type TarefaDia = {
@@ -309,10 +289,8 @@ export default function Dashboard() {
   /** Vazio = hoje, seja qual for o dia. */
   const [diaEscolhido, setDiaEscolhido] = useState<string | null>(null);
   const diaISO = diaEscolhido ?? hojeISO;
-  const [mesCursor, setMesCursor] = useState(() => {
-    const data = new Date();
-    return { ano: data.getFullYear(), mes: data.getMonth() };
-  });
+  const dataSelecionada = new Date(diaISO + 'T12:00:00');
+  const mesCursor = { ano: dataSelecionada.getFullYear(), mes: dataSelecionada.getMonth() };
   const [selId, setSelId] = useState<string | null>(null);
   const [calcValor, setCalcValor] = useState('');
   const [calcGrupo, setCalcGrupo] = useState('a_vista');
@@ -433,7 +411,6 @@ export default function Dashboard() {
   const abreTarefas = podeAbrir(acesso, '/tarefas');
 
   const pacienteCurso = emAtendimento?.pacientes;
-  const proximoPaciente = proximoAgendamento?.pacientes;
   const anosCurso = idade(pacienteCurso?.data_nascimento);
   const listaLida = diaEscolhido === null ? listaHoje : diaLido.dados && escopo ? daPessoa(diaLido.dados) : clinicLoading || clinicas ? null : [];
   const listaDia = listaLida ?? [];
@@ -449,7 +426,7 @@ export default function Dashboard() {
   const pacienteSelId = pacienteSel?.id || '';
 
   // Relê quando a agenda relê: receber, concluir e marcar mudam o saldo e a última visita.
-  const { dados: detalheAtual, recarregar: relerDetalhe } = useLeitura(pacienteSelId, () => lerDetalhe(pacienteSelId), 'Não foi possível ler o paciente.', hojeLido.dados);
+  const { dados: detalheAtual, erro: erroDetalhe, recarregar: relerDetalhe } = useLeitura(pacienteSelId, () => lerDetalhe(pacienteSelId), 'Não foi possível ler o paciente.', diaEscolhido === null ? hojeLido.dados : diaLido.dados);
   // O WhatsApp da consulta aberta sai pelo número da clínica, dentro do Ortus, quando ele está conectado; senão, pelo do
   // aparelho. Lido ao abrir o cartão: depois do toque, esperar a resposta faria o navegador bloquear a outra janela.
   const clinicaSel = selecionado?.clinica_id == null ? 0 : Number(selecionado.clinica_id);
@@ -463,21 +440,7 @@ export default function Dashboard() {
   }, '', acesso.pronto);
   // A anamnese só é lida por quem tem a ficha: sem ela o banco devolve vazio, e "nenhuma registrada" seria perigoso.
   const alergias = detalheAtual?.alergia == null || !pode('ficha_paciente', detalheAtual.clinicaId) ? null : detalheAtual.alergia;
-  const celulas = gradeMes(mesCursor.ano, mesCursor.mes);
-  const rotuloMes = new Date(mesCursor.ano, mesCursor.mes, 1).toLocaleDateString('pt-BR', { month: 'short', year: 'numeric' });
-  const rotuloLinha = new Date(`${diaISO}T12:00:00`).toLocaleDateString('pt-BR', { day: 'numeric', month: 'long' });
   const card = `${s.card} min-h-0`;
-
-  function mudarMes(delta: number) {
-    setMesCursor((atual) => {
-      const proximo = new Date(atual.ano, atual.mes + delta, 1);
-      return { ano: proximo.getFullYear(), mes: proximo.getMonth() };
-    });
-  }
-
-  function alternarPaciente(id: string) {
-    setSelId(selecionado?.id === id ? '' : id);
-  }
 
   function abrirRecebimento(paciente: { id: string; nome?: string | null }) {
     const contas = detalheAtual?.contas ?? [];
@@ -493,8 +456,6 @@ export default function Dashboard() {
   function escolherDia(iso: string) {
     setDiaEscolhido(iso === hojeISO ? null : iso);
     setSelId(null);
-    const data = new Date(`${iso}T12:00:00`);
-    setMesCursor({ ano: data.getFullYear(), mes: data.getMonth() });
   }
 
   const consultasDia = listaDia.length;
@@ -506,34 +467,11 @@ export default function Dashboard() {
   const formasCalc = grupoCalc?.linhas ?? [];
   const unidadeDasTaxas = idsClinica.length > 1 ? clinics.find((c) => Number(c.id) === clinicaDasTaxas)?.nome ?? null : null;
   const rotulo = 'mb-1.5 block text-xs font-medium text-neutral-500';
-  const listaRef = useRef<HTMLUListElement>(null);
-  const [recorte, setRecorte] = useState(0);
-
-  useLayoutEffect(() => {
-    const el = listaRef.current;
-    if (!el) return;
-    const medir = () => {
-      const desktop = window.matchMedia('(min-width: 1024px)').matches;
-      if (!desktop || listaDia.length <= 2) {
-        setRecorte((atual) => (atual === 0 ? atual : 0));
-        return;
-      }
-      const botao = el.querySelector<HTMLElement>('li[data-aberto="0"] button');
-      const altura = botao?.offsetHeight || 52;
-      const gap = parseFloat(getComputedStyle(el).rowGap || '8') || 8;
-      const proximo = Math.round(el.clientHeight - altura - gap - 32);
-      setRecorte((atual) => (atual === proximo ? atual : Math.max(proximo, 0)));
-    };
-    medir();
-    const obs = new ResizeObserver(medir);
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, [listaDia.length, selecionado?.id, carregandoDia]);
 
   return (
     <div className={`${s.painel} flex h-full min-h-0 flex-col overflow-x-hidden overflow-y-auto px-2.5 py-2.5 sm:px-3 sm:py-3 md:px-4 md:py-3.5 lg:overflow-hidden`}>
       <Aviso mensagem={aviso?.texto ?? null} />
-      <div className="grid gap-2.5 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_17.75rem] lg:grid-rows-[auto_minmax(0,1fr)] lg:gap-3">
+      <div className={`${s.gradePrincipal} grid gap-2.5 lg:min-h-0 lg:flex-1 lg:grid-rows-[auto_minmax(0,1fr)] lg:gap-3`}>
         <div className={`${s.topo} relative order-1 min-w-0 max-lg:-mx-2.5 max-lg:-mt-2.5 max-lg:overflow-hidden max-lg:rounded-b-[2rem] max-lg:bg-[var(--painel-noite)] max-lg:px-3 max-lg:pb-3 max-lg:pt-[calc(env(safe-area-inset-top)+1rem)] sm:max-lg:-mx-3 sm:max-lg:-mt-3 md:max-lg:-mx-4 md:max-lg:-mt-3.5`}>
           <div className={`${s.reflexo} lg:hidden`} aria-hidden />
           <section className="relative min-w-0 flex min-h-[8.5rem] flex-col justify-between overflow-hidden rounded-[1.35rem] bg-white p-4 text-neutral-900 shadow-[0_8px_24px_rgba(0,0,0,0.18)] lg:bg-[var(--painel-noite)] lg:text-white lg:shadow-none">
@@ -664,249 +602,68 @@ export default function Dashboard() {
           <BentoClinicSwitcher variant="sidebar" className="col-span-2 lg:hidden [&>button]:min-h-11 [&>button]:rounded-xl" />
         </div>
 
-        <aside className="order-3 flex min-w-0 flex-col lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:min-h-0">
-          <div className="flex items-center justify-between gap-1">
-            <button type="button" aria-label="Mês anterior" onClick={() => mudarMes(-1)} className="alvo-toque flex h-10 w-10 items-center justify-center rounded-full text-neutral-500 hover:bg-white lg:h-8 lg:w-8">
-              <ChevronLeft size={16} strokeWidth={1.6} />
-            </button>
-            <span aria-live="polite" className="inline-block rounded-full bg-white px-3 py-1 text-xs font-medium text-neutral-900 first-letter:uppercase">{rotuloMes}</span>
-            <button type="button" aria-label="Próximo mês" onClick={() => mudarMes(1)} className="alvo-toque flex h-10 w-10 items-center justify-center rounded-full text-neutral-500 hover:bg-white lg:h-8 lg:w-8">
-              <ChevronRight size={16} strokeWidth={1.6} />
-            </button>
-          </div>
-          <div className="mt-1.5 grid grid-cols-7 text-center text-[10px] font-medium uppercase tracking-wide text-neutral-500">
-            {['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom'].map((dia) => (
-              <span key={dia}>{dia}</span>
-            ))}
-          </div>
-          {/* Celular: o dia tem 40px e as linhas ficam a 44px uma da outra, para o toque não cair no dia vizinho. */}
-          <div className="mt-1 grid grid-cols-7 gap-y-1 lg:gap-y-0.5">
-            {celulas.map((dia, indice) => {
-              if (!dia) return <span key={`vazio-${indice}`} />;
-              const iso = isoLocal(new Date(mesCursor.ano, mesCursor.mes, dia));
-              const ehHoje = iso === hojeISO;
-              const ehSel = iso === diaISO;
-              const temConsulta = marcados.has(iso);
-              return (
-                <button
-                  key={iso}
-                  type="button"
-                  onClick={() => escolherDia(iso)}
-                  aria-pressed={ehSel}
-                  aria-current={ehHoje ? 'date' : undefined}
-                  className={`alvo-toque relative mx-auto flex h-10 w-full max-w-10 items-center justify-center rounded-full text-sm lg:h-7 lg:w-7 lg:text-xs ${
-                    ehHoje ? 'bg-neutral-900 font-semibold text-white' : ehSel ? 'bg-neutral-200 font-medium text-neutral-900' : 'text-neutral-700 hover:bg-white'
-                  }`}
-                >
-                  {dia}
-                  {temConsulta && !ehHoje && <span className="absolute bottom-1.5 h-1 w-1 rounded-full bg-neutral-400 lg:bottom-0.5" />}
-                </button>
-              );
-            })}
-          </div>
-          <div className="mt-2 flex items-center gap-1.5">
-            {podeMarcar && (
-              <button
-                type="button"
-                onClick={() => setModalAgenda(true)}
-                className={`${s.primario} min-w-0 flex-1`}
-              >
-                <CalendarPlus size={16} aria-hidden /> Novo agendamento
-              </button>
-            )}
-            <DicaBotao texto="Atualizar">
-              <button
-                type="button"
-                aria-label="Atualizar"
-                onClick={atualizar}
-                className={s.icone}
-              >
-                <RotateCw size={16} />
-              </button>
-            </DicaBotao>
-          </div>
-          {/* Celular: "Hoje" vira um botão de 40px; no computador continua sendo o link de texto. */}
-          <div className="mt-3 flex items-center justify-between gap-2 lg:items-baseline">
-            <p className="text-sm font-semibold text-neutral-900 first-letter:uppercase">{rotuloLinha}</p>
-            <p className="flex items-center text-xs text-neutral-500 lg:block">
-              {diaISO !== hojeISO && (
-                <button
-                  type="button"
-                  onClick={() => escolherDia(hojeISO)}
-                  className="mr-2 inline-flex h-10 items-center rounded-full bg-white px-4 text-sm font-medium text-neutral-700 hover:underline lg:h-auto lg:bg-transparent lg:px-0 lg:text-xs"
-                >
-                  Hoje
-                </button>
-              )}
-              Linha do dia
-            </p>
-          </div>
-          {/* Celular: a lista do dia cresce com a página. Com altura máxima ela virava uma rolagem dentro da outra e espremia o cartão aberto. */}
-          <div className="mt-2 flex min-h-0 flex-1 flex-col">
-            {erroAgenda && (
-              <div className="mb-2 shrink-0 rounded-xl bg-white px-3 py-3 text-sm text-neutral-600" role="alert">
-                <p>{erroAgenda}{listaLida ? ' A lista abaixo é da última leitura.' : ''}</p>
-                <button type="button" onClick={atualizar} className="mt-2 inline-flex h-10 items-center rounded-full border border-black/10 px-4 font-medium text-neutral-700 lg:h-8">Tentar de novo</button>
-              </div>
-            )}
-            {carregandoDia ? (
-              <div className="space-y-2">
-                <div className="h-12 animate-pulse rounded-xl bg-white" />
-                <div className="h-12 animate-pulse rounded-xl bg-white" />
-              </div>
-            ) : listaLida === null ? null : listaDia.length === 0 ? (
-              <p className="rounded-xl bg-white px-3 py-3 text-sm text-neutral-400">Nenhuma consulta neste dia.</p>
-            ) : (
-              <ul ref={listaRef} className="flex min-h-0 flex-1 flex-col gap-2 lg:overflow-y-auto lg:overscroll-contain">
-                {listaDia.map((ag) => {
-                  const aberto = selecionado?.id === ag.id;
-                  const ehAtual = emAtendimento?.id === ag.id;
-                  const paciente = ag.pacientes;
-                  const anosPaciente = idade(paciente?.data_nascimento);
-                  const temAlergia = aberto && Boolean(alergias);
-                  const profissional = variosProfissionais ? nomeEmbutido(ag.profissionais) : '';
-                  const comecou = consultaEmAberto(ag.status) && new Date(ag.data_hora).getTime() <= agora;
-                  const noOrtus = aberto && conversa?.noOrtus && paciente?.id
-                    ? enderecoDaConversa({ telefone: paciente.telefone || '', clinicaId: clinicaSel, pacienteId: paciente.id, nome: paciente.nome, texto: conversa.texto }) : null;
-                  const zap = noOrtus ?? linkWhatsappDoAparelho(paciente?.telefone, aberto ? conversa?.texto : null);
-                  const contexto = ehAtual ? 'Em atendimento' : diaISO === hojeISO && proximoAgendamento?.id === ag.id ? 'Próximo' : rotuloStatus(ag.status);
-                  return (
-                    <li
-                      key={ag.id}
-                      data-aberto={aberto ? '1' : '0'}
-                      style={recorte > 0 ? { minHeight: aberto ? recorte : 0 } : undefined}
-                      className={`flex flex-col transition-[min-height] duration-300 ease-out ${aberto && recorte === 0 ? 'min-h-0 flex-1' : 'shrink-0'}`}
-                    >
-                      <div className={`flex min-h-0 flex-col rounded-xl bg-white ${aberto ? 'h-full shadow-sm ring-1 ring-black/5' : ''}`}>
-                        <button type="button" onClick={() => alternarPaciente(ag.id)} aria-expanded={aberto} className={`${s.consulta} flex w-full shrink-0 items-center gap-2.5 px-3 py-2 text-left`}>
-                          <span className="w-11 shrink-0 text-sm font-semibold tabular-nums text-neutral-900">{hora(ag.data_hora)}</span>
-                          <FotoPaciente pacienteId={paciente?.id} nome={paciente?.nome} url={paciente?.foto_url} />
-                          <span className="min-w-0 flex-1">
-                            <span className={`block break-words text-sm text-neutral-900 lg:truncate ${aberto ? 'font-semibold' : 'font-medium'}`}>{paciente?.nome || 'Consulta'}</span>
-                            <span className="block break-words text-xs text-neutral-500 lg:truncate">
-                              {aberto
-                                ? `${contexto}${anosPaciente != null ? ` · ${anosPaciente} anos` : ''} · ${planoNome(paciente?.planos)}`
-                                : [ag.procedimento || 'Consulta', profissional].filter(Boolean).join(' · ')}
-                            </span>
-                          </span>
-                        </button>
-                        <div className={`grid transition-[grid-template-rows] duration-300 ease-out ${aberto ? 'min-h-0 flex-1 grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
-                          <div className="overflow-hidden" inert={aberto ? undefined : true}>
-                            <div className="flex h-full min-h-0 flex-col px-3 pb-3">
-                              <dl className="space-y-1.5 border-t border-black/5 pt-2 text-xs">
-                                <div className="grid grid-cols-2 gap-2">
-                                  <div>
-                                    <dt className="text-neutral-500">Procedimento</dt>
-                                    <dd className="text-neutral-800">{ag.procedimento || 'Consulta'}</dd>
-                                  </div>
-                                  <div>
-                                    <dt className="text-neutral-500">Status</dt>
-                                    <dd className="text-neutral-800">{rotuloStatus(ag.status)}</dd>
-                                  </div>
-                                </div>
-                                {profissional && (
-                                  <div>
-                                    <dt className="text-neutral-500">Profissional</dt>
-                                    <dd className="text-neutral-800">{profissional}</dd>
-                                  </div>
-                                )}
-                                <div className="grid grid-cols-2 gap-2">
-                                  <div>
-                                    <dt className="text-neutral-500">Telefone</dt>
-                                    <dd className="break-words text-neutral-800 lg:truncate">{paciente?.telefone || '—'}</dd>
-                                  </div>
-                                  <div>
-                                    <dt className="text-neutral-500">Valor</dt>
-                                    <dd className="text-neutral-800">{ag.valor_final != null && vePreco(ag.clinica_id) ? moeda(numero(ag.valor_final)) : '—'}</dd>
-                                  </div>
-                                </div>
-                                <div className="grid grid-cols-2 gap-2">
-                                  <div>
-                                    <dt className="text-neutral-500">Última visita</dt>
-                                    <dd className="text-neutral-800">{detalheAtual?.ultima || '—'}</dd>
-                                  </div>
-                                  {vePagamentos(ag.clinica_id) && (
-                                    <div>
-                                      <dt className="text-neutral-500">Em aberto</dt>
-                                      <dd className={(detalheAtual?.saldo ?? 0) > 0 ? 'font-medium text-red-600' : 'text-neutral-800'}>
-                                        {detalheAtual?.saldo != null ? moeda(detalheAtual.saldo) : '—'}
-                                      </dd>
-                                    </div>
-                                  )}
-                                </div>
-                                <div>
-                                  <dt className="text-neutral-500">Alergias</dt>
-                                  <dd className={`line-clamp-2 ${temAlergia ? 'font-medium text-amber-700' : 'text-neutral-800'}`}>{alergias === null ? '—' : alergias || 'Nenhuma registrada'}</dd>
-                                </div>
-                                {ag.observacoes ? (
-                                  <div>
-                                    <dt className="text-neutral-500">Observações</dt>
-                                    <dd className="line-clamp-3 text-neutral-600">{ag.observacoes}</dd>
-                                  </div>
-                                ) : null}
-                              </dl>
-                              {/* Celular: os botões dividem a largura do cartão e têm 44px de altura. */}
-                              <div className="mt-auto flex flex-wrap gap-2 pt-3 lg:gap-1.5">
-                                {comecou && podeConcluir(ag.clinica_id) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setConcluindoId(Number(ag.id))}
-                                    className="inline-flex h-11 flex-1 items-center justify-center gap-1 rounded-full bg-neutral-900 px-3 text-sm font-medium text-white lg:h-8 lg:flex-none lg:text-xs"
-                                  >
-                                    <Check size={12} />
-                                    Concluir
-                                  </button>
-                                )}
-                                {paciente?.id && (
-                                  <button
-                                    type="button"
-                                    onClick={() => openPatient(paciente.id)}
-                                    className="inline-flex h-11 flex-1 items-center justify-center gap-1 rounded-full bg-neutral-100 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-200 lg:h-8 lg:flex-none lg:text-xs"
-                                  >
-                                    <FileText size={12} />
-                                    Ficha
-                                  </button>
-                                )}
-                                {zap && (
-                                  <Link
-                                    href={zap}
-                                    target={noOrtus ? undefined : '_blank'}
-                                    rel="noreferrer"
-                                    prefetch={false}
-                                    className="inline-flex h-11 flex-1 items-center justify-center rounded-full bg-neutral-100 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-200 lg:h-8 lg:flex-none lg:text-xs"
-                                  >
-                                    WhatsApp
-                                  </Link>
-                                )}
-                                {(detalheAtual?.saldo ?? 0) > 0 && paciente?.id && podeReceber(ag.clinica_id) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => abrirRecebimento({ id: paciente.id ?? '', nome: paciente.nome })}
-                                    className="inline-flex h-11 flex-1 items-center justify-center rounded-full bg-neutral-900 px-3 text-sm font-medium text-white lg:h-8 lg:flex-none lg:text-xs"
-                                  >
-                                    Receber
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-          {abreAgenda && (
-            <Link
-              href="/agenda"
-              className={`${s.primario} mt-2 shrink-0`}
-            >
-              Ver agenda <ArrowUpRight size={16} aria-hidden />
-            </Link>
-          )}
-        </aside>
+        <AgendaPainel
+          dia={diaISO}
+          hoje={hojeISO}
+          marcados={marcados}
+          escolherDia={escolherDia}
+          ids={listaDia.map((item) => item.id)}
+          selecionado={selecionado?.id}
+          selecionar={setSelId}
+          carregando={carregandoDia}
+          temDados={listaLida !== null}
+          erro={erroAgenda}
+          falhaMes={Boolean(mesLido.erro)}
+          atualizar={atualizar}
+          agendar={podeMarcar ? () => setModalAgenda(true) : undefined}
+          verAgenda={abreAgenda}
+        >
+          {(irPara) => listaDia.map((ag) => {
+            const aberto = selecionado?.id === ag.id;
+            const paciente = ag.pacientes;
+            const profissional = variosProfissionais ? nomeEmbutido(ag.profissionais) : '';
+            const comecou = consultaEmAberto(ag.status) && new Date(ag.data_hora).getTime() <= agora;
+            const noOrtus = aberto && conversa?.noOrtus && paciente?.id
+              ? enderecoDaConversa({ telefone: paciente.telefone || '', clinicaId: clinicaSel, pacienteId: paciente.id, nome: paciente.nome, texto: conversa.texto }) : null;
+            const contexto = emAtendimento?.id === ag.id ? 'Em atendimento'
+              : proximoAgendamento?.id === ag.id ? 'Próxima consulta' : rotuloStatus(ag.status);
+            const saldo = detalheAtual?.saldo;
+            return (
+              <CartaoConsulta
+                key={ag.id}
+                aberto={aberto}
+                alternar={() => irPara(aberto ? '' : ag.id)}
+                avatar={<FotoPaciente pacienteId={paciente?.id} nome={paciente?.nome} url={paciente?.foto_url} />}
+                nome={paciente?.nome || 'Consulta'}
+                horario={hora(ag.data_hora)}
+                contexto={contexto}
+                procedimento={[ag.procedimento || 'Consulta', profissional].filter(Boolean).join(' · ')}
+                detalhes={aberto ? {
+                  idade: idade(paciente?.data_nascimento),
+                  plano: planoNome(paciente?.planos),
+                  telefone: paciente?.telefone,
+                  ultima: detalheAtual?.ultima,
+                  alergias,
+                  observacoes: ag.observacoes,
+                  valor: vePreco(ag.clinica_id) ? (ag.valor_final == null ? '—' : moeda(numero(ag.valor_final))) : undefined,
+                  saldo: vePagamentos(ag.clinica_id) ? (saldo == null ? '—' : moeda(saldo)) : undefined,
+                  emDebito: (saldo ?? 0) > 0,
+                  erro: erroDetalhe,
+                  recarregar: relerDetalhe,
+                } : undefined}
+                concluir={comecou && podeConcluir(ag.clinica_id) ? () => {
+                  setSelId(ag.id);
+                  setConcluindoId(Number(ag.id));
+                } : undefined}
+                ficha={paciente?.id && pode('ficha_paciente', ag.clinica_id) ? () => openPatient(paciente.id) : undefined}
+                receber={aberto && (saldo ?? 0) > 0 && paciente?.id && podeReceber(ag.clinica_id)
+                  ? () => abrirRecebimento({ id: paciente.id ?? '', nome: paciente.nome }) : undefined}
+                whatsapp={aberto ? noOrtus ?? linkWhatsappDoAparelho(paciente?.telefone, conversa?.texto) : null}
+                interno={Boolean(noOrtus)}
+              />
+            );
+          })}
+        </AgendaPainel>
 
         <GradePainel>
           <div className="flex h-full min-h-0 min-w-0 flex-col gap-2.5 lg:gap-3">
@@ -1111,24 +868,7 @@ export default function Dashboard() {
             </section>
             {NO_APLICATIVO && <section className={`${card} hidden lg:block lg:flex-1`} aria-hidden />}
           </div>
-          {!NO_APLICATIVO && (
-            <>
-              <PlayerWeb agora={agora} />
-              <ProximaConsulta
-                horario={proximoAgendamento ? hora(proximoAgendamento.data_hora) : undefined}
-                paciente={proximoPaciente?.nome}
-                carregando={listaHoje === null}
-                erro={Boolean(erroHoje)}
-                abrirFicha={proximoPaciente?.id && pode('ficha_paciente', proximoAgendamento?.clinica_id)
-                  ? () => openPatient(proximoPaciente.id)
-                  : undefined}
-                agendar={podeMarcar ? () => setModalAgenda(true) : undefined}
-                verAgenda={abreAgenda}
-                atualizar={atualizar}
-                buscar={abrirBusca}
-              />
-            </>
-          )}
+          {!NO_APLICATIVO && <PlayerWeb agora={agora} />}
         </GradePainel>
       </div>
       <ModalConcluirAtendimento
@@ -1156,7 +896,7 @@ export default function Dashboard() {
           </div>
         </Modal>
       )}
-      <ModalNovoAgendamento open={modalAgenda} onClose={() => setModalAgenda(false)} onSaved={() => avisar('Agendamento salvo.')} />
+      <ModalNovoAgendamento data={diaISO} aceitaPassado open={modalAgenda} onClose={() => setModalAgenda(false)} onSaved={() => avisar('Agendamento salvo.')} />
     </div>
   );
 }
