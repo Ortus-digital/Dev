@@ -80,7 +80,7 @@ function ProfileAvatar({
 
   return (
     <span
-      className={`flex shrink-0 items-center justify-center rounded-full bg-[color:var(--painel-sinal,#c8f053)] text-neutral-900 transition-[width,height] duration-200 ease-out ${collapsed ? 'h-11 w-11' : 'h-9 w-9'}`}
+      className={`flex shrink-0 items-center justify-center rounded-full bg-[color:var(--painel-sinal,#c8f053)] text-[color:var(--painel-sinal-texto,#171717)] transition-[width,height] duration-200 ease-out ${collapsed ? 'h-11 w-11' : 'h-9 w-9'}`}
     >
       <User size={18} strokeWidth={1.75} />
     </span>
@@ -137,14 +137,14 @@ function NavItem({
         <span className={`flex min-w-0 flex-1 items-center justify-between gap-2 truncate text-sm font-medium ${active ? 'text-white' : 'text-white/85'}`}>
           <span className="truncate">{label}</span>
           {showBadge && (
-            <span className="shrink-0 rounded-full bg-[color:var(--painel-sinal,#c8f053)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-neutral-900">
+            <span className="shrink-0 rounded-full bg-[color:var(--painel-sinal,#c8f053)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-[color:var(--painel-sinal-texto,#171717)]">
               {badge! > 99 ? '99+' : badge}
             </span>
           )}
         </span>
       )}
       {collapsed && showBadge && (
-        <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-[color:var(--painel-sinal,#c8f053)]" aria-hidden />
+        <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-[color:var(--painel-ponto,#c8f053)]" aria-hidden />
       )}
     </Link>
   );

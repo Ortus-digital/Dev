@@ -172,7 +172,7 @@ export default function MobileAppChrome({
         <Link
           href="/perfil"
           aria-label={profileName ? `Perfil de ${profileName}` : 'Meu perfil'}
-          className={`flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[color:var(--painel-sinal,#c8f053)] text-neutral-900 ${temConvite ? 'ring-2 ring-red-500' : ''}`}
+          className={`flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[color:var(--painel-sinal,#c8f053)] text-[color:var(--painel-sinal-texto,#171717)] ${temConvite ? 'ring-2 ring-red-500' : ''}`}
         >
           {profilePhotoUrl ? (
             <img src={profilePhotoUrl} alt="" className="h-full w-full object-cover" />
@@ -240,7 +240,7 @@ export default function MobileAppChrome({
                       <Icon size={18} strokeWidth={1.75} className="shrink-0" />
                       <span className="min-w-0 flex-1 truncate">{item.label}</span>
                       {temBadge && (
-                        <span className="shrink-0 rounded-full bg-[color:var(--painel-sinal,#c8f053)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-neutral-900">
+                        <span className="shrink-0 rounded-full bg-[color:var(--painel-sinal,#c8f053)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-[color:var(--painel-sinal-texto,#171717)]">
                           {item.badge! > 99 ? '99+' : item.badge}
                         </span>
                       )}
@@ -253,7 +253,7 @@ export default function MobileAppChrome({
                 onClick={fecharMenu}
                 className="mt-1 flex h-12 items-center gap-3 rounded-2xl border-t border-black/5 px-3 text-sm font-medium text-neutral-800 active:bg-black/5"
               >
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[color:var(--painel-sinal,#c8f053)] text-neutral-900">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[color:var(--painel-sinal,#c8f053)] text-[color:var(--painel-sinal-texto,#171717)]">
                   {profilePhotoUrl ? <img src={profilePhotoUrl} alt="" className="h-full w-full object-cover" /> : <User size={16} strokeWidth={1.75} />}
                 </span>
                 <span className="min-w-0 flex-1 truncate">{profileName || 'Meu perfil'}</span>
@@ -266,7 +266,7 @@ export default function MobileAppChrome({
         <nav aria-label="Navegação principal" className={`pointer-events-auto relative flex items-center gap-2 rounded-full p-1.5 ${vidro}`}>
           <span
             aria-hidden
-            className="pointer-events-none absolute left-1.5 top-1.5 h-10 w-10 rounded-full bg-[color:var(--painel-azul,#171717)] transition-transform duration-200 ease-out"
+            className="pointer-events-none absolute left-1.5 top-1.5 h-10 w-10 rounded-full bg-neutral-900 transition-transform duration-200 ease-out"
             style={{ transform: `translateX(calc(${indicePolegar} * (2.5rem + 0.5rem)))` }}
           />
           {abas.map((item) => {

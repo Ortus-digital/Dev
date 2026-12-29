@@ -3,10 +3,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
-import { dados as tabelas, usuarioDaSessao } from '@/lib/local/consulta';
+import { dados as tabelas } from '@/lib/local/consulta';
 import { clinicScope, readRouteCache, writeRouteCache } from '@/lib/routeListCache';
 import { useClinica } from '@/app/context/ClinicaContext';
-import { PROFILE_PATCH_EVENT, readProfileSession } from '@/lib/profileSession';
 import { calcularValorLiquido, type TaxaMaquininha } from '@/lib/configDefaults';
 import CustomSelect from '@/components/ui/CustomSelect';
 import Modal from '@/components/ui/Modal';
@@ -37,7 +36,6 @@ import {
 import { BotaoChamar } from '@/components/chamadas/BotaoChamar';
 import { useInboxCounts } from '@/hooks/useInboxCounts';
 import { useFotoPaciente } from '@/hooks/useFotoPaciente';
-import Image from 'next/image';
 import s from './Painel.module.css';
 import Aviso from '@/components/ui/Aviso';
 import BentoClinicSwitcher from '@/components/dashboard/BentoClinicSwitcher';
@@ -198,13 +196,6 @@ function rotuloStatus(status?: string | null) {
   return 'Agendado';
 }
 
-function saudacaoAgora() {
-  const horaAtual = new Date().getHours();
-  if (horaAtual < 12) return 'Bom dia';
-  if (horaAtual < 18) return 'Boa tarde';
-  return 'Boa noite';
-}
-
 type LinhaTaxa = { id: string; nome: string; taxa: number; parcelas: number };
 
 /** As formas da clínica em grupos para a calculadora: PIX e débito juntos, e cada bandeira de crédito com as parcelas dela. */
@@ -225,7 +216,7 @@ function FotoPaciente({ pacienteId, nome, url, claro = false, grande = false }: 
   // A foto é privada: vem pela rota autenticada, nunca direto de `foto_url`.
   const foto = useFotoPaciente(pacienteId, url);
   return (
-    <span className={`flex shrink-0 items-center justify-center overflow-hidden rounded-full font-semibold ${grande ? 'h-12 w-12 text-sm' : 'h-8 w-8 text-[10px]'} ${claro ? 'bg-[#e8effa] text-[#244771] lg:bg-white/15 lg:text-white' : 'bg-[#edf2fa] text-[#345580]'}`}>
+    <span className={`flex shrink-0 items-center justify-center overflow-hidden rounded-full font-semibold ${grande ? 'h-12 w-12 text-sm' : 'h-8 w-8 text-[10px]'} ${claro ? 'bg-neutral-100 text-neutral-600 lg:bg-white/10 lg:text-white' : 'bg-neutral-100 text-neutral-600'}`}>
       {foto ? <img src={foto} alt="" className="h-full w-full object-cover" /> : iniciais(nome)}
     </span>
   );
@@ -291,7 +282,7 @@ export default function Dashboard() {
   const [recebendo, setRecebendo] = useState<{ pacienteId: string; nome: string; clinicaId: number | null; conta: ContaAReceber | null } | null>(null);
   // Passa de "próxima" para "em atendimento" sozinho, na hora marcada, e vira o dia com a tela aberta.
   const [agora, setAgora] = useState(() => Date.now());
-  const { activeClinicId, activeClinic, clinics, loading: clinicLoading } = useClinica();
+  const { activeClinicId, clinics, loading: clinicLoading } = useClinica();
   const { openPatient } = usePatientSlideOver();
   const { mensagensCount, notificacoesCount } = useInboxCounts();
   const acesso = useModulos();
@@ -309,7 +300,6 @@ export default function Dashboard() {
   const [selId, setSelId] = useState<string | null>(null);
   const [calcValor, setCalcValor] = useState('');
   const [calcGrupo, setCalcGrupo] = useState('a_vista');
-  const [nomeUsuario, setNomeUsuario] = useState(() => readProfileSession()?.nome || '');
 
   const avisar = (texto: string) => setAviso({ texto });
   useEffect(() => {
@@ -399,22 +389,6 @@ export default function Dashboard() {
   const clinicaDasTaxas = clinicLoading ? null : idsClinica[0] ?? null;
   const taxasLidas = useLeitura(clinicaDasTaxas === null ? '' : String(clinicaDasTaxas), () => carregarTaxasAtivas(clinicaDasTaxas ?? 0), 'Não foi possível carregar as taxas. Confira a internet e tente de novo.');
 
-  useEffect(() => {
-    const aplicar = () => setNomeUsuario(readProfileSession()?.nome || '');
-    window.addEventListener(PROFILE_PATCH_EVENT, aplicar);
-    if (nomeUsuario) return () => window.removeEventListener(PROFILE_PATCH_EVENT, aplicar);
-    let ativo = true;
-    void usuarioDaSessao().then(async (user) => {
-      if (!ativo || !user) return;
-      const { data: prof } = await tabelas.from('profissionais').select('nome').eq('user_id', user.id).maybeSingle();
-      if (ativo && prof?.nome) setNomeUsuario(prof.nome);
-    });
-    return () => {
-      ativo = false;
-      window.removeEventListener(PROFILE_PATCH_EVENT, aplicar);
-    };
-  }, [nomeUsuario]);
-
   async function concluirTarefa(id: string) {
     setConcluidas((ids) => [...ids, id]);
     const { data, error } = await tabelas.from('tarefas').update({ status: 'concluido' }).eq('id', id).neq('status', 'concluido').select('id');
@@ -442,8 +416,6 @@ export default function Dashboard() {
   const abreAgenda = podeAbrir(acesso, '/agenda');
   const abreTarefas = podeAbrir(acesso, '/tarefas');
 
-  const clinicaNome = activeClinic && activeClinic.id !== 'all' ? (activeClinic as { nome?: string }).nome : 'Todas as clínicas';
-  const primeiroNome = nomeUsuario.trim().split(/\s+/)[0] || '';
   const pacienteCurso = emAtendimento?.pacientes;
   const anosCurso = idade(pacienteCurso?.data_nascimento);
   const listaLida = diaEscolhido === null ? listaHoje : diaLido.dados && escopo ? daPessoa(diaLido.dados) : clinicLoading || clinicas ? null : [];
@@ -545,23 +517,9 @@ export default function Dashboard() {
     <div className={`${s.painel} flex h-full min-h-0 flex-col overflow-x-hidden overflow-y-auto px-2.5 py-2.5 sm:px-3 sm:py-3 md:px-4 md:py-3.5 lg:overflow-hidden`}>
       <Aviso mensagem={aviso?.texto ?? null} />
       <div className="grid gap-2.5 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_17.75rem] lg:grid-rows-[auto_auto_minmax(0,1fr)] lg:gap-3">
-        <div className="relative order-1 -mx-2.5 -mt-2.5 flex flex-col gap-3 overflow-hidden rounded-b-[2rem] bg-[var(--painel-noite)] px-3 pb-3 pt-[max(2rem,calc(env(safe-area-inset-top)+1.25rem))] sm:-mx-3 sm:-mt-3 md:-mx-4 md:-mt-3.5 lg:contents">
-        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_60%_0%,rgba(45,103,177,0.42),transparent_60%)] lg:hidden" />
-        <header className="relative order-1 flex shrink-0 items-center justify-between gap-3 max-lg:flex-col max-lg:gap-5 lg:col-start-1 lg:row-start-1">
-          <div className="min-w-0 max-lg:max-w-full max-lg:break-words max-lg:text-center">
-            <h1 className="text-2xl font-semibold leading-tight tracking-[-0.05em] text-[#0b101a] max-lg:text-white md:text-[2rem] lg:truncate lg:text-[clamp(1.6rem,2.4vw,2.25rem)]">
-              <span className={primeiroNome ? 'max-lg:block max-lg:text-sm max-lg:font-medium max-lg:tracking-normal max-lg:text-white/60' : ''}>
-                {saudacaoAgora()}{primeiroNome ? ',' : ''}
-              </span>
-              {primeiroNome && (
-                <span className="max-lg:mt-2 max-lg:block max-lg:text-[1.75rem]">
-                  <span className="max-lg:hidden"> </span>
-                  {primeiroNome}
-                </span>
-              )}
-              <span className={s.unidade} title={clinicaNome}> {clinicaNome}</span>
-            </h1>
-          </div>
+        <div className="relative order-1 -mx-2.5 -mt-2.5 flex flex-col gap-3 overflow-hidden rounded-b-[2rem] bg-[var(--painel-noite)] px-3 pb-3 pt-[calc(env(safe-area-inset-top)+1rem)] sm:-mx-3 sm:-mt-3 md:-mx-4 md:-mt-3.5 lg:contents">
+        <div className={`${s.reflexo} lg:hidden`} aria-hidden />
+        <header className="relative order-1 lg:col-start-1 lg:row-start-1">
           <div className="flex w-full items-center gap-2 lg:hidden">
             <BentoClinicSwitcher variant="sidebar" className="flex-1 [&>button]:min-h-11 [&>button]:rounded-xl" />
             <button type="button" aria-label="Buscar" aria-haspopup="dialog" onClick={abrirBusca}
@@ -579,7 +537,7 @@ export default function Dashboard() {
               className={s.busca}
             >
               <Search size={16} />
-              <span>Buscar paciente<span className="max-xl:hidden"> ou atalho</span></span>
+              <span>Buscar paciente ou atalho</span>
             </button>
             <DicaBotao texto="Mensagens e notificações">
               <Link
@@ -607,11 +565,9 @@ export default function Dashboard() {
           </div>
         </header>
 
-        <section className="relative order-2 flex min-h-[8.5rem] flex-col justify-between overflow-hidden rounded-[1.35rem] bg-white p-4 text-neutral-900 lg:col-start-1 lg:row-start-2 lg:bg-[var(--painel-noite)] lg:text-white lg:shadow-none">
-          <div className={s.tecido} aria-hidden="true">
-            <Image src="/landing/marca/instrumentos.webp" alt="" fill sizes="(min-width: 1024px) 560px, 1px" />
-          </div>
-          <div className="relative z-[1] flex items-center gap-3 lg:max-w-[73%]">
+        <section className="relative order-2 flex min-h-[8.5rem] flex-col justify-between overflow-hidden rounded-[1.35rem] bg-white p-4 text-neutral-900 shadow-[0_8px_24px_rgba(0,0,0,0.18)] lg:col-start-1 lg:row-start-2 lg:bg-[var(--painel-noite)] lg:text-white lg:shadow-none">
+          <div className={`${s.reflexo} max-lg:hidden`} aria-hidden />
+          <div className="relative z-[1] flex items-center gap-3">
             {(emAtendimento || proximoAgendamento) && (
               <FotoPaciente
                 pacienteId={(emAtendimento ? pacienteCurso : proximoAgendamento?.pacientes)?.id}
@@ -624,9 +580,9 @@ export default function Dashboard() {
             <div className="min-w-0">
               {emAtendimento ? (
                 <>
-                  <p className="text-sm text-slate-600 lg:text-blue-100/90">Em atendimento · {hora(emAtendimento.data_hora)}</p>
+                  <p className="text-sm text-neutral-600 lg:text-neutral-300">Em atendimento · {hora(emAtendimento.data_hora)}</p>
                   {/* Celular: nome e procedimento quebram a linha em vez de cortar com reticências. */}
-                  <h2 className="mt-1 break-words text-[1.4rem] font-semibold tracking-[-.035em] text-neutral-900 lg:truncate lg:text-white">{pacienteCurso?.nome || 'Paciente'}</h2>
+                  <h2 className="mt-1 break-words text-xl font-semibold tracking-tight text-neutral-900 lg:truncate lg:text-white">{pacienteCurso?.nome || 'Paciente'}</h2>
                   <p className="mt-0.5 break-words text-sm text-neutral-500 lg:truncate lg:text-neutral-300">
                     {emAtendimento.procedimento || 'Consulta'}
                     {anosCurso != null ? ` · ${anosCurso} anos` : ''}
@@ -634,16 +590,16 @@ export default function Dashboard() {
                 </>
               ) : listaHoje === null ? (
                 <>
-                  <p className="text-sm text-slate-600 lg:text-blue-100/90">Agenda de hoje</p>
-                  <h2 className="mt-1 break-words text-[1.4rem] font-semibold tracking-[-.035em] text-neutral-900 lg:text-white">{erroHoje ? 'Não deu para carregar' : 'Carregando…'}</h2>
+                  <p className="text-sm text-neutral-600 lg:text-neutral-300">Agenda de hoje</p>
+                  <h2 className="mt-1 break-words text-xl font-semibold tracking-tight text-neutral-900 lg:text-white">{erroHoje ? 'Não deu para carregar' : 'Carregando…'}</h2>
                 </>
               ) : (
                 <>
-                  <p className="text-sm text-slate-600 lg:text-blue-100/90">Nenhum atendimento agora</p>
-                  <h2 className="mt-1 break-words text-[1.4rem] font-semibold tracking-[-.035em] text-neutral-900 lg:truncate lg:text-white">
+                  <p className="text-sm text-neutral-600 lg:text-neutral-300">Nenhum atendimento agora</p>
+                  <h2 className="mt-1 break-words text-xl font-semibold tracking-tight text-neutral-900 lg:truncate lg:text-white">
                     {proximoAgendamento?.pacientes?.nome || 'Nenhum paciente em curso'}
                   </h2>
-                  <p className="mt-0.5 text-sm text-slate-600 lg:text-blue-100/90">
+                  <p className="mt-0.5 text-sm text-neutral-600 lg:text-neutral-300">
                     {proximoAgendamento
                       ? `Próxima consulta · ${hora(proximoAgendamento.data_hora)} · ${proximoAgendamento.procedimento || 'Consulta'}`
                       : abreAgenda ? 'Abra a agenda e encaixe o próximo paciente.' : 'Não há mais consultas para hoje.'}
@@ -700,46 +656,44 @@ export default function Dashboard() {
         </div>
 
         <aside className="order-3 flex min-w-0 flex-col lg:col-start-2 lg:row-span-3 lg:row-start-1 lg:min-h-0">
-          <div className={s.calendario}>
-            <div className="flex items-center justify-between gap-1">
-              <button type="button" aria-label="Mês anterior" onClick={() => mudarMes(-1)} className={`alvo-toque ${s.seta}`}>
-                <ChevronLeft size={16} />
-              </button>
-              <span aria-live="polite" className="inline-block text-sm font-semibold tracking-tight text-slate-900 first-letter:uppercase">{rotuloMes}</span>
-              <button type="button" aria-label="Próximo mês" onClick={() => mudarMes(1)} className={`alvo-toque ${s.seta}`}>
-                <ChevronRight size={16} />
-              </button>
-            </div>
-            <div className="mt-1.5 grid grid-cols-7 text-center text-[10px] font-medium uppercase tracking-wide text-slate-500">
-              {['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom'].map((dia) => (
-                <span key={dia}>{dia}</span>
-              ))}
-            </div>
-            {/* Celular: o dia tem 40px e as linhas ficam a 44px uma da outra, para o toque não cair no dia vizinho. */}
-            <div className="mt-1 grid grid-cols-7 gap-y-1 lg:gap-y-0.5">
-              {celulas.map((dia, indice) => {
-                if (!dia) return <span key={`vazio-${indice}`} />;
-                const iso = isoLocal(new Date(mesCursor.ano, mesCursor.mes, dia));
-                const ehHoje = iso === hojeISO;
-                const ehSel = iso === diaISO;
-                const temConsulta = marcados.has(iso);
-                return (
-                  <button
-                    key={iso}
-                    type="button"
-                    onClick={() => escolherDia(iso)}
-                    aria-pressed={ehSel}
-                    aria-current={ehHoje ? 'date' : undefined}
-                    className={`alvo-toque relative mx-auto flex h-10 w-10 items-center justify-center rounded-full text-sm lg:h-7 lg:w-7 lg:text-xs ${
-                      ehSel ? 'bg-[var(--painel-azul)] font-semibold text-white' : ehHoje ? 'bg-blue-100 font-semibold text-blue-950' : 'text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    {dia}
-                    {temConsulta && !ehSel && <span className="absolute bottom-1.5 h-1 w-1 rounded-full bg-blue-500 lg:bottom-0.5" />}
-                  </button>
-                );
-              })}
-            </div>
+          <div className="flex items-center justify-between gap-1">
+            <button type="button" aria-label="Mês anterior" onClick={() => mudarMes(-1)} className="alvo-toque flex h-10 w-10 items-center justify-center rounded-full text-neutral-500 hover:bg-white lg:h-8 lg:w-8">
+              <ChevronLeft size={16} strokeWidth={1.6} />
+            </button>
+            <span aria-live="polite" className="inline-block rounded-full bg-white px-3 py-1 text-xs font-medium text-neutral-900 first-letter:uppercase">{rotuloMes}</span>
+            <button type="button" aria-label="Próximo mês" onClick={() => mudarMes(1)} className="alvo-toque flex h-10 w-10 items-center justify-center rounded-full text-neutral-500 hover:bg-white lg:h-8 lg:w-8">
+              <ChevronRight size={16} strokeWidth={1.6} />
+            </button>
+          </div>
+          <div className="mt-1.5 grid grid-cols-7 text-center text-[10px] font-medium uppercase tracking-wide text-neutral-500">
+            {['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom'].map((dia) => (
+              <span key={dia}>{dia}</span>
+            ))}
+          </div>
+          {/* Celular: o dia tem 40px e as linhas ficam a 44px uma da outra, para o toque não cair no dia vizinho. */}
+          <div className="mt-1 grid grid-cols-7 gap-y-1 lg:gap-y-0.5">
+            {celulas.map((dia, indice) => {
+              if (!dia) return <span key={`vazio-${indice}`} />;
+              const iso = isoLocal(new Date(mesCursor.ano, mesCursor.mes, dia));
+              const ehHoje = iso === hojeISO;
+              const ehSel = iso === diaISO;
+              const temConsulta = marcados.has(iso);
+              return (
+                <button
+                  key={iso}
+                  type="button"
+                  onClick={() => escolherDia(iso)}
+                  aria-pressed={ehSel}
+                  aria-current={ehHoje ? 'date' : undefined}
+                  className={`alvo-toque relative mx-auto flex h-10 w-full max-w-10 items-center justify-center rounded-full text-sm lg:h-7 lg:w-7 lg:text-xs ${
+                    ehHoje ? 'bg-neutral-900 font-semibold text-white' : ehSel ? 'bg-neutral-200 font-medium text-neutral-900' : 'text-neutral-700 hover:bg-white'
+                  }`}
+                >
+                  {dia}
+                  {temConsulta && !ehHoje && <span className="absolute bottom-1.5 h-1 w-1 rounded-full bg-neutral-400 lg:bottom-0.5" />}
+                </button>
+              );
+            })}
           </div>
           <div className="mt-2 flex items-center gap-1.5">
             {podeMarcar && (
@@ -770,7 +724,7 @@ export default function Dashboard() {
                 <button
                   type="button"
                   onClick={() => escolherDia(hojeISO)}
-                  className="mr-2 inline-flex h-10 items-center rounded-xl bg-blue-100 px-4 text-sm font-medium text-blue-900 hover:underline lg:h-auto lg:bg-transparent lg:px-0 lg:text-xs"
+                  className="mr-2 inline-flex h-10 items-center rounded-full bg-white px-4 text-sm font-medium text-neutral-700 hover:underline lg:h-auto lg:bg-transparent lg:px-0 lg:text-xs"
                 >
                   Hoje
                 </button>
@@ -814,7 +768,7 @@ export default function Dashboard() {
                       style={recorte > 0 ? { minHeight: aberto ? recorte : 0 } : undefined}
                       className={`flex flex-col transition-[min-height] duration-300 ease-out ${aberto && recorte === 0 ? 'min-h-0 flex-1' : 'shrink-0'}`}
                     >
-                      <div className={`flex min-h-0 flex-col rounded-xl bg-white ${aberto ? 'h-full' : ''}`}>
+                      <div className={`flex min-h-0 flex-col rounded-xl bg-white ${aberto ? 'h-full shadow-sm ring-1 ring-black/5' : ''}`}>
                         <button type="button" onClick={() => alternarPaciente(ag.id)} aria-expanded={aberto} className={`${s.consulta} flex w-full shrink-0 items-center gap-2.5 px-3 py-2 text-left`}>
                           <span className="w-11 shrink-0 text-sm font-semibold tabular-nums text-neutral-900">{hora(ag.data_hora)}</span>
                           <FotoPaciente pacienteId={paciente?.id} nome={paciente?.nome} url={paciente?.foto_url} />
@@ -833,38 +787,38 @@ export default function Dashboard() {
                               <dl className="space-y-1.5 border-t border-black/5 pt-2 text-xs">
                                 <div className="grid grid-cols-2 gap-2">
                                   <div>
-                                    <dt className="text-slate-500">Procedimento</dt>
+                                    <dt className="text-neutral-500">Procedimento</dt>
                                     <dd className="text-neutral-800">{ag.procedimento || 'Consulta'}</dd>
                                   </div>
                                   <div>
-                                    <dt className="text-slate-500">Status</dt>
+                                    <dt className="text-neutral-500">Status</dt>
                                     <dd className="text-neutral-800">{rotuloStatus(ag.status)}</dd>
                                   </div>
                                 </div>
                                 {profissional && (
                                   <div>
-                                    <dt className="text-slate-500">Profissional</dt>
+                                    <dt className="text-neutral-500">Profissional</dt>
                                     <dd className="text-neutral-800">{profissional}</dd>
                                   </div>
                                 )}
                                 <div className="grid grid-cols-2 gap-2">
                                   <div>
-                                    <dt className="text-slate-500">Telefone</dt>
+                                    <dt className="text-neutral-500">Telefone</dt>
                                     <dd className="break-words text-neutral-800 lg:truncate">{paciente?.telefone || '—'}</dd>
                                   </div>
                                   <div>
-                                    <dt className="text-slate-500">Valor</dt>
+                                    <dt className="text-neutral-500">Valor</dt>
                                     <dd className="text-neutral-800">{ag.valor_final != null && vePreco(ag.clinica_id) ? moeda(numero(ag.valor_final)) : '—'}</dd>
                                   </div>
                                 </div>
                                 <div className="grid grid-cols-2 gap-2">
                                   <div>
-                                    <dt className="text-slate-500">Última visita</dt>
+                                    <dt className="text-neutral-500">Última visita</dt>
                                     <dd className="text-neutral-800">{detalheAtual?.ultima || '—'}</dd>
                                   </div>
                                   {vePagamentos(ag.clinica_id) && (
                                     <div>
-                                      <dt className="text-slate-500">Em aberto</dt>
+                                      <dt className="text-neutral-500">Em aberto</dt>
                                       <dd className={(detalheAtual?.saldo ?? 0) > 0 ? 'font-medium text-red-600' : 'text-neutral-800'}>
                                         {detalheAtual?.saldo != null ? moeda(detalheAtual.saldo) : '—'}
                                       </dd>
@@ -872,12 +826,12 @@ export default function Dashboard() {
                                   )}
                                 </div>
                                 <div>
-                                  <dt className="text-slate-500">Alergias</dt>
+                                  <dt className="text-neutral-500">Alergias</dt>
                                   <dd className={`line-clamp-2 ${temAlergia ? 'font-medium text-amber-700' : 'text-neutral-800'}`}>{alergias === null ? '—' : alergias || 'Nenhuma registrada'}</dd>
                                 </div>
                                 {ag.observacoes ? (
                                   <div>
-                                    <dt className="text-slate-500">Observações</dt>
+                                    <dt className="text-neutral-500">Observações</dt>
                                     <dd className="line-clamp-3 text-neutral-600">{ag.observacoes}</dd>
                                   </div>
                                 ) : null}
@@ -888,7 +842,7 @@ export default function Dashboard() {
                                   <button
                                     type="button"
                                     onClick={() => setConcluindoId(Number(ag.id))}
-                                    className="inline-flex h-11 flex-1 items-center justify-center gap-1 rounded-xl bg-[var(--painel-azul)] px-3 text-sm font-medium text-white lg:h-8 lg:flex-none lg:text-xs"
+                                    className="inline-flex h-11 flex-1 items-center justify-center gap-1 rounded-full bg-neutral-900 px-3 text-sm font-medium text-white lg:h-8 lg:flex-none lg:text-xs"
                                   >
                                     <Check size={12} />
                                     Concluir
@@ -898,7 +852,7 @@ export default function Dashboard() {
                                   <button
                                     type="button"
                                     onClick={() => openPatient(paciente.id)}
-                                    className="inline-flex h-11 flex-1 items-center justify-center gap-1 rounded-xl bg-slate-100 px-3 text-sm font-medium text-slate-700 hover:bg-slate-200 lg:h-8 lg:flex-none lg:text-xs"
+                                    className="inline-flex h-11 flex-1 items-center justify-center gap-1 rounded-full bg-neutral-100 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-200 lg:h-8 lg:flex-none lg:text-xs"
                                   >
                                     <FileText size={12} />
                                     Ficha
@@ -910,7 +864,7 @@ export default function Dashboard() {
                                     target={noOrtus ? undefined : '_blank'}
                                     rel="noreferrer"
                                     prefetch={false}
-                                    className="inline-flex h-11 flex-1 items-center justify-center rounded-xl bg-slate-100 px-3 text-sm font-medium text-slate-700 hover:bg-slate-200 lg:h-8 lg:flex-none lg:text-xs"
+                                    className="inline-flex h-11 flex-1 items-center justify-center rounded-full bg-neutral-100 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-200 lg:h-8 lg:flex-none lg:text-xs"
                                   >
                                     WhatsApp
                                   </Link>
@@ -919,7 +873,7 @@ export default function Dashboard() {
                                   <button
                                     type="button"
                                     onClick={() => abrirRecebimento({ id: paciente.id ?? '', nome: paciente.nome })}
-                                    className="inline-flex h-11 flex-1 items-center justify-center rounded-xl bg-[var(--painel-azul)] px-3 text-sm font-medium text-white lg:h-8 lg:flex-none lg:text-xs"
+                                    className="inline-flex h-11 flex-1 items-center justify-center rounded-full bg-neutral-900 px-3 text-sm font-medium text-white lg:h-8 lg:flex-none lg:text-xs"
                                   >
                                     Receber
                                   </button>
@@ -956,15 +910,15 @@ export default function Dashboard() {
                   <span className={s.contagem}>{concluidasDia} {concluidasDia === 1 ? 'concluída' : 'concluídas'}</span>
                 )}
               </div>
-              <div className="mt-3 flex items-center gap-4">
+              <div className="mt-1 flex items-end gap-4">
                 {carregandoDia ? (
                   <div className="h-10 w-20 animate-pulse rounded-xl bg-neutral-100" />
                 ) : listaLida === null ? (
                   <p className="text-4xl font-semibold leading-none tracking-tight text-neutral-300">—</p>
                 ) : (
-                  <p className="text-4xl font-semibold leading-none tracking-[-.055em] text-slate-950">
+                  <p className="text-4xl font-semibold leading-none tracking-[-.055em] text-neutral-950">
                     {concluidasDia}
-                    <span className="font-normal text-slate-400">/{consultasDia}</span>
+                    <span className="font-normal text-neutral-400">/{consultasDia}</span>
                   </p>
                 )}
                 {listaLida !== null && (
@@ -987,7 +941,7 @@ export default function Dashboard() {
                 <div className="flex shrink-0 items-center justify-between gap-2">
                   <h2 className={s.titulo}><ListChecks size={18} aria-hidden />Tarefas</h2>
                   {abreTarefas && (
-                    <Link href="/tarefas" className="relative -my-2 -mr-2 inline-flex h-10 items-center px-2 gap-1 text-xs font-medium text-[#254f8b] hover:underline lg:m-0 lg:h-auto lg:px-0">
+                    <Link href="/tarefas" className="relative -my-2 -mr-2 inline-flex h-10 items-center px-2 gap-1 text-xs font-medium text-neutral-600 hover:text-neutral-950 lg:m-0 lg:h-auto lg:px-0">
                       Ver todas <ArrowUpRight size={14} aria-hidden />
                     </Link>
                   )}
@@ -1018,12 +972,12 @@ export default function Dashboard() {
                           ? 'Hoje'
                           : new Date(`${dia}T12:00:00`).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' });
                       return (
-                        <li key={tarefa.id} className="flex items-center gap-2 rounded-xl px-1.5 hover:bg-slate-50 lg:py-2">
+                        <li key={tarefa.id} className="flex items-center gap-2 rounded-xl px-1.5 hover:bg-[#f6f6f6] lg:items-start lg:py-1.5">
                           <button
                             type="button"
                             aria-label={`Concluir ${tarefa.titulo}`}
                             onClick={() => concluirTarefa(tarefa.id)}
-                            className="alvo-toque flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-neutral-300 text-transparent hover:border-blue-700 hover:text-blue-700 lg:h-4 lg:w-4"
+                            className="alvo-toque flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-neutral-300 text-transparent hover:border-neutral-900 hover:text-neutral-900 lg:mt-0.5 lg:h-4 lg:w-4"
                           >
                             <Check size={10} />
                           </button>
@@ -1041,7 +995,7 @@ export default function Dashboard() {
                           })()}
                           <span
                             className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                              atrasada ? 'bg-red-50 text-red-600' : hoje ? 'bg-[#eaf2fe] text-[#204980]' : 'bg-slate-100 text-slate-600'
+                              atrasada ? 'bg-red-50 text-red-600' : hoje ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-600'
                             }`}
                           >
                             {quando}
@@ -1056,15 +1010,15 @@ export default function Dashboard() {
           </div>
 
           <div className="flex min-w-0 flex-col gap-2.5 lg:min-h-0 lg:gap-3">
-            <section className={`${card} ${s.calculadora} flex flex-col overflow-hidden p-4 sm:min-h-[20rem] lg:min-h-0 lg:flex-1`}>
+            <section className={`${card} ${s.calculadora} flex flex-col overflow-hidden p-4 sm:min-h-[20rem] lg:min-h-0 lg:flex-[1.6]`}>
               <h2 className={s.titulo}><Calculator size={17} aria-hidden />Calculadora de taxas</h2>
               {unidadeDasTaxas && <p className="shrink-0 text-xs text-neutral-500">Taxas de {unidadeDasTaxas}</p>}
               {/* Celular: um campo por linha; lado a lado o nome da taxa escolhida ficava cortado. */}
-              <div className={`${s.campos} mt-4 grid shrink-0 items-end gap-2`}>
+              <div className={`${s.campos} mt-2 grid shrink-0 items-end gap-2`}>
                 <div>
                   <label htmlFor="valor-calculadora" className={rotulo}>Valor</label>
                   <div className="relative">
-                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-500">R$</span>
+                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-neutral-500">R$</span>
                     <input
                       id="valor-calculadora"
                       value={calcValor}
@@ -1089,7 +1043,7 @@ export default function Dashboard() {
               </div>
               {/* Celular: quatro colunas não cabem em 375px (a forma sobrava com 53px). Cada forma vira duas linhas:
                   nome e quanto você recebe em cima; parcela e quanto cobrar embaixo. */}
-              <div className={`${s.linha} mt-4 shrink-0 border-b border-slate-100 px-1 pb-2 text-[11px] font-medium text-slate-500`}>
+              <div className={`${s.linha} mt-2 shrink-0 border-b border-neutral-100 px-1 pb-1 text-[11px] font-medium text-neutral-500`}>
                 <span>Forma</span>
                 <span className={s.extra}>Parcela</span>
                 <span className="text-right">Você recebe</span>
@@ -1110,10 +1064,10 @@ export default function Dashboard() {
                     const recebe = calcularValorLiquido(valorCalc, taxa.taxa);
                     const cobrar = taxa.taxa < 100 ? centavos(valorCalc / (1 - taxa.taxa / 100)) : valorCalc;
                     return (
-                      <li key={taxa.id} className={`${s.linha} items-baseline border-b border-slate-100 px-1 py-2.5 text-xs tabular-nums last:border-0`}>
+                      <li key={taxa.id} className={`${s.linha} items-baseline border-b border-neutral-100 px-1 py-2 text-xs tabular-nums lg:py-1.5 last:border-0`}>
                         <span className="min-w-0 break-words text-sm text-neutral-800 lg:text-xs">
                           {taxa.nome}
-                          <span className="text-slate-500"> · {taxa.taxa.toLocaleString('pt-BR')}%</span>
+                          <span className="text-neutral-500"> · {taxa.taxa.toLocaleString('pt-BR')}%</span>
                         </span>
                         <span className={taxa.parcelas > 1 ? s.parcela : s.extra}>
                           {taxa.parcelas > 1 ? (
@@ -1134,6 +1088,7 @@ export default function Dashboard() {
                 )}
               </ul>
             </section>
+            <section className={`${card} hidden lg:block lg:flex-1`} aria-hidden />
           </div>
         </div>
       </div>
