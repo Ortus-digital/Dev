@@ -96,8 +96,11 @@ function WhatsappConteudo() {
   const [rascunho, setRascunho] = useState<Rascunho | null>(() => rascunhoDaUrl(params));
   const naoSairam = useNaoSairam(clinicaId, aba);
   /** Primeira ida ao WhatsApp já pede o QR; Desconectar na tela não pode religar sozinho. */
-  const autoIniciado = useRef('');
+  const autoTentativas = useRef(0);
   const desconectadoManual = useRef(false);
+  /** Conta as consultas de estado: uma resposta antiga não pode apagar o QR que já chegou. */
+  const versaoStatus = useRef(0);
+  const jaConectou = useRef(false);
 
   // Quem já está nesta tela e toca no WhatsApp de um paciente (busca, avisos) muda só o endereço: a conversa abre do mesmo jeito.
   const enderecoVisto = useRef(endereco);
@@ -113,6 +116,7 @@ function WhatsappConteudo() {
   const semResposta = useRef(0);
   const atualizarStatus = useCallback(async () => {
     if (!clinicaId) return;
+    const versao = ++versaoStatus.current;
     let nova: Sessao | null = null;
     let erro = '';
     try {
@@ -120,8 +124,9 @@ function WhatsappConteudo() {
     } catch (err) {
       erro = mensagemDeErro(err, 'Não foi possível consultar o WhatsApp.');
     }
-    // A resposta de uma clínica não pode pintar a tela de outra, escolhida no meio do caminho.
-    if (clinicaAtual.current !== clinicaId) return;
+    // A resposta de uma clínica não pode pintar a tela de outra, escolhida no meio do caminho,
+    // nem uma consulta antiga pode derrubar um QR que uma resposta mais nova já mostrou.
+    if (clinicaAtual.current !== clinicaId || versao !== versaoStatus.current) return;
     if (nova) guardarSessao(clinicaId, nova);
     semResposta.current = nova && nova.status !== 'offline' ? 0 : semResposta.current + 1;
     const primeira = semResposta.current === 1;
@@ -141,11 +146,20 @@ function WhatsappConteudo() {
 
   useEffect(() => {
     semResposta.current = 0;
-    autoIniciado.current = '';
+    autoTentativas.current = 0;
     desconectadoManual.current = false;
+    jaConectou.current = false;
+    versaoStatus.current += 1;
     setSessao(lerSessaoGuardada(clinicaId));
     void atualizarStatus();
   }, [clinicaId, atualizarStatus]);
+
+  useEffect(() => {
+    if (sessao?.status === 'conectado') {
+      jaConectou.current = true;
+      autoTentativas.current = 0;
+    }
+  }, [sessao?.status]);
 
   useEffect(() => {
     if (!clinicaId || !sessao) return;
@@ -163,13 +177,14 @@ function WhatsappConteudo() {
 
   async function conectar() {
     desconectadoManual.current = false;
-    autoIniciado.current = clinicaId;
+    const versao = ++versaoStatus.current;
     setSessao((atual) => ({ ...(atual || { configurado: true }), status: 'iniciando', erro: null, religando: false }));
     try {
       const nova = await chamarWhatsapp<Sessao>('/api/whatsapp', { clinicaId, acao: 'iniciar' });
-      if (clinicaAtual.current === clinicaId) setSessao(nova);
+      if (clinicaAtual.current !== clinicaId || versao !== versaoStatus.current) return;
+      setSessao(nova);
     } catch (err) {
-      if (clinicaAtual.current !== clinicaId) return;
+      if (clinicaAtual.current !== clinicaId || versao !== versaoStatus.current) return;
       setSessao((atual) => ({
         configurado: true,
         modo: atual?.modo,
@@ -203,18 +218,25 @@ function WhatsappConteudo() {
       podeConversar: sessao?.podeConversar,
     };
     desconectadoManual.current = true;
-    autoIniciado.current = clinicaId;
+    jaConectou.current = true;
+    versaoStatus.current += 1;
     guardarSessao(clinicaId, nova);
     if (clinicaAtual.current === clinicaId) setSessao(nova);
   }
 
-  // Assim que a aba Conversas abre e não há sessão ligada, já pede o QR Code para a pessoa escanear.
+  // Assim que a aba Conversas abre e não há sessão ligada, já pede o QR Code.
+  // Se a primeira conexão cair antes de ler o QR, tenta de novo sozinha (até 3 vezes).
   useEffect(() => {
     if (aba !== 'conversas' || !clinicaId || !sessao) return;
-    if (sessao.status === 'conectado' || sessao.status === 'iniciando' || sessao.status === 'qr' || sessao.status === 'offline') return;
+    if (sessao.status !== 'desconectado' && sessao.status !== 'falha') return;
     if (sessao.configurado === false || sessao.podeConectar === false || desconectadoManual.current) return;
-    if (autoIniciado.current === clinicaId) return;
-    void conectar();
+    if (jaConectou.current || autoTentativas.current >= 3) return;
+    const atraso = autoTentativas.current === 0 ? 0 : 1500;
+    const timer = window.setTimeout(() => {
+      autoTentativas.current += 1;
+      void conectar();
+    }, atraso);
+    return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [aba, clinicaId, sessao?.status, sessao?.configurado, sessao?.podeConectar]);
 
