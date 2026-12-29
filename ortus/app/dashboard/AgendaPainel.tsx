@@ -287,8 +287,9 @@ export function CartaoConsulta({
             {concluir && <button type="button" onClick={concluir}>Concluir</button>}
             {receber && <button type="button" onClick={receber}>Receber</button>}
             {whatsapp && (
-              <Link href={whatsapp} target={interno ? undefined : '_blank'} rel="noreferrer" prefetch={false} aria-label="WhatsApp" title="WhatsApp">
-                <IconBrandWhatsapp size={19} />
+              <Link href={whatsapp} target={interno ? undefined : '_blank'} rel="noreferrer" prefetch={false} title="WhatsApp">
+                <IconBrandWhatsapp size={19} aria-hidden />
+                <span className="sr-only">WhatsApp</span>
               </Link>
             )}
           </div>
