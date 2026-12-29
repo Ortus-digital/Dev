@@ -127,6 +127,8 @@ function NavItem({
   const link = (
     <Link
       href={href}
+      aria-label={collapsed ? label : undefined}
+      aria-current={active ? 'page' : undefined}
       title={collapsed ? undefined : label}
       className={`relative flex shrink-0 items-center transition-colors ${
         collapsed ? 'h-10 w-10 justify-center rounded-2xl' : 'h-10 w-full gap-3 rounded-2xl px-3'
@@ -215,12 +217,14 @@ export default function DashboardSidebar({
 
   return (
     <aside
+      data-menu-lateral={collapsed ? 'compacto' : 'aberto'}
       className={`flex h-full shrink-0 flex-col overflow-visible rounded-[1.75rem] bg-[color:var(--painel-noite,#0a0a0a)] py-3 transition-[width] duration-200 ease-out sm:rounded-[2rem] md:rounded-[2.25rem] ${widthClass}`}
     >
       <div className={`mb-2 shrink-0 ${collapsed ? 'flex justify-center px-2' : 'px-3'}`}>
         <BentoSidebarTooltip label="Visão geral" show={collapsed}>
           <Link
             href="/dashboard"
+            aria-label="Ortus"
             className={`flex shrink-0 items-center transition-all duration-200 ease-out hover:opacity-90 ${
               collapsed ? 'h-11 w-11 justify-center rounded-2xl' : 'gap-2 rounded-2xl px-1 py-1.5'
             }`}
@@ -242,6 +246,7 @@ export default function DashboardSidebar({
       </div>
 
       <nav
+        aria-label="Módulos"
         className={`flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${collapsed ? 'items-center gap-1 px-2' : 'gap-0.5 px-2.5'}`}
       >
         {LINKS_TOPO.filter((item) => podeAbrir(item.href)).map((item) => (
@@ -287,6 +292,7 @@ export default function DashboardSidebar({
           <BentoSidebarTooltip label="Configurações" show={collapsed}>
             <Link
               href="/configuracoes"
+              aria-label="Configurações"
               className={`flex items-center text-white/45 hover:bg-white/10 hover:text-white/90 ${
                 collapsed ? 'h-10 w-10 justify-center rounded-2xl' : 'h-10 w-full gap-3 rounded-2xl px-3'
               }`}
@@ -299,6 +305,7 @@ export default function DashboardSidebar({
         <BentoSidebarTooltip label="Ajuda" show={collapsed}>
           <Link
             href="/ajuda"
+            aria-label="Ajuda"
             className={`relative flex items-center text-white/45 hover:bg-white/10 hover:text-white/90 ${
               collapsed ? 'h-10 w-10 justify-center rounded-2xl' : 'h-10 w-full gap-3 rounded-2xl px-3'
             }`}
@@ -327,6 +334,7 @@ export default function DashboardSidebar({
         <BentoSidebarTooltip label="Meu perfil" show={collapsed}>
           <Link
             href="/perfil"
+            aria-label="Meu perfil"
             className={`flex items-center transition-all duration-200 ease-out ${collapsed ? `h-11 w-11 justify-center overflow-hidden rounded-full ring-2 ${temConvite ? 'ring-red-500' : 'ring-neutral-800'}` : 'gap-3 rounded-2xl px-3 py-1 hover:bg-white/10'}`}
           >
             <ProfileAvatar photoUrl={profilePhotoUrl} profileName={profileName} collapsed={collapsed} />

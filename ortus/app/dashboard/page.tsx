@@ -37,6 +37,8 @@ import { BotaoChamar } from '@/components/chamadas/BotaoChamar';
 import { useInboxCounts } from '@/hooks/useInboxCounts';
 import { useFotoPaciente } from '@/hooks/useFotoPaciente';
 import s from './Painel.module.css';
+import PlayerWeb from './PlayerWeb';
+import ProximaConsulta from './ProximaConsulta';
 import Aviso from '@/components/ui/Aviso';
 import BentoClinicSwitcher from '@/components/dashboard/BentoClinicSwitcher';
 import PlayerClinica from '@/components/dashboard/PlayerClinica';
@@ -277,6 +279,18 @@ async function lerDetalhe(pacienteId: string) {
   };
 }
 
+function GradePainel({ children }: { children: ReactNode }) {
+  const posicao = 'order-4 min-w-0 lg:col-start-1 lg:row-start-3 lg:min-h-0';
+  if (NO_APLICATIVO) {
+    return <div className={`${posicao} grid gap-2.5 sm:grid-cols-2 lg:gap-3`}>{children}</div>;
+  }
+  return (
+    <div className={`${posicao} ${s.area}`}>
+      <div className={s.bento}>{children}</div>
+    </div>
+  );
+}
+
 export default function Dashboard() {
   const [concluindoId, setConcluindoId] = useState<number | null>(null);
   const [recebendo, setRecebendo] = useState<{ pacienteId: string; nome: string; clinicaId: number | null; conta: ContaAReceber | null } | null>(null);
@@ -417,6 +431,7 @@ export default function Dashboard() {
   const abreTarefas = podeAbrir(acesso, '/tarefas');
 
   const pacienteCurso = emAtendimento?.pacientes;
+  const proximoPaciente = proximoAgendamento?.pacientes;
   const anosCurso = idade(pacienteCurso?.data_nascimento);
   const listaLida = diaEscolhido === null ? listaHoje : diaLido.dados && escopo ? daPessoa(diaLido.dados) : clinicLoading || clinicas ? null : [];
   const listaDia = listaLida ?? [];
@@ -899,7 +914,7 @@ export default function Dashboard() {
           )}
         </aside>
 
-        <div className="order-4 grid min-w-0 gap-2.5 sm:grid-cols-2 lg:col-start-1 lg:row-start-3 lg:min-h-0 lg:gap-3">
+        <GradePainel>
           <div className="flex h-full min-h-0 min-w-0 flex-col gap-2.5 lg:gap-3">
             <section className={`${card} ${s.resumo} shrink-0 p-4`}>
               <div className="flex items-center justify-between gap-2">
@@ -937,7 +952,7 @@ export default function Dashboard() {
             {NO_APLICATIVO ? (
               <PlayerClinica className={`${card} flex h-full min-h-[17rem] flex-1 flex-col overflow-hidden p-4 lg:min-h-0`} />
             ) : (
-              <section className={`${card} flex flex-col p-4 sm:min-h-[14rem] lg:min-h-0 lg:flex-1`}>
+              <section className={`${card} ${s.tarefas} flex flex-col p-4 sm:min-h-[14rem] lg:min-h-0 lg:flex-1`}>
                 <div className="flex shrink-0 items-center justify-between gap-2">
                   <h2 className={s.titulo}><ListChecks size={18} aria-hidden />Tarefas</h2>
                   {abreTarefas && (
@@ -1088,9 +1103,27 @@ export default function Dashboard() {
                 )}
               </ul>
             </section>
-            <section className={`${card} hidden lg:block lg:flex-1`} aria-hidden />
+            {NO_APLICATIVO && <section className={`${card} hidden lg:block lg:flex-1`} aria-hidden />}
           </div>
-        </div>
+          {!NO_APLICATIVO && (
+            <>
+              <PlayerWeb agora={agora} />
+              <ProximaConsulta
+                horario={proximoAgendamento ? hora(proximoAgendamento.data_hora) : undefined}
+                paciente={proximoPaciente?.nome}
+                carregando={listaHoje === null}
+                erro={Boolean(erroHoje)}
+                abrirFicha={proximoPaciente?.id && pode('ficha_paciente', proximoAgendamento?.clinica_id)
+                  ? () => openPatient(proximoPaciente.id)
+                  : undefined}
+                agendar={podeMarcar ? () => setModalAgenda(true) : undefined}
+                verAgenda={abreAgenda}
+                atualizar={atualizar}
+                buscar={abrirBusca}
+              />
+            </>
+          )}
+        </GradePainel>
       </div>
       <ModalConcluirAtendimento
         agendamentoId={concluindoId}

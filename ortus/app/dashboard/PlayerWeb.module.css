@@ -1,0 +1,184 @@
+.player {
+  --verde: #1ed760;
+  --carvao: #171717;
+  grid-area: som;
+  container-type: size;
+  display: grid;
+  grid-template-rows: 18% minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  color: white;
+}
+
+.aba {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  isolation: isolate;
+}
+
+.curva {
+  position: absolute;
+  inset: 0 0 -2px;
+  z-index: -1;
+  width: 100%;
+  height: calc(100% + 2px);
+  border-top-left-radius: 1.35rem;
+  fill: var(--carvao);
+}
+
+.aba h2 {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .22em;
+  width: 58%;
+  color: var(--verde);
+  font-weight: 750;
+  font-size: clamp(17px, min(7cqw, 8cqh), 28px);
+  letter-spacing: -.055em;
+}
+
+.aba h2 svg { width: 1.32em; }
+
+.aba time {
+  position: absolute;
+  bottom: -2px;
+  right: 6%;
+  height: 72%;
+  width: 42%;
+  z-index: -2;
+  display: grid;
+  place-items: center;
+  border-top-right-radius: 2rem;
+  padding-left: 13%;
+  padding-bottom: 2px;
+  background: var(--verde);
+  color: #07130a;
+  font-size: clamp(12px, 4.2cqw, 16px);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.corpo {
+  position: relative;
+  display: grid;
+  grid-template-rows: 43% 1fr;
+  min-height: 0;
+  background: var(--carvao);
+  border-radius: 0 1.35rem 1.35rem 1.35rem;
+}
+
+.faixa {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5cqw;
+  padding: 3.5cqh 7cqw;
+  border-radius: 1.35rem;
+  background: linear-gradient(125deg, #1b1b1b, #101010);
+  box-shadow: 0 4px 10px #0006, inset 0 1px 0 #ffffff38, inset 0 -1px 0 #ffffff12;
+}
+
+.capa {
+  height: 100%;
+  max-width: 35%;
+  border-radius: 15%;
+  box-shadow: 0 3px 10px #0009;
+}
+
+.ambiente {
+  display: grid;
+  width: 52%;
+  align-content: center;
+  gap: 3cqh;
+}
+
+.ambiente > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .25rem;
+  font-size: clamp(9px, 3.4cqw, 12px);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .025em;
+}
+
+.ambiente span {
+  display: grid;
+  place-items: center;
+  width: 1.4em;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--verde);
+  color: #111;
+}
+
+.ambiente svg { width: 1em; height: 1em; }
+.ondas { display: flex; align-items: center; height: 11cqh; gap: .55cqw; }
+.ondas i { flex: 1; border-radius: 5px; background: #454545; }
+.ondas i:nth-child(-n+14) { background: var(--verde); }
+
+.detalhes {
+  padding: 3cqh 10cqw 4cqh;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.titulo { text-align: center; line-height: 1.25; }
+.titulo strong { font-size: clamp(14px, 5.2cqh, 20px); font-weight: 600; letter-spacing: -.025em; }
+.titulo span { display: block; color: #b5b5b5; font-size: clamp(12px, 4.3cqh, 16px); }
+
+.tempo {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px;
+  width: 100%;
+  font-size: clamp(10px, 3.7cqh, 13px);
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  color: #ababab;
+}
+
+.tempo div { width: 100%; height: 3px; border-radius: 4px; background: #3c3c3c; }
+.tempo i {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 36.63%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--verde);
+}
+.tempo i::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  margin-right: -4px;
+  border-radius: 50%;
+  background: inherit;
+}
+
+.controles { display: flex; align-items: center; gap: 8cqw; }
+.controles button {
+  display: grid;
+  place-items: center;
+  width: clamp(32px, 12cqh, 50px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  color: #a3a3a3;
+  cursor: default;
+  opacity: 1;
+}
+.controles button:nth-child(2) { background: var(--verde); color: #0a0a0a; }
+.controles svg { width: 52%; height: 52%; fill: currentColor; }
+.controles button:nth-child(2) svg { width: 46%; height: 46%; margin-left: 5%; }
+
+@media (max-width: 639px) {
+  .player { height: clamp(270px, 94vw, 410px); }
+}

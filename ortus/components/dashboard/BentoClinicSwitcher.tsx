@@ -107,6 +107,7 @@ export default function BentoClinicSwitcher({
       className={triggerClass}
       aria-expanded={open}
       aria-haspopup="listbox"
+      aria-label={collapsed ? `Trocar unidade, ${fullLabel}` : undefined}
       // Aberta, a lista já diz a rede; no celular o balão ficaria por cima dela.
       title={open || (isSidebar && collapsed) ? undefined : fullLabel}
     >

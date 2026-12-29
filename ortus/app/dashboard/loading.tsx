@@ -1,3 +1,4 @@
+import { NO_APLICATIVO } from '@/lib/local/renovacao';
 import s from './Painel.module.css';
 
 export default function DashboardLoading() {
@@ -28,16 +29,28 @@ export default function DashboardLoading() {
         <div className="grid min-h-0 grid-rows-[37px_10rem_1fr] gap-3">
           <div className="w-[clamp(240px,24vw,340px)] animate-pulse rounded-xl bg-white" />
           <div className="rounded-[1.35rem] bg-[var(--painel-noite)]" />
-          <div className="grid grid-cols-2 gap-3">
-            <div className="grid grid-rows-[6rem_1fr] gap-3">
-              <div className="rounded-[1.35rem] bg-white" />
-              <div className="rounded-[1.35rem] bg-white" />
+          {NO_APLICATIVO ? (
+            <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-rows-[6rem_1fr] gap-3">
+                <div className="rounded-[1.35rem] bg-white" />
+                <div className="rounded-[1.35rem] bg-white" />
+              </div>
+              <div className="grid grid-rows-[1.6fr_1fr] gap-3">
+                <div className="rounded-[1.35rem] bg-white" />
+                <div className="rounded-[1.35rem] bg-white" />
+              </div>
             </div>
-            <div className="grid grid-rows-[1.6fr_1fr] gap-3">
-              <div className="rounded-[1.35rem] bg-white" />
-              <div className="rounded-[1.35rem] bg-white" />
+          ) : (
+            <div className={s.area}>
+              <div className={s.bento}>
+                <span className={`${s.resumo} ${s.card} h-24`} />
+                <span className={`${s.calculadora} ${s.card}`} />
+                <span className={`${s.tarefas} ${s.card}`} />
+                <span className="rounded-[1.35rem] bg-neutral-200" style={{ gridArea: 'som' }} />
+                <span className="rounded-[1.35rem] bg-neutral-200" style={{ gridArea: 'consulta' }} />
+              </div>
             </div>
-          </div>
+          )}
         </div>
         <div className="grid grid-rows-[13rem_1fr] gap-3">
           <div className="animate-pulse rounded-2xl bg-neutral-200/70" />
