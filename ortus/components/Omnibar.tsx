@@ -323,6 +323,7 @@ export default function Omnibar({ moduleAccess, isAdmin }: OmnibarProps) {
               onKeyDown={handleKeyNav}
               placeholder="Nome, telefone ou atalho"
               aria-label="Buscar paciente ou atalho"
+              data-busca-ortus=""
               enterKeyHint="search"
               className="box-border h-11 w-full rounded-md border border-neutral-200 bg-white pl-9 pr-3 text-sm text-neutral-900 outline-none focus:border-neutral-900 sm:h-10"
             />

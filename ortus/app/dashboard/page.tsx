@@ -19,20 +19,26 @@ import { usePatientSlideOver } from '@/components/PatientSlideOver';
 import ModalNovoAgendamento from '@/components/agenda/ModalNovoAgendamento';
 import { lerPessoaDaAgenda } from '@/components/agenda/pessoaDaAgenda';
 import {
+  ArrowUpRight,
   Bell,
+  Calculator,
+  CalendarDays,
+  CalendarPlus,
   Check,
   ChevronLeft,
   ChevronRight,
   FileText,
-  RefreshCw,
+  ListChecks,
+  RotateCw,
   Search,
-  Settings,
+  Settings2,
   X,
 } from 'lucide-react';
 import { BotaoChamar } from '@/components/chamadas/BotaoChamar';
 import { useInboxCounts } from '@/hooks/useInboxCounts';
 import { useFotoPaciente } from '@/hooks/useFotoPaciente';
-import PillMeter from '@/components/bento/PillMeter';
+import Image from 'next/image';
+import s from './Painel.module.css';
 import Aviso from '@/components/ui/Aviso';
 import BentoClinicSwitcher from '@/components/dashboard/BentoClinicSwitcher';
 import PlayerClinica from '@/components/dashboard/PlayerClinica';
@@ -219,7 +225,7 @@ function FotoPaciente({ pacienteId, nome, url, claro = false, grande = false }: 
   // A foto é privada: vem pela rota autenticada, nunca direto de `foto_url`.
   const foto = useFotoPaciente(pacienteId, url);
   return (
-    <span className={`flex shrink-0 items-center justify-center overflow-hidden rounded-full font-semibold ${grande ? 'h-12 w-12 text-sm' : 'h-8 w-8 text-[10px]'} ${claro ? 'bg-neutral-100 text-neutral-500 lg:bg-white/10 lg:text-white' : 'bg-neutral-100 text-neutral-500'}`}>
+    <span className={`flex shrink-0 items-center justify-center overflow-hidden rounded-full font-semibold ${grande ? 'h-12 w-12 text-sm' : 'h-8 w-8 text-[10px]'} ${claro ? 'bg-[#e8effa] text-[#244771] lg:bg-white/15 lg:text-white' : 'bg-[#edf2fa] text-[#345580]'}`}>
       {foto ? <img src={foto} alt="" className="h-full w-full object-cover" /> : iniciais(nome)}
     </span>
   );
@@ -471,7 +477,7 @@ export default function Dashboard() {
   const celulas = gradeMes(mesCursor.ano, mesCursor.mes);
   const rotuloMes = new Date(mesCursor.ano, mesCursor.mes, 1).toLocaleDateString('pt-BR', { month: 'short', year: 'numeric' });
   const rotuloLinha = new Date(`${diaISO}T12:00:00`).toLocaleDateString('pt-BR', { day: 'numeric', month: 'long' });
-  const card = 'min-h-0 rounded-[1.35rem] bg-white';
+  const card = `${s.card} min-h-0`;
 
   function mudarMes(delta: number) {
     setMesCursor((atual) => {
@@ -536,14 +542,14 @@ export default function Dashboard() {
   }, [listaDia.length, selecionado?.id, carregandoDia]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-x-hidden overflow-y-auto px-2.5 py-2.5 sm:px-3 sm:py-3 md:px-4 md:py-3.5 lg:overflow-hidden">
+    <div className={`${s.painel} flex h-full min-h-0 flex-col overflow-x-hidden overflow-y-auto px-2.5 py-2.5 sm:px-3 sm:py-3 md:px-4 md:py-3.5 lg:overflow-hidden`}>
       <Aviso mensagem={aviso?.texto ?? null} />
       <div className="grid gap-2.5 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_17.75rem] lg:grid-rows-[auto_auto_minmax(0,1fr)] lg:gap-3">
-        <div className="relative order-1 -mx-2.5 -mt-2.5 flex flex-col gap-3 overflow-hidden rounded-b-[2rem] bg-[#141816] px-3 pb-3 pt-[max(2rem,calc(env(safe-area-inset-top)+1.25rem))] sm:-mx-3 sm:-mt-3 md:-mx-4 md:-mt-3.5 lg:contents">
-        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_60%_0%,rgba(190,220,90,0.32),transparent_60%)] lg:hidden" />
+        <div className="relative order-1 -mx-2.5 -mt-2.5 flex flex-col gap-3 overflow-hidden rounded-b-[2rem] bg-[var(--painel-noite)] px-3 pb-3 pt-[max(2rem,calc(env(safe-area-inset-top)+1.25rem))] sm:-mx-3 sm:-mt-3 md:-mx-4 md:-mt-3.5 lg:contents">
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_60%_0%,rgba(45,103,177,0.42),transparent_60%)] lg:hidden" />
         <header className="relative order-1 flex shrink-0 items-center justify-between gap-3 max-lg:flex-col max-lg:gap-5 lg:col-start-1 lg:row-start-1">
-          <div className="min-w-0 max-lg:text-center">
-            <h1 className="text-2xl font-semibold leading-none tracking-tight text-neutral-900 max-lg:text-white md:text-[2rem]">
+          <div className="min-w-0 max-lg:max-w-full max-lg:break-words max-lg:text-center">
+            <h1 className="text-2xl font-semibold leading-tight tracking-[-0.05em] text-[#0b101a] max-lg:text-white md:text-[2rem] lg:truncate lg:text-[clamp(1.6rem,2.4vw,2.25rem)]">
               <span className={primeiroNome ? 'max-lg:block max-lg:text-sm max-lg:font-medium max-lg:tracking-normal max-lg:text-white/60' : ''}>
                 {saudacaoAgora()}{primeiroNome ? ',' : ''}
               </span>
@@ -553,20 +559,37 @@ export default function Dashboard() {
                   {primeiroNome}
                 </span>
               )}
-              <span className="text-neutral-400 max-lg:hidden"> · {clinicaNome}</span>
+              <span className={s.unidade} title={clinicaNome}> {clinicaNome}</span>
             </h1>
           </div>
-          <BentoClinicSwitcher variant="sidebar" className="w-full lg:hidden" />
-          <div className="flex shrink-0 items-center gap-1.5 max-lg:hidden">
+          <div className="flex w-full items-center gap-2 lg:hidden">
+            <BentoClinicSwitcher variant="sidebar" className="flex-1 [&>button]:min-h-11 [&>button]:rounded-xl" />
+            <button type="button" aria-label="Buscar" aria-haspopup="dialog" onClick={abrirBusca}
+              className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-white/10 text-white">
+              <Search size={18} />
+            </button>
+          </div>
+          <div className={s.ferramentas}>
+            <button
+              type="button"
+              onClick={abrirBusca}
+              aria-label="Buscar"
+              aria-haspopup="dialog"
+              aria-keyshortcuts="Control+k Meta+k"
+              className={s.busca}
+            >
+              <Search size={16} />
+              <span>Buscar paciente<span className="max-xl:hidden"> ou atalho</span></span>
+            </button>
             <DicaBotao texto="Mensagens e notificações">
               <Link
                 href="/mensagens"
                 aria-label="Mensagens e notificações"
-                className="relative flex h-9 w-9 items-center justify-center rounded-full border border-black/10 bg-white text-neutral-700 hover:bg-neutral-50"
+                className={s.icone}
               >
-                <Bell size={15} />
+                <Bell size={18} />
                 {(mensagensCount + notificacoesCount) > 0 && (
-                  <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-white" aria-hidden />
+                  <span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-red-500 ring-2 ring-white" aria-hidden />
                 )}
               </Link>
             </DicaBotao>
@@ -575,28 +598,20 @@ export default function Dashboard() {
                 <Link
                   href="/configuracoes"
                   aria-label="Configurações"
-                  className="flex h-9 w-9 items-center justify-center rounded-full border border-black/10 bg-white text-neutral-700 hover:bg-neutral-50"
+                  className={s.icone}
                 >
-                  <Settings size={15} />
+                  <Settings2 size={18} />
                 </Link>
               </DicaBotao>
             )}
-            <DicaBotao texto="Buscar">
-              <button
-                type="button"
-                onClick={abrirBusca}
-                aria-label="Buscar"
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-black/10 bg-white text-neutral-700 hover:bg-neutral-50"
-              >
-                <Search size={15} />
-              </button>
-            </DicaBotao>
           </div>
         </header>
 
-        <section className="relative order-2 flex min-h-[8.5rem] flex-col justify-between overflow-hidden rounded-[1.35rem] bg-white p-4 text-neutral-900 shadow-[0_8px_24px_rgba(0,0,0,0.18)] lg:col-start-1 lg:row-start-2 lg:bg-[#141816] lg:text-white lg:shadow-none">
-          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_60%_0%,rgba(190,220,90,0.32),transparent_60%)] max-lg:hidden" />
-          <div className="relative z-[1] flex items-center gap-3">
+        <section className="relative order-2 flex min-h-[8.5rem] flex-col justify-between overflow-hidden rounded-[1.35rem] bg-white p-4 text-neutral-900 lg:col-start-1 lg:row-start-2 lg:bg-[var(--painel-noite)] lg:text-white lg:shadow-none">
+          <div className={s.tecido} aria-hidden="true">
+            <Image src="/landing/marca/instrumentos.webp" alt="" fill sizes="(min-width: 1024px) 560px, 1px" />
+          </div>
+          <div className="relative z-[1] flex items-center gap-3 lg:max-w-[73%]">
             {(emAtendimento || proximoAgendamento) && (
               <FotoPaciente
                 pacienteId={(emAtendimento ? pacienteCurso : proximoAgendamento?.pacientes)?.id}
@@ -609,9 +624,9 @@ export default function Dashboard() {
             <div className="min-w-0">
               {emAtendimento ? (
                 <>
-                  <p className="text-sm text-neutral-500 lg:text-neutral-300">Em atendimento · {hora(emAtendimento.data_hora)}</p>
+                  <p className="text-sm text-slate-600 lg:text-blue-100/90">Em atendimento · {hora(emAtendimento.data_hora)}</p>
                   {/* Celular: nome e procedimento quebram a linha em vez de cortar com reticências. */}
-                  <h2 className="mt-1 break-words text-xl font-semibold text-neutral-900 lg:truncate lg:text-white">{pacienteCurso?.nome || 'Paciente'}</h2>
+                  <h2 className="mt-1 break-words text-[1.4rem] font-semibold tracking-[-.035em] text-neutral-900 lg:truncate lg:text-white">{pacienteCurso?.nome || 'Paciente'}</h2>
                   <p className="mt-0.5 break-words text-sm text-neutral-500 lg:truncate lg:text-neutral-300">
                     {emAtendimento.procedimento || 'Consulta'}
                     {anosCurso != null ? ` · ${anosCurso} anos` : ''}
@@ -619,16 +634,16 @@ export default function Dashboard() {
                 </>
               ) : listaHoje === null ? (
                 <>
-                  <p className="text-sm text-neutral-500 lg:text-neutral-300">Agenda de hoje</p>
-                  <h2 className="mt-1 break-words text-xl font-semibold text-neutral-900 lg:text-white">{erroHoje ? 'Não deu para carregar' : 'Carregando…'}</h2>
+                  <p className="text-sm text-slate-600 lg:text-blue-100/90">Agenda de hoje</p>
+                  <h2 className="mt-1 break-words text-[1.4rem] font-semibold tracking-[-.035em] text-neutral-900 lg:text-white">{erroHoje ? 'Não deu para carregar' : 'Carregando…'}</h2>
                 </>
               ) : (
                 <>
-                  <p className="text-sm text-neutral-500 lg:text-neutral-300">Nenhum atendimento agora</p>
-                  <h2 className="mt-1 break-words text-xl font-semibold text-neutral-900 lg:truncate lg:text-white">
+                  <p className="text-sm text-slate-600 lg:text-blue-100/90">Nenhum atendimento agora</p>
+                  <h2 className="mt-1 break-words text-[1.4rem] font-semibold tracking-[-.035em] text-neutral-900 lg:truncate lg:text-white">
                     {proximoAgendamento?.pacientes?.nome || 'Nenhum paciente em curso'}
                   </h2>
-                  <p className="mt-0.5 text-sm text-neutral-500 lg:text-neutral-300">
+                  <p className="mt-0.5 text-sm text-slate-600 lg:text-blue-100/90">
                     {proximoAgendamento
                       ? `Próxima consulta · ${hora(proximoAgendamento.data_hora)} · ${proximoAgendamento.procedimento || 'Consulta'}`
                       : abreAgenda ? 'Abra a agenda e encaixe o próximo paciente.' : 'Não há mais consultas para hoje.'}
@@ -637,14 +652,14 @@ export default function Dashboard() {
               )}
             </div>
           </div>
-          <div className="relative z-[1] mt-3 flex flex-wrap gap-2">
+          <div className={`${s.acoes} relative z-[1] mt-3 flex flex-wrap gap-2`}>
             {emAtendimento ? (
               <>
                 {podeConcluir(emAtendimento.clinica_id) && (
                   <button
                     type="button"
                     onClick={() => setConcluindoId(Number(emAtendimento.id))}
-                    className="inline-flex h-11 items-center gap-1.5 rounded-full bg-neutral-900 px-5 text-sm font-medium text-white lg:h-9 lg:bg-white lg:px-4 lg:text-neutral-900"
+                    className={s.principal}
                   >
                     <Check size={15} />
                     Concluir
@@ -653,7 +668,7 @@ export default function Dashboard() {
                 <button
                   type="button"
                   onClick={() => openPatient(pacienteCurso?.id)}
-                  className="inline-flex h-11 items-center gap-1.5 rounded-full border border-neutral-200 px-5 text-sm font-medium text-neutral-900 lg:h-9 lg:border-white/25 lg:px-4 lg:text-white"
+                  className={s.secundario}
                 >
                   <FileText size={15} />
                   Ficha
@@ -661,13 +676,13 @@ export default function Dashboard() {
                 <BotaoChamar
                   clinicaId={emAtendimento.clinica_id ? Number(emAtendimento.clinica_id) : null}
                   agendamentoId={Number(emAtendimento.id)}
-                  className="inline-flex h-11 items-center gap-1.5 rounded-full border border-neutral-200 px-5 text-sm font-medium text-neutral-900 disabled:opacity-60 lg:h-9 lg:border-white/25 lg:px-4 lg:text-white"
+                  className={s.secundario}
                 />
               </>
             ) : (
               <>
                 {abreAgenda && (
-                  <Link href="/agenda" className="inline-flex h-11 items-center rounded-full bg-neutral-900 px-5 text-sm font-medium text-white lg:h-9 lg:bg-white lg:px-4 lg:text-neutral-900">
+                  <Link href="/agenda" className={s.principal}>
                     Ver agenda
                   </Link>
                 )}
@@ -675,7 +690,7 @@ export default function Dashboard() {
                   <BotaoChamar
                     clinicaId={proximoAgendamento.clinica_id ? Number(proximoAgendamento.clinica_id) : null}
                     agendamentoId={Number(proximoAgendamento.id)}
-                    className="inline-flex h-11 items-center gap-1.5 rounded-full border border-neutral-200 px-5 text-sm font-medium text-neutral-900 disabled:opacity-60 lg:h-9 lg:border-white/25 lg:px-4 lg:text-white"
+                    className={s.secundario}
                   />
                 )}
               </>
@@ -684,53 +699,56 @@ export default function Dashboard() {
         </section>
         </div>
 
-        <aside className="order-3 flex flex-col lg:col-start-2 lg:row-span-3 lg:row-start-1 lg:min-h-0">
-          <div className="flex items-center justify-between gap-1">
-            <button type="button" aria-label="Mês anterior" onClick={() => mudarMes(-1)} className="alvo-toque flex h-10 w-10 items-center justify-center rounded-full text-neutral-500 hover:bg-white lg:h-8 lg:w-8">
-              <ChevronLeft size={16} />
-            </button>
-            <span className="inline-block rounded-full bg-neutral-100 px-3 py-1 text-xs font-medium text-neutral-900 first-letter:uppercase">{rotuloMes}</span>
-            <button type="button" aria-label="Próximo mês" onClick={() => mudarMes(1)} className="alvo-toque flex h-10 w-10 items-center justify-center rounded-full text-neutral-500 hover:bg-white lg:h-8 lg:w-8">
-              <ChevronRight size={16} />
-            </button>
-          </div>
-          <div className="mt-1.5 grid grid-cols-7 text-center text-[10px] font-medium uppercase tracking-wide text-neutral-400">
-            {['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom'].map((dia) => (
-              <span key={dia}>{dia}</span>
-            ))}
-          </div>
-          {/* Celular: o dia tem 40px e as linhas ficam a 44px uma da outra, para o toque não cair no dia vizinho. */}
-          <div className="mt-1 grid grid-cols-7 gap-y-1 lg:gap-y-0.5">
-            {celulas.map((dia, indice) => {
-              if (!dia) return <span key={`vazio-${indice}`} />;
-              const iso = isoLocal(new Date(mesCursor.ano, mesCursor.mes, dia));
-              const ehHoje = iso === hojeISO;
-              const ehSel = iso === diaISO;
-              const temConsulta = marcados.has(iso);
-              return (
-                <button
-                  key={iso}
-                  type="button"
-                  onClick={() => escolherDia(iso)}
-                  aria-pressed={ehSel}
-                  className={`alvo-toque relative mx-auto flex h-10 w-10 items-center justify-center rounded-full text-sm lg:h-7 lg:w-7 lg:text-xs ${
-                    ehHoje ? 'bg-neutral-900 font-semibold text-white' : ehSel ? 'bg-neutral-200 font-medium text-neutral-900' : 'text-neutral-700 hover:bg-white'
-                  }`}
-                >
-                  {dia}
-                  {temConsulta && !ehHoje && <span className="absolute bottom-1.5 h-1 w-1 rounded-full bg-neutral-400 lg:bottom-0.5" />}
-                </button>
-              );
-            })}
+        <aside className="order-3 flex min-w-0 flex-col lg:col-start-2 lg:row-span-3 lg:row-start-1 lg:min-h-0">
+          <div className={s.calendario}>
+            <div className="flex items-center justify-between gap-1">
+              <button type="button" aria-label="Mês anterior" onClick={() => mudarMes(-1)} className={`alvo-toque ${s.seta}`}>
+                <ChevronLeft size={16} />
+              </button>
+              <span aria-live="polite" className="inline-block text-sm font-semibold tracking-tight text-slate-900 first-letter:uppercase">{rotuloMes}</span>
+              <button type="button" aria-label="Próximo mês" onClick={() => mudarMes(1)} className={`alvo-toque ${s.seta}`}>
+                <ChevronRight size={16} />
+              </button>
+            </div>
+            <div className="mt-1.5 grid grid-cols-7 text-center text-[10px] font-medium uppercase tracking-wide text-slate-500">
+              {['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom'].map((dia) => (
+                <span key={dia}>{dia}</span>
+              ))}
+            </div>
+            {/* Celular: o dia tem 40px e as linhas ficam a 44px uma da outra, para o toque não cair no dia vizinho. */}
+            <div className="mt-1 grid grid-cols-7 gap-y-1 lg:gap-y-0.5">
+              {celulas.map((dia, indice) => {
+                if (!dia) return <span key={`vazio-${indice}`} />;
+                const iso = isoLocal(new Date(mesCursor.ano, mesCursor.mes, dia));
+                const ehHoje = iso === hojeISO;
+                const ehSel = iso === diaISO;
+                const temConsulta = marcados.has(iso);
+                return (
+                  <button
+                    key={iso}
+                    type="button"
+                    onClick={() => escolherDia(iso)}
+                    aria-pressed={ehSel}
+                    aria-current={ehHoje ? 'date' : undefined}
+                    className={`alvo-toque relative mx-auto flex h-10 w-10 items-center justify-center rounded-full text-sm lg:h-7 lg:w-7 lg:text-xs ${
+                      ehSel ? 'bg-[var(--painel-azul)] font-semibold text-white' : ehHoje ? 'bg-blue-100 font-semibold text-blue-950' : 'text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {dia}
+                    {temConsulta && !ehSel && <span className="absolute bottom-1.5 h-1 w-1 rounded-full bg-blue-500 lg:bottom-0.5" />}
+                  </button>
+                );
+              })}
+            </div>
           </div>
           <div className="mt-2 flex items-center gap-1.5">
             {podeMarcar && (
               <button
                 type="button"
                 onClick={() => setModalAgenda(true)}
-                className="inline-flex h-11 min-w-0 flex-1 items-center justify-center rounded-full bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 lg:h-9"
+                className={`${s.primario} min-w-0 flex-1`}
               >
-                Novo agendamento
+                <CalendarPlus size={16} aria-hidden /> Novo agendamento
               </button>
             )}
             <DicaBotao texto="Atualizar">
@@ -738,9 +756,9 @@ export default function Dashboard() {
                 type="button"
                 aria-label="Atualizar"
                 onClick={atualizar}
-                className="flex h-11 w-11 items-center justify-center rounded-full border border-black/10 bg-white text-neutral-600 hover:bg-neutral-50 lg:h-9 lg:w-9"
+                className={s.icone}
               >
-                <RefreshCw size={15} />
+                <RotateCw size={16} />
               </button>
             </DicaBotao>
           </div>
@@ -752,7 +770,7 @@ export default function Dashboard() {
                 <button
                   type="button"
                   onClick={() => escolherDia(hojeISO)}
-                  className="mr-2 inline-flex h-10 items-center rounded-full border border-black/10 bg-white px-4 text-sm font-medium text-neutral-700 hover:text-neutral-900 lg:h-auto lg:border-0 lg:bg-transparent lg:px-0 lg:text-xs lg:text-neutral-500"
+                  className="mr-2 inline-flex h-10 items-center rounded-xl bg-blue-100 px-4 text-sm font-medium text-blue-900 hover:underline lg:h-auto lg:bg-transparent lg:px-0 lg:text-xs"
                 >
                   Hoje
                 </button>
@@ -796,8 +814,8 @@ export default function Dashboard() {
                       style={recorte > 0 ? { minHeight: aberto ? recorte : 0 } : undefined}
                       className={`flex flex-col transition-[min-height] duration-300 ease-out ${aberto && recorte === 0 ? 'min-h-0 flex-1' : 'shrink-0'}`}
                     >
-                      <div className={`flex min-h-0 flex-col rounded-xl bg-white ${aberto ? 'h-full shadow-sm ring-1 ring-black/5' : ''}`}>
-                        <button type="button" onClick={() => alternarPaciente(ag.id)} className="flex w-full shrink-0 items-center gap-2.5 px-3 py-2 text-left">
+                      <div className={`flex min-h-0 flex-col rounded-xl bg-white ${aberto ? 'h-full' : ''}`}>
+                        <button type="button" onClick={() => alternarPaciente(ag.id)} aria-expanded={aberto} className={`${s.consulta} flex w-full shrink-0 items-center gap-2.5 px-3 py-2 text-left`}>
                           <span className="w-11 shrink-0 text-sm font-semibold tabular-nums text-neutral-900">{hora(ag.data_hora)}</span>
                           <FotoPaciente pacienteId={paciente?.id} nome={paciente?.nome} url={paciente?.foto_url} />
                           <span className="min-w-0 flex-1">
@@ -815,38 +833,38 @@ export default function Dashboard() {
                               <dl className="space-y-1.5 border-t border-black/5 pt-2 text-xs">
                                 <div className="grid grid-cols-2 gap-2">
                                   <div>
-                                    <dt className="text-neutral-400">Procedimento</dt>
+                                    <dt className="text-slate-500">Procedimento</dt>
                                     <dd className="text-neutral-800">{ag.procedimento || 'Consulta'}</dd>
                                   </div>
                                   <div>
-                                    <dt className="text-neutral-400">Status</dt>
+                                    <dt className="text-slate-500">Status</dt>
                                     <dd className="text-neutral-800">{rotuloStatus(ag.status)}</dd>
                                   </div>
                                 </div>
                                 {profissional && (
                                   <div>
-                                    <dt className="text-neutral-400">Profissional</dt>
+                                    <dt className="text-slate-500">Profissional</dt>
                                     <dd className="text-neutral-800">{profissional}</dd>
                                   </div>
                                 )}
                                 <div className="grid grid-cols-2 gap-2">
                                   <div>
-                                    <dt className="text-neutral-400">Telefone</dt>
+                                    <dt className="text-slate-500">Telefone</dt>
                                     <dd className="break-words text-neutral-800 lg:truncate">{paciente?.telefone || '—'}</dd>
                                   </div>
                                   <div>
-                                    <dt className="text-neutral-400">Valor</dt>
+                                    <dt className="text-slate-500">Valor</dt>
                                     <dd className="text-neutral-800">{ag.valor_final != null && vePreco(ag.clinica_id) ? moeda(numero(ag.valor_final)) : '—'}</dd>
                                   </div>
                                 </div>
                                 <div className="grid grid-cols-2 gap-2">
                                   <div>
-                                    <dt className="text-neutral-400">Última visita</dt>
+                                    <dt className="text-slate-500">Última visita</dt>
                                     <dd className="text-neutral-800">{detalheAtual?.ultima || '—'}</dd>
                                   </div>
                                   {vePagamentos(ag.clinica_id) && (
                                     <div>
-                                      <dt className="text-neutral-400">Em aberto</dt>
+                                      <dt className="text-slate-500">Em aberto</dt>
                                       <dd className={(detalheAtual?.saldo ?? 0) > 0 ? 'font-medium text-red-600' : 'text-neutral-800'}>
                                         {detalheAtual?.saldo != null ? moeda(detalheAtual.saldo) : '—'}
                                       </dd>
@@ -854,12 +872,12 @@ export default function Dashboard() {
                                   )}
                                 </div>
                                 <div>
-                                  <dt className="text-neutral-400">Alergias</dt>
+                                  <dt className="text-slate-500">Alergias</dt>
                                   <dd className={`line-clamp-2 ${temAlergia ? 'font-medium text-amber-700' : 'text-neutral-800'}`}>{alergias === null ? '—' : alergias || 'Nenhuma registrada'}</dd>
                                 </div>
                                 {ag.observacoes ? (
                                   <div>
-                                    <dt className="text-neutral-400">Observações</dt>
+                                    <dt className="text-slate-500">Observações</dt>
                                     <dd className="line-clamp-3 text-neutral-600">{ag.observacoes}</dd>
                                   </div>
                                 ) : null}
@@ -870,7 +888,7 @@ export default function Dashboard() {
                                   <button
                                     type="button"
                                     onClick={() => setConcluindoId(Number(ag.id))}
-                                    className="inline-flex h-11 flex-1 items-center justify-center gap-1 rounded-full bg-neutral-900 px-3 text-sm font-medium text-white lg:h-8 lg:flex-none lg:text-xs"
+                                    className="inline-flex h-11 flex-1 items-center justify-center gap-1 rounded-xl bg-[var(--painel-azul)] px-3 text-sm font-medium text-white lg:h-8 lg:flex-none lg:text-xs"
                                   >
                                     <Check size={12} />
                                     Concluir
@@ -880,7 +898,7 @@ export default function Dashboard() {
                                   <button
                                     type="button"
                                     onClick={() => openPatient(paciente.id)}
-                                    className="inline-flex h-11 flex-1 items-center justify-center gap-1 rounded-full border border-black/10 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50 lg:h-8 lg:flex-none lg:text-xs"
+                                    className="inline-flex h-11 flex-1 items-center justify-center gap-1 rounded-xl bg-slate-100 px-3 text-sm font-medium text-slate-700 hover:bg-slate-200 lg:h-8 lg:flex-none lg:text-xs"
                                   >
                                     <FileText size={12} />
                                     Ficha
@@ -892,7 +910,7 @@ export default function Dashboard() {
                                     target={noOrtus ? undefined : '_blank'}
                                     rel="noreferrer"
                                     prefetch={false}
-                                    className="inline-flex h-11 flex-1 items-center justify-center rounded-full border border-black/10 px-3 text-sm font-medium text-neutral-700 hover:bg-neutral-50 lg:h-8 lg:flex-none lg:text-xs"
+                                    className="inline-flex h-11 flex-1 items-center justify-center rounded-xl bg-slate-100 px-3 text-sm font-medium text-slate-700 hover:bg-slate-200 lg:h-8 lg:flex-none lg:text-xs"
                                   >
                                     WhatsApp
                                   </Link>
@@ -901,7 +919,7 @@ export default function Dashboard() {
                                   <button
                                     type="button"
                                     onClick={() => abrirRecebimento({ id: paciente.id ?? '', nome: paciente.nome })}
-                                    className="inline-flex h-11 flex-1 items-center justify-center rounded-full bg-neutral-900 px-3 text-sm font-medium text-white lg:h-8 lg:flex-none lg:text-xs"
+                                    className="inline-flex h-11 flex-1 items-center justify-center rounded-xl bg-[var(--painel-azul)] px-3 text-sm font-medium text-white lg:h-8 lg:flex-none lg:text-xs"
                                   >
                                     Receber
                                   </button>
@@ -920,36 +938,45 @@ export default function Dashboard() {
           {abreAgenda && (
             <Link
               href="/agenda"
-              className="mt-2 inline-flex h-11 shrink-0 items-center justify-center rounded-full bg-neutral-900 px-3 text-sm font-medium text-white hover:bg-neutral-800 lg:h-9"
+              className={`${s.primario} mt-2 shrink-0`}
             >
-              Ver agenda
+              Ver agenda <ArrowUpRight size={16} aria-hidden />
             </Link>
           )}
         </aside>
 
-        <div className="order-4 grid gap-2.5 sm:grid-cols-2 lg:col-start-1 lg:row-start-3 lg:min-h-0 lg:gap-3">
-          <div className="flex h-full min-h-0 flex-col gap-2.5 lg:gap-3">
-            <section className={`${card} shrink-0 p-4`}>
+        <div className="order-4 grid min-w-0 gap-2.5 sm:grid-cols-2 lg:col-start-1 lg:row-start-3 lg:min-h-0 lg:gap-3">
+          <div className="flex h-full min-h-0 min-w-0 flex-col gap-2.5 lg:gap-3">
+            <section className={`${card} ${s.resumo} shrink-0 p-4`}>
               <div className="flex items-center justify-between gap-2">
-                <p className="text-sm font-medium text-neutral-500">Consultas do dia</p>
+                <h2 className={s.titulo}><CalendarDays size={17} aria-hidden />Consultas do dia</h2>
                 {carregandoDia ? (
                   <span className="h-5 w-20 animate-pulse rounded-full bg-neutral-100" />
                 ) : listaLida === null ? null : (
-                  <span className="rounded-full bg-neutral-100 px-2.5 py-0.5 text-xs font-medium text-neutral-600">{concluidasDia} {concluidasDia === 1 ? 'concluída' : 'concluídas'}</span>
+                  <span className={s.contagem}>{concluidasDia} {concluidasDia === 1 ? 'concluída' : 'concluídas'}</span>
                 )}
               </div>
-              <div className="mt-1 flex flex-wrap items-end gap-x-4 gap-y-2">
+              <div className="mt-3 flex items-center gap-4">
                 {carregandoDia ? (
                   <div className="h-10 w-20 animate-pulse rounded-xl bg-neutral-100" />
                 ) : listaLida === null ? (
                   <p className="text-4xl font-semibold leading-none tracking-tight text-neutral-300">—</p>
                 ) : (
-                  <p className="text-4xl font-semibold leading-none tracking-tight text-neutral-900">
+                  <p className="text-4xl font-semibold leading-none tracking-[-.055em] text-slate-950">
                     {concluidasDia}
-                    <span className="text-neutral-300">/{consultasDia}</span>
+                    <span className="font-normal text-slate-400">/{consultasDia}</span>
                   </p>
                 )}
-                <PillMeter ratio={ratioConsultas} accent="lime" />
+                {listaLida !== null && (
+                  <div className={s.progresso}>
+                    <div aria-hidden="true">
+                      {Array.from({ length: 22 }, (_, i) => (
+                        <span key={i} data-ativo={i < Math.round(ratioConsultas * 22)} />
+                      ))}
+                    </div>
+                    {Math.round(ratioConsultas * 100)}%
+                  </div>
+                )}
               </div>
             </section>
 
@@ -958,10 +985,10 @@ export default function Dashboard() {
             ) : (
               <section className={`${card} flex flex-col p-4 sm:min-h-[14rem] lg:min-h-0 lg:flex-1`}>
                 <div className="flex shrink-0 items-center justify-between gap-2">
-                  <h2 className="text-base font-semibold text-neutral-900">Tarefas</h2>
+                  <h2 className={s.titulo}><ListChecks size={18} aria-hidden />Tarefas</h2>
                   {abreTarefas && (
-                    <Link href="/tarefas" className="relative -my-2 -mr-2 inline-flex h-10 items-center px-2 text-xs font-medium text-neutral-500 hover:text-neutral-900 lg:m-0 lg:h-auto lg:px-0">
-                      Ver todas
+                    <Link href="/tarefas" className="relative -my-2 -mr-2 inline-flex h-10 items-center px-2 gap-1 text-xs font-medium text-[#254f8b] hover:underline lg:m-0 lg:h-auto lg:px-0">
+                      Ver todas <ArrowUpRight size={14} aria-hidden />
                     </Link>
                   )}
                 </div>
@@ -991,12 +1018,12 @@ export default function Dashboard() {
                           ? 'Hoje'
                           : new Date(`${dia}T12:00:00`).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' });
                       return (
-                        <li key={tarefa.id} className="flex items-center gap-2 rounded-xl px-1.5 hover:bg-neutral-50 lg:items-start lg:py-1.5">
+                        <li key={tarefa.id} className="flex items-center gap-2 rounded-xl px-1.5 hover:bg-slate-50 lg:py-2">
                           <button
                             type="button"
                             aria-label={`Concluir ${tarefa.titulo}`}
                             onClick={() => concluirTarefa(tarefa.id)}
-                            className="alvo-toque flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-neutral-300 text-transparent hover:border-neutral-900 hover:text-neutral-900 lg:mt-0.5 lg:h-4 lg:w-4"
+                            className="alvo-toque flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-neutral-300 text-transparent hover:border-blue-700 hover:text-blue-700 lg:h-4 lg:w-4"
                           >
                             <Check size={10} />
                           </button>
@@ -1014,7 +1041,7 @@ export default function Dashboard() {
                           })()}
                           <span
                             className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                              atrasada ? 'bg-red-50 text-red-600' : hoje ? 'bg-neutral-900 text-white' : 'bg-neutral-100 text-neutral-600'
+                              atrasada ? 'bg-red-50 text-red-600' : hoje ? 'bg-[#eaf2fe] text-[#204980]' : 'bg-slate-100 text-slate-600'
                             }`}
                           >
                             {quando}
@@ -1028,24 +1055,25 @@ export default function Dashboard() {
             )}
           </div>
 
-          <div className="flex flex-col gap-2.5 lg:min-h-0 lg:gap-3">
-            <section className={`${card} flex flex-col overflow-hidden p-4 sm:min-h-[20rem] lg:min-h-0 lg:flex-[1.6]`}>
-              <h2 className="shrink-0 text-base font-semibold text-neutral-900">Calculadora de taxas</h2>
+          <div className="flex min-w-0 flex-col gap-2.5 lg:min-h-0 lg:gap-3">
+            <section className={`${card} ${s.calculadora} flex flex-col overflow-hidden p-4 sm:min-h-[20rem] lg:min-h-0 lg:flex-1`}>
+              <h2 className={s.titulo}><Calculator size={17} aria-hidden />Calculadora de taxas</h2>
               {unidadeDasTaxas && <p className="shrink-0 text-xs text-neutral-500">Taxas de {unidadeDasTaxas}</p>}
               {/* Celular: um campo por linha; lado a lado o nome da taxa escolhida ficava cortado. */}
-              <div className="mt-2 grid shrink-0 grid-cols-1 items-end gap-2 lg:grid-cols-2">
+              <div className={`${s.campos} mt-4 grid shrink-0 items-end gap-2`}>
                 <div>
-                  <label className={rotulo}>Valor</label>
+                  <label htmlFor="valor-calculadora" className={rotulo}>Valor</label>
                   <div className="relative">
-                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-neutral-400">R$</span>
-                  <input
-                    value={calcValor}
-                    onChange={(ev) => setCalcValor(ev.target.value)}
-                    inputMode="decimal"
-                    aria-label="Valor"
-                    placeholder="0,00"
-                    className="h-10 w-full rounded-md border border-neutral-200 bg-white pl-9 pr-3 text-sm text-neutral-900 outline-none focus:border-neutral-900"
-                  />
+                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-500">R$</span>
+                    <input
+                      id="valor-calculadora"
+                      value={calcValor}
+                      onChange={(ev) => setCalcValor(ev.target.value)}
+                      inputMode="decimal"
+                      aria-label="Valor"
+                      placeholder="0,00"
+                      className={`${s.campo} pl-9 pr-3`}
+                    />
                   </div>
                 </div>
                 <div>
@@ -1055,16 +1083,17 @@ export default function Dashboard() {
                     onChange={setCalcGrupo}
                     options={gruposTaxa.map(({ value, label }) => ({ value, label }))}
                     placeholder="Taxa"
+                    triggerClassName={s.campo}
                   />
                 </div>
               </div>
               {/* Celular: quatro colunas não cabem em 375px (a forma sobrava com 53px). Cada forma vira duas linhas:
                   nome e quanto você recebe em cima; parcela e quanto cobrar embaixo. */}
-              <div className="mt-2 grid shrink-0 grid-cols-[minmax(0,1fr)_auto] gap-1.5 border-b border-black/5 px-1 pb-1 text-[11px] font-medium text-neutral-400 lg:grid-cols-[minmax(0,1fr)_4.75rem_5.25rem_5.25rem]">
+              <div className={`${s.linha} mt-4 shrink-0 border-b border-slate-100 px-1 pb-2 text-[11px] font-medium text-slate-500`}>
                 <span>Forma</span>
-                <span className="hidden text-right lg:block">Parcela</span>
+                <span className={s.extra}>Parcela</span>
                 <span className="text-right">Você recebe</span>
-                <span className="hidden text-right lg:block">Cobrar</span>
+                <span className={s.extra}>Cobrar</span>
               </div>
               <ul className="min-h-0 flex-1 lg:overflow-y-auto lg:overscroll-contain">
                 {taxasLidas.erro && !taxasLidas.dados ? (
@@ -1081,22 +1110,22 @@ export default function Dashboard() {
                     const recebe = calcularValorLiquido(valorCalc, taxa.taxa);
                     const cobrar = taxa.taxa < 100 ? centavos(valorCalc / (1 - taxa.taxa / 100)) : valorCalc;
                     return (
-                      <li key={taxa.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-0.5 border-b border-black/[0.03] px-1 py-2 text-xs tabular-nums lg:grid-cols-[minmax(0,1fr)_4.75rem_5.25rem_5.25rem] lg:items-center lg:gap-1.5 lg:py-1.5">
-                        <span className="min-w-0 break-words text-sm text-neutral-800 lg:truncate lg:text-xs">
+                      <li key={taxa.id} className={`${s.linha} items-baseline border-b border-slate-100 px-1 py-2.5 text-xs tabular-nums last:border-0`}>
+                        <span className="min-w-0 break-words text-sm text-neutral-800 lg:text-xs">
                           {taxa.nome}
-                          <span className="text-neutral-400"> · {taxa.taxa.toLocaleString('pt-BR')}%</span>
+                          <span className="text-slate-500"> · {taxa.taxa.toLocaleString('pt-BR')}%</span>
                         </span>
-                        <span className={`col-start-1 row-start-2 text-neutral-500 lg:col-start-auto lg:row-start-auto lg:text-right ${taxa.parcelas > 1 ? '' : 'max-lg:hidden'}`}>
+                        <span className={taxa.parcelas > 1 ? s.parcela : s.extra}>
                           {taxa.parcelas > 1 ? (
                             <>
-                              <span className="lg:hidden">Parcela de </span>
+                              <span className={s.dica}>Parcela de </span>
                               {moeda(valorCalc / taxa.parcelas)}
                             </>
                           ) : '—'}
                         </span>
-                        <span className="col-start-2 row-start-1 text-right text-sm font-semibold text-neutral-900 lg:col-start-auto lg:row-start-auto lg:text-xs lg:font-medium">{moeda(recebe)}</span>
-                        <span className="col-start-2 row-start-2 text-right text-neutral-500 lg:col-start-auto lg:row-start-auto">
-                          <span className="lg:hidden">Cobrar </span>
+                        <span className={s.liquido}>{moeda(recebe)}</span>
+                        <span className={s.cobrar}>
+                          <span className={s.dica}>Cobrar </span>
                           {moeda(cobrar)}
                         </span>
                       </li>
@@ -1105,7 +1134,6 @@ export default function Dashboard() {
                 )}
               </ul>
             </section>
-            <section className={`${card} hidden lg:block lg:flex-1`} aria-hidden />
           </div>
         </div>
       </div>

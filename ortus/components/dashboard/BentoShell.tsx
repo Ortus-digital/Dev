@@ -43,9 +43,9 @@ export default function BentoShell({
   const reduzir = zoom < 0.999;
 
   return (
-    <div className="h-[100dvh] w-full overflow-hidden bg-[#f3f4f1] lg:bg-neutral-950">
+    <div className="h-[100dvh] w-full overflow-hidden bg-[color:var(--painel-papel,#f3f4f1)] lg:bg-[color:var(--painel-noite,#0a0a0a)]">
       <div
-        className="flex h-full w-full flex-col bg-[#f3f4f1] lg:flex-row lg:gap-2 lg:bg-neutral-950 lg:p-2"
+        className="flex h-full w-full flex-col bg-[color:var(--painel-papel,#f3f4f1)] lg:flex-row lg:gap-2 lg:bg-[color:var(--painel-noite,#0a0a0a)] lg:p-2"
         style={
           reduzir
             ? {
@@ -60,7 +60,7 @@ export default function BentoShell({
           <DashboardSidebar {...sidebarNav} />
         </div>
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#f3f4f1] lg:rounded-[2.25rem] lg:shadow-[0_1px_0_rgba(0,0,0,0.04)]">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[color:var(--painel-papel,#f3f4f1)] lg:rounded-[2.25rem] lg:shadow-[0_1px_0_rgba(0,0,0,0.04)]">
           <MobileAppChrome {...sidebarNav}>{children}</MobileAppChrome>
         </div>
       </div>
