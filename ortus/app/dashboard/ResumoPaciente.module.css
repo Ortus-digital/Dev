@@ -1,0 +1,78 @@
+.resumo {
+  height: 100%;
+  background: white;
+  border-radius: var(--painel-raio);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  outline-offset: -2px;
+  container-type: inline-size;
+}
+.cartao {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+  gap: 9px;
+  padding: clamp(16px, 6cqw, 26px);
+  color: #131313;
+  font-size: 14px;
+  line-height: 1.42;
+  letter-spacing: -.025em;
+}
+.cartao header, .linha, .cartao h3, .cartao footer a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cartao header { justify-content: flex-start; gap: clamp(12px, 4.5cqw, 19px); }
+.cartao header > span {
+  width: clamp(64px, 23cqw, 98px);
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: 12px;
+  font-size: 24px;
+}
+.cartao h2 { font-size: clamp(22px, 7cqw, 30px); line-height: 1.18; font-weight: 600; letter-spacing: -.055em; margin: 2px 0 5px; }
+.cartao small { font-size: 12px; font-weight: 450; color: #676767; letter-spacing: -.015em; }
+.cartao section, .cartao footer { border-top: 1px solid #e7e7e7; padding-top: 12px; }
+.linha { line-height: 1.45; padding-block: 2.5px; align-items: baseline; }
+.linha span, .registro span { color: #696969; flex-shrink: 0; max-width: 45%; }
+.linha b { font-weight: 530; text-align: right; }
+.linha svg { display: inline; vertical-align: -2px; }
+.cartao h3 { font-size: 18px; letter-spacing: -.045em; font-weight: 600; margin-bottom: 7px; flex-wrap: wrap; }
+.progresso { display: flex; gap: 4px; margin: 13px 0; }
+.progresso i, .progresso progress { height: 4px; border-radius: 2px; background: #e8e8e8; accent-color: #171717; flex: 1; }
+.progresso [data-feito="true"] { background: #171717; }
+.registro { display: grid; grid-template-columns: 62px 1fr; gap: 8px; margin-top: 11px; }
+.registro span { max-width: none; }
+.registro p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.cartao footer a { font-weight: 550; min-height: 26px; }
+.docs { display: flex; flex-wrap: wrap; gap: 4px 15px; font-size: 13px; color: #545454; }
+.docs b { font-size: 16px; font-weight: 530; margin-right: 4px; color: #101010; }
+.acoes { display: flex; gap: 20px; flex-wrap: wrap; }
+.acoes button { display: inline-flex; gap: 5px; align-items: center; font-weight: 600; min-height: 32px; }
+.acoes button:hover, .cartao footer a:hover, .falha button { text-decoration: underline; text-underline-offset: 3px; }
+@media (max-width: 1023px) {
+  .resumo { height: auto; overflow: visible; }
+  .cartao footer a, .acoes button { min-height: 44px; }
+}
+@media (min-width: 1024px) and (max-height: 970px) {
+  .cartao { padding: 18px 22px; font-size: 13px; gap: 9px; }
+  .cartao header > span { width: 74px; }
+  .cartao h2 { font-size: 25px; }
+  .cartao section, .cartao footer { padding-top: 9px; }
+  .linha { padding-block: 1px; }
+  .cartao h3 { margin-bottom: 4px; font-size: 16px; }
+  .registro { margin-top: 6px; }
+  .progresso { margin: 8px 0; }
+}
+@media (min-width: 1024px) and (max-height: 830px) {
+  .cartao { gap: 6px; padding-block: 14px; }
+  .cartao section, .cartao footer { padding-top: 6px; }
+  .cartao h3 { margin-bottom: 2px; }
+  .cartao header > span { width: 64px; }
+  .linha { padding-block: 0; }
+  .registro { margin-top: 4px; }
+}

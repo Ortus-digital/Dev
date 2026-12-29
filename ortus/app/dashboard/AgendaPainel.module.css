@@ -17,9 +17,7 @@
 .calendario {
   --celula: 43px;
   flex: none;
-  padding: 16px clamp(12px, 5cqw, 24px) 14px;
-  background: white;
-  border-radius: 24px;
+  padding: 5px 0 16px;
 }
 
 .cabecalho, .mes, .barra, .setas, .navegacao, .rodape, .acoes {
@@ -27,7 +25,7 @@
   align-items: center;
 }
 
-.cabecalho { gap: 8px; margin-bottom: 12px; }
+.cabecalho { gap: 14px; margin-bottom: 16px; padding-left: 6px; }
 .mes {
   margin-right: auto;
   gap: 5px;
@@ -40,10 +38,9 @@
 }
 
 .mes > span::first-letter, .barra h2::first-letter { text-transform: uppercase; }
-.mes span span { font-weight: 450; color: #777a82; }
+.mes span span { font-weight: 450; color: #777; }
 .mes svg { color: #797b80; }
-.hoje, .setas, .navegacao { border-radius: 24px; background: #f4f4f5; }
-.hoje { min-height: 34px; padding: 0 14px; font-size: 13px; font-weight: 550; }
+.hoje { min-height: 34px; padding: 0 4px; font-size: 13px; font-weight: 550; }
 .setas button, .modo, .navegacao button, .rapido {
   display: grid;
   place-items: center;
@@ -58,7 +55,7 @@
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   text-align: center;
-  row-gap: 2px;
+  row-gap: 3px;
 }
 .dias > span {
   font-size: 11px;
@@ -79,10 +76,10 @@
   height: var(--celula);
   font-size: 14px;
   font-weight: 500;
-  border-radius: 45%;
+  border-radius: 14px;
   transition: color .15s, background-color .15s;
 }
-.dias [data-fora="true"] { color: #acafb7; }
+.dias [data-fora="true"] { color: #ababab; }
 .dias [data-marcado="true"] span::after {
   content: '';
   position: absolute;
@@ -92,20 +89,21 @@
   background: var(--painel-sinal);
   border-radius: 50%;
 }
-.dias button:hover span { background: #f0f2f6; }
+.dias button:hover span { background: #e6e6e6; }
 .dias [aria-current="date"] span { color: var(--painel-sinal); box-shadow: inset 0 0 0 1px var(--painel-sinal); }
 .dias button[aria-pressed="true"] span { background: var(--painel-sinal); color: white; font-weight: 650; }
 .dias [aria-pressed="true"] span::after { background: white; }
 
-.barra { gap: 9px; padding: 12px 6px; }
+.barra { gap: 4px; padding: 14px 0 12px 6px; border-top: 1px solid #dbdbde; }
 .barra h2 { font-size: clamp(18px, 4.8cqw, 23px); font-weight: 600; letter-spacing: -.045em; }
-.navegacao { margin-left: auto; background: white; }
-.navegacao span { text-align: center; min-width: 56px; font-size: 12px; font-weight: 500; }
-.modo { background: #fff; }
+.atalho { display: none; }
+.navegacao { margin-left: auto; }
+.navegacao span { text-align: center; min-width: 48px; font-size: 13px; color: #505050; font-weight: 500; }
+.modo { color: #525252; }
 .lista {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   position: relative;
   min-height: 0;
   overflow-anchor: none;
@@ -117,8 +115,7 @@
   flex: none;
   min-width: 0;
   scroll-margin-block: 12px 88px;
-  border-radius: 18px;
-  background: white;
+  border-radius: 12px;
 }
 .consulta {
   flex: 1;
@@ -128,20 +125,21 @@
   gap: 11px;
   border-radius: inherit;
   min-width: 0;
-  padding: 12px clamp(12px, 4cqw, 21px);
+  padding: 6px 12px;
 }
-.horario[data-aberto="0"]:hover { background: #fcfcfd; }
+.horario[data-aberto="0"]:hover { background: #ebebeb; }
+.horario[data-encerrado="true"][data-aberto="0"] :is(.hora, strong) { color: #686868; }
 .hora { font-size: 16px; font-weight: 600; letter-spacing: -.035em; }
 .pessoa { min-width: 0; display: grid; gap: 1px; flex: 1; overflow-wrap: anywhere; }
 .pessoa strong { font-size: 15px; font-weight: 550; line-height: 1.28; letter-spacing: -.025em; }
-.pessoa > span { color: #686970; line-height: 1.35; font-size: 13px; }
+.pessoa > span { color: #686868; line-height: 1.35; font-size: 13px; }
 .abrir, .fechar { width: 18px; height: 18px; }
-.abrir { color: #73757a; }
-.rapido { flex: none; margin-right: 9px; background: #f0f2f6; color: var(--painel-sinal); }
+.abrir { color: #737373; }
+.rapido { flex: none; margin-right: 9px; background: transparent; color: var(--painel-sinal); }
 
 .horario[data-aberto="1"] {
   background: #090909;
-  border-radius: 24px;
+  border-radius: var(--painel-raio);
   padding: 7px;
   color: white;
   display: block;
@@ -156,11 +154,11 @@
   gap: 0;
   padding: 16px 40% 16px 18px;
   width: 100%;
-  min-height: clamp(146px, 36cqw, 198px);
+  min-height: clamp(146px, 45cqw, 199px);
   background: #e6e6e6;
   color: #0a0a0a;
   overflow: hidden;
-  border-radius: 18px;
+  border-radius: 11px;
 }
 .retrato {
   position: absolute;
@@ -173,24 +171,16 @@
   mask-image: linear-gradient(90deg, transparent, #000 31%);
   z-index: -1;
 }
-.contexto {
-  color: white;
-  background: var(--painel-noite);
-  font-size: 11px;
-  font-weight: 500;
-  padding: 4px 10px;
-  border-radius: 20px;
-  line-height: 1.3;
-}
+.contexto { color: #252525; font-size: 12px; font-weight: 500; }
 .contexto::before {
   content: '';
+  display: inline-block;
   width: 6px;
   height: 6px;
-  display: inline-block;
-  margin-right: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  margin-right: 7px;
   vertical-align: 1px;
-  border-radius: 100%;
-  background: #adc9ff;
 }
 .horario[data-aberto="1"] .hora {
   margin: 9px 0 8px;
@@ -204,72 +194,34 @@
 .horario[data-aberto="1"] .pessoa > span { color: #44464c; }
 .fechar {
   position: absolute;
-  right: 10px;
+  right: 8px;
   top: 10px;
-  background: #ffffffea;
-  border-radius: 50%;
   width: 28px;
   height: 28px;
-  padding: 6px;
+  padding: 4px;
 }
-.detalhes {
-  padding: 14px 12px 7px;
-  font-size: 13px;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-}
-.detalhes dl {
-  display: grid;
-  grid-template-columns: 1.25fr 1fr 1fr;
-  gap: 10px 9px;
-}
-.detalhes dt { color: #aaaab0; font-size: 12px; margin-bottom: 2px; }
-.detalhes dd { font-weight: 500; }
-.detalhes strong { font-weight: 550; margin-right: 6px; }
-.alergias, .alerta, .obs {
-  border-top: 1px solid #ffffff20;
-  margin-top: 12px;
-  padding-top: 10px;
-  color: #c5c5cb;
-  white-space: pre-line;
-  font-size: 12px;
-}
-.obs strong, .alergias strong { color: white; }
-.alerta, .debito { color: #ffcb85; }
-.alerta svg { display: inline-block; margin-right: 6px; vertical-align: middle; }
-.acoes, .rodape { gap: 7px; }
-.acoes { margin-top: 14px; flex-wrap: wrap; }
-.acoes:empty { display: none; }
+.acoes { padding: 7px 12px 1px; justify-content: space-between; }
 .acoes :is(a, button), .rodape :is(a, button) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 6px;
   font-size: 13px;
   font-weight: 550;
   height: 38px;
-  padding: 0 14px;
-  border-radius: 30px;
   letter-spacing: -.02em;
 }
-.acoes :is(a, button) {
-  background: #222;
-  border: 1px solid #383838;
-}
-.acoes button:hover, .acoes a:hover { background: #363636; }
+.acoes :is(a, button):hover { color: #ccc; }
 .acoes :is(a, button):focus-visible { outline-color: white; }
-.acoes a { width: 38px; margin-left: auto; padding: 0; }
-.acoes .ficha { padding: 4px 4px 4px 14px; background: linear-gradient(110deg, #141414, #333); gap: 13px; }
-.ficha span { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: white; color: #111; }
+.acoes a { margin-left: auto; width: 32px; }
 .ficha svg { width: 16px; height: 16px; }
-.acoes .ficha:hover { border-color: #888; }
-.rodape { margin-top: auto; padding-top: 12px; }
-.rodape :is(a, button) { background: white; height: 43px; }
+.rodape { margin-top: auto; padding-top: 12px; gap: 8px; border-top: 1px solid #dbdbde; }
+.rodape :is(a, button) { height: 43px; border-radius: 13px; }
 .rodape svg { width: 17px; height: 17px; }
 .rodape :is(button:first-child, a) { flex: 1; white-space: nowrap; }
-.rodape button:first-child:not(:last-child) { background: #111; color: white; flex: 1.45; }
-.rodape button:last-child { padding: 0; width: 43px; flex: none; }
-.rodape :is(a, button):hover { background: #e6e7eb; }
+.rodape button:first-child:not(:last-child) { background: #111; color: white; flex: 1.45; max-width: 208px; }
+.rodape button:last-child { width: 43px; flex: none; }
+.rodape :is(a, button):hover { background: #e6e6e6; }
 .rodape button:first-child:not(:last-child):hover { background: #2b2b2b; }
 
 .vazio, .espera, .aviso {
@@ -292,9 +244,9 @@
 .aviso button { margin-top: 6px; font-weight: 550; color: #121212; }
 
 @media (min-width: 1024px) {
-  .agenda { grid-area: 1 / 2 / 3 / 3; container-type: size; }
+  .agenda { grid-area: 1 / 3; container-type: size; }
   .calendario { --celula: clamp(31px, 4.3cqh, 42px); }
-  .lista { flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .lista { flex: 1; justify-content: safe space-between; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
   .agenda .lista { scrollbar-color: #bfc0c4 transparent; }
 }
 
@@ -303,51 +255,47 @@
   .acoes a { width: 44px; }
   .setas button, .modo, .navegacao button, .rapido { width: 40px; height: 40px; }
   .hoje { min-height: 40px; }
+  .atalho { display: inline-flex; align-items: center; min-height: 40px; margin-left: auto; font-weight: 550; font-size: 13px; }
+  .atalho + .navegacao { margin-left: 4px; }
 }
 
 @container agenda (width < 390px) {
   .cabecalho { gap: 5px; }
+  .atalho + .navegacao span { min-width: 34px; }
+  .atalho + .navegacao button { width: 31px; }
+  .barra h2 { font-size: 16px; }
+  .modo { width: 32px; }
   .mes { gap: 2px; }
   .hoje { padding-inline: 9px; }
   .rodape { gap: 5px; }
   .rodape :is(a, button) { font-size: 12px; gap: 4px; padding-inline: 8px; }
   .consulta { gap: 8px; }
   .horario[data-aberto="1"] .consulta { padding-left: 12px; }
-  .detalhes { padding: 12px 8px 6px; font-size: 12px; }
-  .detalhes dl { gap: 9px 6px; }
-  .detalhes dt { font-size: 11px; }
-  .acoes { gap: 5px; }
-  .acoes button { font-size: 12px; padding-inline: 10px; }
-  .acoes .ficha { gap: 6px; padding-right: 4px; }
 }
 
 @container agenda (width < 350px) {
-  .calendario { padding-inline: 10px; }
+  .calendario { padding-inline: 0; }
   .mes span span { display: block; font-size: 12px; }
   .barra { gap: 4px; padding-inline: 1px; }
   .navegacao span { font-size: 11px; min-width: 42px; }
   .rodape button:first-child:not(:last-child) svg, .rodape a svg { display: none; }
-  .detalhes dl { grid-template-columns: 1.35fr 1fr 1fr; }
   .pessoa > span { font-size: 12px; }
   .contexto { font-size: 10px; }
   .fechar { top: 5px; right: 5px; }
 }
 
 @container agenda (height < 805px) {
-  .calendario { padding-block: 12px; }
+  .lista { gap: 3px; }
+  .calendario { padding-block: 2px 9px; }
   .cabecalho { margin-bottom: 8px; }
   .barra { padding-block: 9px; }
   .horario[data-aberto="1"] .consulta { min-height: 132px; padding-block: 12px; }
   .horario[data-aberto="1"] .hora { font-size: 32px; margin-block: 6px; }
-  .detalhes { padding-block: 10px 5px; }
-  .detalhes dl { row-gap: 7px; }
-  .alergias, .alerta { margin-top: 8px; padding-top: 8px; }
-  .acoes { margin-top: 10px; }
   .rodape { padding-top: 9px; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .detalhes { animation: revelar .2s ease-out; }
+  .acoes { animation: revelar .2s ease-out; }
   @keyframes revelar {
     from { opacity: 0; transform: translateY(-4px); }
     to { opacity: 1; transform: translateY(0); }

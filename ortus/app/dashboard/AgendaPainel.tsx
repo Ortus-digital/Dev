@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import {
-  IconAlertTriangle, IconArrowUpRight, IconBrandWhatsapp, IconCalendarEvent,
+  IconArrowUpRight, IconBrandWhatsapp, IconCalendarEvent,
   IconCalendarOff, IconCalendarPlus, IconCheck, IconChevronDown, IconChevronLeft,
   IconChevronRight, IconChevronUp, IconListDetails, IconRefresh,
 } from '@tabler/icons-react';
@@ -146,10 +146,10 @@ export default function AgendaPainel({
   }, [dia, selecionado, indice]);
 
   return (
-    <aside className={s.agenda} aria-label="Agenda de consultas">
+    <aside id="agenda-painel" className={s.agenda} aria-label="Agenda de consultas">
       <Calendario dia={dia} hoje={hoje} marcados={marcados} escolherDia={escolherDia} />
       <div className={s.barra}>
-        <h2 aria-live="polite">{diaSemana}, {data.getDate()}</h2>
+        <h2 aria-live="polite"><span className="sr-only">Consultas do dia </span>{diaSemana}, {data.getDate()}</h2>
         {total > 0 && (
           <>
             <button
@@ -161,6 +161,7 @@ export default function AgendaPainel({
             >
               {indice < 0 ? <IconCalendarEvent /> : <IconListDetails />}
             </button>
+            {indice >= 0 && <a className={s.atalho} href="#resumo-paciente">Resumo</a>}
             <div className={s.navegacao}>
               <button type="button" disabled={indice <= 0} aria-label="Consulta anterior" onClick={() => irPara(ids[indice - 1])}><IconChevronLeft /></button>
               <span aria-live="polite">{indice < 0 ? `${total} ${total === 1 ? 'consulta' : 'consultas'}` : `${indice + 1} de ${total}`}</span>
@@ -204,33 +205,19 @@ type CartaoProps = {
   horario: string;
   contexto: string;
   procedimento: string;
-  detalhes?: {
-    idade: number | null;
-    plano: string;
-    telefone?: string | null;
-    ultima?: string | null;
-    alergias: string | null;
-    observacoes?: string | null;
-    valor?: string;
-    saldo?: string;
-    emDebito: boolean;
-    erro: string | null;
-    recarregar: () => void;
-  };
+  encerrado: boolean;
   concluir?: () => void;
   ficha?: () => void;
-  receber?: () => void;
   whatsapp?: string | null;
   interno: boolean;
 };
 
 export function CartaoConsulta({
-  aberto, alternar, avatar, nome, horario, contexto, procedimento, detalhes,
-  concluir, ficha, receber, whatsapp, interno,
+  aberto, alternar, avatar, nome, horario, contexto, procedimento, encerrado,
+  concluir, ficha, whatsapp, interno,
 }: CartaoProps) {
-  const alerta = detalhes?.alergias;
   return (
-    <li className={s.horario} data-aberto={aberto ? '1' : '0'}>
+    <li className={s.horario} data-encerrado={encerrado} data-aberto={aberto ? '1' : '0'}>
       <button
         type="button"
         aria-expanded={aberto}
@@ -258,42 +245,19 @@ export function CartaoConsulta({
       {!aberto && concluir && (
         <button type="button" className={s.rapido} onClick={concluir} aria-label="Concluir" title="Concluir atendimento"><IconCheck /></button>
       )}
-      {aberto && detalhes && (
-        <div className={s.detalhes}>
-          <dl>
-            <div><dt>Idade</dt><dd>{detalhes.idade == null ? '—' : `${detalhes.idade} anos`}</dd></div>
-            <div><dt>Convênio</dt><dd>{detalhes.plano}</dd></div>
-            <div><dt>Última visita</dt><dd>{detalhes.ultima || '—'}</dd></div>
-            <div><dt>Telefone</dt><dd>{detalhes.telefone || '—'}</dd></div>
-            {detalhes.valor && <div><dt>Valor</dt><dd>{detalhes.valor}</dd></div>}
-            {detalhes.saldo && <div><dt>Em aberto</dt><dd className={detalhes.emDebito ? s.debito : undefined}>{detalhes.saldo}</dd></div>}
-          </dl>
-          <p className={alerta ? s.alerta : s.alergias}>
-            {alerta && <IconAlertTriangle size={16} />}
-            <strong>Alergias</strong> {detalhes.alergias === null ? '—' : alerta || 'Nenhuma registrada'}
-          </p>
-          {detalhes.erro && (
-            <div className={s.aviso} role="alert">
-              <p>{detalhes.erro}</p>
-              <button type="button" onClick={detalhes.recarregar}>Tentar de novo</button>
-            </div>
+      {aberto && (ficha || whatsapp) && (
+        <div className={s.acoes}>
+          {ficha && (
+            <button type="button" onClick={ficha} className={s.ficha}>
+              Abrir ficha <span><IconArrowUpRight /></span>
+            </button>
           )}
-          <div className={s.acoes}>
-            {ficha && (
-              <button type="button" onClick={ficha} className={s.ficha}>
-                Abrir ficha <span><IconArrowUpRight /></span>
-              </button>
-            )}
-            {concluir && <button type="button" onClick={concluir}>Concluir</button>}
-            {receber && <button type="button" onClick={receber}>Receber</button>}
-            {whatsapp && (
-              <Link href={whatsapp} target={interno ? undefined : '_blank'} rel="noreferrer" prefetch={false} title="WhatsApp">
-                <IconBrandWhatsapp size={19} aria-hidden />
-                <span className="sr-only">WhatsApp</span>
-              </Link>
-            )}
-          </div>
-          {detalhes.observacoes && <p className={s.obs}><strong>Observações</strong> {detalhes.observacoes}</p>}
+          {whatsapp && (
+            <Link href={whatsapp} target={interno ? undefined : '_blank'} rel="noreferrer" prefetch={false} title="WhatsApp">
+              <IconBrandWhatsapp size={19} aria-hidden />
+              <span className="sr-only">WhatsApp</span>
+            </Link>
+          )}
         </div>
       )}
     </li>
