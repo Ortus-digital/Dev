@@ -1,0 +1,139 @@
+.jornada {
+  display: grid;
+  grid-template-columns: 54% 1fr;
+  grid-template-rows: auto auto;
+  column-gap: 6cqw;
+  padding: clamp(52px, 6.4cqw, 106px) var(--lateral);
+}
+.titulo { grid-area: 1 / 2; align-self: end; }
+.etapas { grid-area: 2 / 2; align-self: start; }
+.etapas button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: clamp(12px, 1.4cqw, 22px);
+  width: 100%;
+  padding: 12px 0;
+  color: var(--cinza);
+  text-align: left;
+  font-size: clamp(19px, 1.55cqw, 25px);
+  line-height: 1.35;
+  font-weight: 510;
+  letter-spacing: -.032em;
+}
+.etapas button > span:first-child {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: clamp(32px, 2.75cqw, 44px);
+  aspect-ratio: 1;
+  border: 1px solid var(--linha);
+  border-radius: 50%;
+  font-size: clamp(12px, .94cqw, 15px);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+.etapas button:not(:last-of-type)::before {
+  content: '';
+  position: absolute;
+  left: clamp(16px, 1.375cqw, 22px);
+  top: calc(16px + clamp(32px, 2.75cqw, 44px));
+  bottom: -8px;
+  width: 1px;
+  background: var(--linha);
+}
+.etapas button:is(:hover, [aria-pressed=true]) { color: var(--noite); }
+.etapas button:hover > span:first-child { border-color: var(--noite); }
+.etapas button[aria-pressed=true] > span:first-child {
+  background: var(--noite);
+  border-color: var(--noite);
+  color: var(--papel);
+}
+.etapas p { min-height: 2lh; margin-top: 20px; text-wrap: pretty; }
+
+.vitrine {
+  grid-area: 1 / 1 / 3;
+  align-self: center;
+  container-type: inline-size;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* As medidas da carcaça acompanham a largura da vitrine, inclusive no celular. */
+.tablet {
+  display: block;
+  position: relative;
+  padding: .43cqi;
+  border-radius: 5.8cqi;
+  background: linear-gradient(125deg, #9ca0a4, #edf1f4 8%, #606366 17%, #c8cbd1 40%, #575a5e 67%, #eff1f1 87%, #85868a);
+  box-shadow:
+    0 0 0 .13cqi #4e5156,
+    0 .4cqi .1cqi .06cqi #5a5e63,
+    0 .78cqi .12cqi #24272e,
+    0 1.4cqi 1.3cqi -.55cqi #08192c52,
+    0 4cqi 5.5cqi -2.3cqi #0d1e354a;
+  transform: perspective(180cqi) rotateY(5deg) rotateX(4deg) rotateZ(-4deg);
+}
+.tablet::before, .tablet::after {
+  content: '';
+  position: absolute;
+  top: -.52cqi;
+  left: 7cqi;
+  width: 5.8cqi;
+  height: .55cqi;
+  border-radius: .4cqi .4cqi 0 0;
+  background: linear-gradient(90deg,#545658,#d9dce0 10%,#939599 50%,#5e6266);
+}
+.tablet::after { left: 13.6cqi; }
+.vidro {
+  display: block;
+  position: relative;
+  background: #090a0c;
+  padding: 2.62cqi;
+  border-radius: 5.4cqi;
+  box-shadow: inset 0 0 0 .13cqi #16171b, inset 0 0 0 .25cqi #44474d;
+}
+.vidro::before {
+  content: '';
+  position: absolute;
+  width: 1.1cqi;
+  aspect-ratio: 1;
+  left: 50%;
+  top: 1.02cqi;
+  border-radius: 50%;
+  background: radial-gradient(circle at 58% 40%, #748abc 0%, #263351 15%, #0b0d16 40%, #303138 70%);
+  box-shadow: 0 0 0 .16cqi #000, 0 0 0 .25cqi #27282a;
+}
+.vidro::after {
+  content: '';
+  position: absolute;
+  inset: .22cqi;
+  border-radius: inherit;
+  background: linear-gradient(122deg, #ffffff22, #ffffff06 32%, transparent 32.2%, transparent 80%, #8cb1f308);
+}
+.vidro img { width: 100%; height: auto; border-radius: 3cqi; }
+
+@media (max-width: 980px) {
+  .jornada { padding-inline: 3cqw; column-gap: 4cqw; }
+  .etapas button { padding-block: 9px; }
+  .etapas button:not(:last-of-type)::before { bottom: -5px; }
+}
+@media (max-width: 760px) {
+  .jornada { grid-template-columns: 1fr; padding-inline: var(--lateral); }
+  .titulo, .etapas, .vitrine { grid-area: auto; }
+  .titulo { max-width: 16ch; }
+  .vitrine { margin: 5cqw 1.6cqw 9cqw; grid-row: 2; }
+  .etapas { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 22px; }
+  .etapas button {
+    justify-content: center;
+    align-items: center;
+    min-height: 44px;
+    border: 1px solid var(--linha);
+    font-size: clamp(13px, 3.6cqw, 16px);
+    letter-spacing: -.015em;
+    border-radius: 14px;
+  }
+  .etapas button[aria-pressed=true] { background: var(--noite); border-color: var(--noite); color: var(--papel); }
+  .etapas button > span:first-child, .etapas button::before { display: none; }
+  .etapas p { grid-column: 1 / -1; font-size: 14px; margin-top: 6px; }
+}

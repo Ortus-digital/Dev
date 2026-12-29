@@ -1,601 +1,384 @@
-import type { CSSProperties, ReactNode } from 'react';
+'use client';
+
+import { useEffect, useId, useRef, useState } from 'react';
+import { preload } from 'react-dom';
+import Image from 'next/image';
 import Link from 'next/link';
-import {
-  ArrowRight,
-  CalendarCheck2,
-  FileText,
-  Layers,
-  MessageCircle,
-  MonitorSmartphone,
-  Stethoscope,
-  Users,
-  Wallet,
-  X,
-  type LucideIcon,
-} from 'lucide-react';
+import { ArrowRight, ArrowUp, ArrowUpRight, Menu, Minus, Plus, Search, X } from 'lucide-react';
+import { reais } from '@/lib/assinaturas';
 import { numerosSuporte } from '@/lib/suporte';
-import {
-  CONTATO_EMAIL,
-  agendaExemplo,
-  ctaFinalCopy,
-  diaTipicoCopy,
-  footerCopy,
-  marqueeItens,
-  missaoCopy,
-  problemaCopy,
-  recursosCopy,
-} from './conteudo';
-import {
-  CabecalhoSecao,
-  CheckAnimado,
-  Estrela,
-  ItemRodape,
-  PalavrasQueAcendem,
-  Rabisco,
-} from './LandingComum';
-import HeroFormaOrtus from './HeroFormaOrtus';
-import LandingFaq from './LandingFaq';
-import LandingHeader from './LandingHeader';
+import s from './LandingPagina.module.css';
+import c from './LandingCapa.module.css';
+import { CONTATO_EMAIL } from './conteudo';
 import LandingPlanos from './LandingPlanos';
+import ClinicasCapa from './ClinicasCapa';
+import LandingAgenda from './LandingAgenda';
+import LandingProntuario, { etapas } from './LandingProntuario';
 
-const ICONES_RECURSO: Record<string, LucideIcon> = {
-  agenda: CalendarCheck2,
-  prontuario: Stethoscope,
-  financeiro: Wallet,
-  orcamentos: FileText,
-  proteses: Layers,
-  whatsapp: MessageCircle,
-  equipe: Users,
-  desktop: MonitorSmartphone,
-};
+const secoes = [
+  ['Recursos', '#catalogo'],
+  ['Como funciona', '#demonstracao'],
+  ['Planos', '#precos'],
+  ['Dúvidas', '#faq'],
+  ['Contato', '#contato'],
+];
 
-/** Distribuição do mosaico de recursos (2 colunas no tablet, 12 no desktop largo). */
-const TAMANHOS_RECURSO: Record<string, string> = {
-  agenda: 'md:col-span-2 xl:col-span-7',
-  prontuario: 'xl:col-span-5',
-  financeiro: 'xl:col-span-5',
-  orcamentos: 'xl:col-span-3',
-  proteses: 'xl:col-span-4',
-  whatsapp: 'xl:col-span-5',
-  equipe: 'xl:col-span-4',
-  desktop: 'md:col-span-2 xl:col-span-3',
-};
+const perguntas = [
+  ['Já uso outro sistema. Como faço a migração?', 'Antes de contratar, confirme com o atendimento quais dados podem ser importados e em quais formatos.'],
+  ['Quem tem acesso aos dados dos pacientes?', 'A clínica define as permissões de cada profissional por módulo. Consulte a Política de Privacidade no rodapé para saber como os dados são tratados.'],
+  ['Onde encontro suporte?', 'Dentro da Ortus, abra Ajuda para consultar os guias ou enviar um relato à equipe.'],
+  ['Posso usar a Ortus se atendo sozinho?', 'Sim. Compare o número de profissionais e os recursos de cada plano para escolher o que cabe na sua rotina.'],
+  ['Como faço para cadastrar minha clínica?', 'Escolha um plano e informe os dados da clínica e do responsável na assinatura. A conta de administrador é criada após a confirmação do pagamento.'],
+  ['Quais são as formas de pagamento?', 'Você pode pagar a mensalidade por Pix ou cartão. Os dados de pagamento são preenchidos na página do provedor.'],
+  ['Já tenho uma conta. Como acesso o sistema?', 'Use o botão Entrar no topo da página. Se precisar de uma nova senha, selecione a opção de recuperação na tela de login.'],
+];
 
-function MiniAgenda() {
-  return (
-    <div className="relative w-full shrink-0 rounded-[1.25rem] bg-[#efe6d6] p-3.5 text-[#1a2f4a] shadow-[0_22px_46px_rgba(0,0,0,0.3)] md:w-[300px]">
-      <div className="flex items-center justify-between">
-        <span className="land-display text-[10px] tracking-[0.16em] text-[#1a2f4a]/55">
-          Agenda · hoje
-        </span>
-        <span className="land-display rounded-full bg-[#1a2f4a] px-2 py-1 text-[8.5px] tracking-[0.14em] text-[#efe6d6]">
-          Terça, 16
-        </span>
-      </div>
-      <ul className="mt-3 space-y-2">
-        {agendaExemplo.map((linha, indice) => {
-          const atual = indice === 1;
-          return (
-            <li
-              key={linha.hora}
-              className={`flex items-center gap-2.5 rounded-xl px-2.5 py-2 ${
-                atual ? 'bg-[#1a2f4a] text-[#efe6d6]' : 'bg-white/70'
-              }`}
-            >
-              <span className="land-display w-[2.65rem] shrink-0 text-[13px] leading-none">
-                {linha.hora}
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[12px]">{linha.nome}</span>
-                <span className={`block truncate text-[10px] ${atual ? 'text-[#efe6d6]/65' : 'text-[#1a2f4a]/55'}`}>
-                  {linha.proc}
-                </span>
-              </span>
-              <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] ${
-                  atual ? 'bg-white/15 text-[#dbe9ff]' : 'bg-[#1a2f4a]/10 text-[#1a2f4a]/60'
-                }`}
-              >
-                {linha.estado}
-              </span>
-            </li>
-          );
-        })}
-      </ul>
-      <div className="mt-3 flex items-center justify-between text-[10px] text-[#1a2f4a]/55">
-        <span>3 consultas · 1 encaixe</span>
-        <span className="land-display tracking-[0.1em] text-[#0d4f9a]">+ Novo</span>
-      </div>
-    </div>
-  );
-}
+const denteOrtus = 'M80 113C76.6 113 73.6 110.5 70.9 110.5C66.4 110.5 62 115.4 62 120.4C62 125.5 65 127.4 65 134.5C65 142.6 67.2 148.5 71.3 148.5C77 148.5 75.2 135 80 135C84.8 135 83 148.5 88.7 148.5C92.8 148.5 95 142.6 95 134.5C95 127.4 98 125.5 98 120.4C98 115.4 93.6 110.5 89.1 110.5C86.4 110.5 83.4 113 80 113Z';
 
-/** Mini gráfico do financeiro: barras + linha que se desenha no rolo (SVG). */
-function MiniCaixa() {
-  const barras = [18, 25, 21, 31, 27, 38, 24];
-  const dias = ['S', 'T', 'Q', 'Q', 'S', 'S', 'D'];
-  const linha = barras
-    .map((altura, indice) => `${indice === 0 ? 'M' : 'L'}${19 + indice * 36} ${64 - altura - 6}`)
-    .join(' ');
-  return (
-    <div className="mt-5 rounded-2xl border border-[rgba(26,47,74,0.12)] bg-[#f7f3ec]/85 p-3">
-      <div className="flex items-center justify-between">
-        <span className="land-display text-[9.5px] tracking-[0.16em] text-[#1a2f4a]/50">
-          Entradas · semana
-        </span>
-        <span className="flex items-center gap-1 text-[10px] text-[#0d4f9a]">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#2563eb]" aria-hidden /> Pronto
-        </span>
-      </div>
-      <svg viewBox="0 0 260 72" className="mt-2 w-full" role="img" aria-label="Exemplo de entradas da semana">
-        <line x1="4" y1="65" x2="256" y2="65" stroke="rgba(26,47,74,0.14)" strokeWidth="1.5" strokeDasharray="2 4" />
-        {barras.map((altura, indice) => (
-          <rect
-            key={indice}
-            x={8 + indice * 36}
-            y={64 - altura}
-            width="22"
-            height={altura}
-            rx="5"
-            fill={indice === 5 ? '#2563eb' : 'rgba(13,79,154,0.24)'}
-          />
-        ))}
-        <path className="land-caixa-linha" pathLength={1} d={linha} />
-        {dias.map((dia, indice) => (
-          <text
-            key={indice}
-            x={19 + indice * 36}
-            y="70"
-            textAnchor="middle"
-            fontSize="7"
-            fill="rgba(26,47,74,0.45)"
-          >
-            {dia}
-          </text>
-        ))}
-      </svg>
-    </div>
-  );
-}
-
-/** Mini odontograma (SVG): 8 dentes em arco que acendem em sequência no rolo. */
-function MiniOdontograma() {
-  const DENTE =
-    'M12 3.2 C9.4 3.2 7.2 4.8 7.2 7.9 C7.2 10.3 8.3 12.2 8.9 14.4 C9.5 16.5 9.8 20.4 10.6 20.4 C11.5 20.4 11.4 17.5 12 15.6 C12.6 17.5 12.5 20.4 13.4 20.4 C14.2 20.4 14.5 16.5 15.1 14.4 C15.7 12.2 16.8 10.3 16.8 7.9 C16.8 4.8 14.6 3.2 12 3.2 Z';
-  const dentes = [
-    { x: 30, y: 30, r: -14 },
-    { x: 60, y: 23, r: -10 },
-    { x: 90, y: 18, r: -6 },
-    { x: 120, y: 16, r: -2 },
-    { x: 150, y: 16, r: 2 },
-    { x: 180, y: 18, r: 6 },
-    { x: 210, y: 23, r: 10 },
-    { x: 240, y: 30, r: 14 },
-  ];
-  return (
-    <div className="mt-5 rounded-2xl border border-[rgba(26,47,74,0.12)] bg-[#f7f3ec]/85 p-3">
-      <div className="flex items-center justify-between">
-        <span className="land-display text-[9.5px] tracking-[0.16em] text-[#1a2f4a]/50">
-          Odontograma
-        </span>
-        <span className="flex items-center gap-1 text-[10px] text-[#0d4f9a]">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#2563eb]" aria-hidden /> Prontuário
-        </span>
-      </div>
-      <svg viewBox="0 0 270 56" className="mt-1 w-full" role="img" aria-label="Exemplo de odontograma com dentes marcados">
-        {dentes.map((d, indice) => (
-          <g key={indice} transform={`translate(${d.x} ${d.y}) rotate(${d.r}) translate(-12 -12)`}>
-            <path className="land-dente" d={DENTE} />
-            <path
-              className="land-dente-brilho"
-              d={DENTE}
-              style={{ '--i': indice } as CSSProperties}
-            />
-          </g>
-        ))}
-      </svg>
-    </div>
-  );
-}
-
-function CardRecurso({
-  numero,
-  chave,
-  titulo,
-  texto,
-  tags,
-}: {
-  numero: string;
-  chave: string;
-  titulo: string;
-  texto: string;
-  tags: readonly string[];
-}) {
-  const destaque = chave === 'agenda';
-  const Icone = ICONES_RECURSO[chave] ?? CalendarCheck2;
-  const extra =
-    chave === 'financeiro' ? (
-      <MiniCaixa />
-    ) : chave === 'prontuario' ? (
-      <MiniOdontograma />
-    ) : undefined;
-
-  return (
-    <article
-      className={`land-reveal land-cartao-hover relative flex flex-col overflow-clip rounded-[1.6rem] border p-6 md:rounded-[2rem] md:p-8 ${
-        TAMANHOS_RECURSO[chave] ?? 'md:col-span-4'
-      } ${
-        destaque
-          ? 'border-transparent bg-[#1a2f4a] text-[#efe6d6]'
-          : 'border-[rgba(26,47,74,0.14)] bg-[#efe6d6]/55 text-[#1a2f4a]'
-      }`}
-    >
-      {destaque ? (
-        <div className="flex flex-col gap-6 md:flex-row md:items-center">
-          <div className="md:flex-1">
-            <CabecalhoCard numero={numero} Icone={Icone} destaque titulo={titulo} texto={texto} tags={tags} />
-          </div>
-          <MiniAgenda />
-        </div>
-      ) : (
-        <CabecalhoCard
-          numero={numero}
-          Icone={Icone}
-          titulo={titulo}
-          texto={texto}
-          tags={tags}
-          extra={extra}
-        />
-      )}
-    </article>
-  );
-}
-
-function CabecalhoCard({
-  numero,
-  Icone,
-  titulo,
-  texto,
-  tags,
-  destaque = false,
-  extra,
-}: {
-  numero: string;
-  Icone: LucideIcon;
-  titulo: string;
-  texto: string;
-  tags: readonly string[];
-  destaque?: boolean;
-  extra?: ReactNode;
-}) {
+function SimboloOrtus() {
   return (
     <>
-      <div className="flex items-start justify-between gap-4">
-        <span
-          className={`land-display text-[13px] tracking-[0.14em] ${
-            destaque ? 'text-[#efe6d6]/45' : 'text-[#1a2f4a]/40'
-          }`}
-        >
-          {numero}
-        </span>
-        <span
-          className={`flex h-9 w-9 items-center justify-center rounded-full border ${
-            destaque
-              ? 'border-[#efe6d6]/25 text-[#efe6d6]'
-              : 'border-[rgba(26,47,74,0.2)] text-[#1a2f4a]'
-          }`}
-        >
-          <Icone className="h-4 w-4" strokeWidth={2} aria-hidden />
-        </span>
-      </div>
-      <h3 className="land-display mt-5 text-[clamp(1.5rem,2.3vw,2.1rem)] leading-[0.95]">{titulo}</h3>
-      <p
-        className={`mt-3 text-[14.5px] leading-relaxed md:text-[15.5px] ${
-          destaque ? 'text-[#efe6d6]/75' : 'text-[#1a2f4a]/65'
-        }`}
-      >
-        {texto}
-      </p>
-      {extra}
-      <ul className="mt-auto flex flex-wrap gap-1.5 pt-5">
-        {tags.map((tag) => (
-          <li
-            key={tag}
-            className={`rounded-full border px-2.5 py-1 text-[11px] ${
-              destaque
-                ? 'border-[#efe6d6]/20 text-[#efe6d6]/80'
-                : 'border-[rgba(26,47,74,0.16)] text-[#1a2f4a]/70'
-            }`}
-          >
-            {tag}
-          </li>
-        ))}
-      </ul>
+      <path fillRule="evenodd" d="M80 50C33 50 0 83 0 129.5S33 209 80 209S160 176 160 129.5S127 50 80 50ZM80 84C106 84 123.5 102.5 123.5 129.5S106 175 80 175S36.5 156.5 36.5 129.5S54 84 80 84Z"/>
+      <path d={denteOrtus}/>
     </>
   );
 }
 
-export default function LandingPagina() {
-  const contato = numerosSuporte()[0] ?? null;
-  const whatsappHref = contato
-    ? `https://wa.me/${contato.digitos}?text=${encodeURIComponent('Olá! Quero saber mais sobre o Ortus.')}`
-    : `mailto:${CONTATO_EMAIL}`;
+function Marca() {
+  const id = useId();
+  // Amostras subpixel para suavizar o desenho em telas de baixa densidade.
+  const deslocamentos = [-1.8, -0.6, 0.6, 1.8];
+  return (
+    <a href="#inicio" aria-label="Início da Ortus">
+      <svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" className={s.marca} shapeRendering="geometricPrecision" viewBox="-1 -1 608 211" fill="#174DFF">
+        <defs>
+          <g id={id}>
+            <SimboloOrtus />
+            <path d="M149 209V182.6C160.1 168.4 166.5 150.2 166.5 129.5C166.5 113.1 162.5 98.3 155.9 85.9C166 65.1 185.9 54 214 54C223.2 54 231 55 237.5 56.8V97C232.5 91.2 224.8 88 214 88C194.1 88 185 99.5 185 126.5V209Z"/>
+            <path d="M244 0H280V54H324.5V88H280V147.5C280 166 288.6 175 305.5 175C317.4 175 325.1 169.6 328.1 159.9C331.3 173.6 338 185.7 347.5 194.7C337.5 204.2 323.5 209 304 209C264 209 244 187.5 244 147.5Z"/>
+            <path d="M331 54H367V134.5C367 160.5 379.5 175 404.5 175S442 160.5 442 134.5V54H478V134.5C478 182.5 449.5 209 404.5 209S331 182.5 331 134.5Z"/>
+            <path d="M602.5 97H567C565.6 86.8 556.5 81 542.5 81C528.5 81 520 87.5 520 97.5C520 124.5 606 97 606 158.5C606 188.5 581.5 208 543.5 208C506.5 208 482 189.5 480 159.5H517C517.8 170.7 527.5 176.5 543.5 176.5C560.5 176.5 570 170.5 570 159.5C570 131.5 484.5 160.5 484.5 99C484.5 69.5 507.5 49.5 542.5 49.5C577.5 49.5 600.5 67.5 602.5 97Z"/>
+          </g>
+        </defs>
+        <use className={s.vetor} href={`#${id}`} />
+        <g className={s.suavizado}>
+          {deslocamentos.flatMap(x => deslocamentos.map(y => (
+            <use key={`${x}:${y}`} href={`#${id}`} x={x} y={y} />
+          )))}
+        </g>
+      </svg>
+    </a>
+  );
+}
+
+function Inicio({ selecionarEtapa }: { selecionarEtapa: (indice: number) => void }) {
+  const topo = useRef<HTMLElement>(null);
+  const [compacto, setCompacto] = useState(false);
+  useEffect(() => {
+    const capa = topo.current?.parentElement;
+    if (!capa) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      setCompacto(!entry.isIntersecting);
+    }, { rootMargin: '-100px 0px 0px' });
+    observer.observe(capa);
+    return () => observer.disconnect();
+  }, []);
+
+  const [menu, setMenu] = useState(false);
+  const [busca, setBusca] = useState('');
+  const dialogo = useRef<HTMLDialogElement>(null);
+  const pesquisar = () => {
+    setMenu(false);
+    setBusca('');
+    dialogo.current?.showModal();
+  };
+  const opcoes = [
+    ['Agenda', '#demonstracao', 'próximas consultas horários'], ['Prontuário digital', '#sobre'], ['Planos', '#precos', 'preços'],
+    ...secoes.filter(([, href]) => href !== '#precos'),
+    ...etapas.map(({ titulo }) => [titulo, '#sobre']),
+    ['Pacientes sem retorno', '#trabalhos', 'faltas remarcação avaliação orçamento parado'],
+    ['Taxas e repasses', '#detalhes', 'gestão da clínica calculadora maquininha comissão'],
+    ['Orçamentos aprovados', '#simulador', 'simulador'], ['Entrar', '/login'],
+    ...grupos.map(([nome, descricao]) => [nome, '#catalogo', descricao]),
+  ];
+  const normalizar = (valor: string) => valor.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const termo = normalizar(busca);
+  const resultados = termo
+    ? opcoes.filter(([nome, , termos]) => normalizar(`${nome} ${termos || ''}`).includes(termo))
+    : opcoes.slice(0, 3);
 
   return (
-    <div className="land min-h-full">
-      <LandingHeader />
-
-      <HeroFormaOrtus />
-
-      {/* letreiro correndo */}
-      <div className="bg-[#1a2f4a] py-4 text-[#efe6d6] md:py-5" aria-hidden>
-        <div className="land-marquee">
-          <div className="land-marquee__track">
-            {[0, 1].map((copia) => (
-              <div key={copia} className="land-marquee__grupo">
-                {marqueeItens.map((item) => (
-                  <span
-                    key={`${copia}-${item}`}
-                    className="land-display flex items-center gap-8 whitespace-nowrap text-[clamp(1.3rem,2.6vw,2.2rem)] leading-none"
-                  >
-                    {item}
-                    <Estrela className="h-[0.55em] w-[0.55em] text-[#a6c8ff]" />
-                  </span>
-                ))}
-              </div>
-            ))}
+    <div>
+      <header ref={topo} className={s.topo} hidden={!compacto} onKeyDown={e => { if (e.key === 'Escape') setMenu(false); }}>
+        <div className={s.recorteLogo}>
+          <Marca />
+        </div>
+        <nav id="secoes-ortus" aria-label="Navegação principal" className={menu ? s.aberto : undefined}>
+          {secoes.map(([nome, href]) => <a key={href} href={href} onClick={() => setMenu(false)}>{nome}</a>)}
+        </nav>
+        <div className={s.acoes}>
+          <button aria-label="Pesquisar na página" onClick={pesquisar}><Search size={20} /></button>
+          <Link href="/login">Entrar</Link>
+          <a className={s.botao} href="#precos">Ver planos <ArrowUpRight size={19} /></a>
+          <button className={s.menu} aria-label={menu ? 'Fechar menu' : 'Abrir menu'} aria-expanded={menu} aria-controls="secoes-ortus" onClick={() => setMenu(!menu)}>
+            {menu ? <X /> : <Menu />}
+          </button>
+        </div>
+        {compacto && <a className={s.voltar} data-dev={process.env.NODE_ENV === 'development'} aria-label="Voltar ao topo" href="#inicio" onClick={() => setMenu(false)}><ArrowUp /></a>}
+      </header>
+      <Capa verAnamnese={() => selecionarEtapa(0)} pesquisar={pesquisar} />
+      <dialog className={s.busca} ref={dialogo} aria-label="Pesquisar na página"
+        onClick={e => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
+        <div>
+          <div className={s.campoBusca}>
+            <Search size={18} />
+            <input aria-label="Buscar seção" role="searchbox" autoComplete="off" placeholder="Pesquisar na Ortus"
+              value={busca} onChange={e => setBusca(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') dialogo.current?.querySelector('a')?.click();
+              }} />
+            <button type="button" aria-label="Fechar busca" onClick={() => dialogo.current?.close()}><X size={18} /></button>
           </div>
+          <div className={s.resultados} key={termo}>
+            {resultados.map(([nome, href]) => (
+              <a key={nome} href={href} onClick={() => {
+                const grupo = grupos.findIndex(([titulo]) => titulo === nome);
+                if (grupo >= 0) {
+                  const item = document.querySelectorAll<HTMLDetailsElement>('#catalogo details')[grupo];
+                  if (item) item.open = true;
+                }
+                const indice = etapas.findIndex(item => item.titulo === nome);
+                if (indice >= 0) selecionarEtapa(indice);
+                dialogo.current?.close();
+              }}>
+                {nome}<ArrowUpRight size={15} />
+              </a>
+            ))}
+            {!resultados.length && <p role="status">Nenhum resultado</p>}
+          </div>
+        </div>
+      </dialog>
+    </div>
+  );
+}
+
+function SetaDiagonal() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M5.5 17.5 18 5M6 5h12v12" />
+    </svg>
+  );
+}
+
+function NavegacaoCapa({ pesquisar }: { pesquisar: () => void }) {
+  const [menu, setMenu] = useState(false);
+  return (
+    <header className={c.cabecalho} onKeyDown={e => { if (e.key === 'Escape') setMenu(false); }}
+      onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setMenu(false); }}>
+      <a className={c.logo} href="#inicio" aria-label="Início da Ortus" onClick={() => setMenu(false)}>
+        <Image src="/landing/marca/ortus.svg" width={112} height={39} alt="Ortus" unoptimized />
+      </a>
+      <div className={c.acoes}>
+        <svg className={c.canto} viewBox="0 0 579 119" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 0 Q22 0 35 19 L65 64 Q78 83 102 83 H543 Q579 83 579 119 H581 V-2 H0Z" />
+        </svg>
+        <button type="button" className={c.pesquisa} aria-label="Pesquisar na página" onClick={() => { setMenu(false); pesquisar(); }}>
+          <Search size={18} strokeWidth={1.7} />
+        </button>
+        <Link href="/login">Entrar</Link>
+        <a className={c.planos} href="#precos">Ver planos <SetaDiagonal /></a>
+        <button type="button" className={c.menu} aria-expanded={menu} aria-controls="menu-capa"
+          aria-label={menu ? 'Fechar menu' : 'Abrir menu'} onClick={() => setMenu(!menu)}>
+          {menu ? <X /> : <Menu />}
+        </button>
+      </div>
+      <nav id="menu-capa" aria-label="Navegação inicial" data-aberto={menu} onClick={() => setMenu(false)}>
+        <a href="#inicio" aria-current="location">Início</a>
+        <a href="#catalogo">Recursos</a>
+        <a href="#demonstracao">Como funciona</a>
+        <a href="#faq">Dúvidas</a>
+        <button type="button" className={c.buscarMenu} onClick={pesquisar}>Pesquisar</button>
+        <a className={c.atalho} href="#precos">Ver planos</a>
+      </nav>
+    </header>
+  );
+}
+
+function Capa({ verAnamnese, pesquisar }: { verAnamnese: () => void; pesquisar: () => void }) {
+  preload('/landing/marca/instrumentos.webp', { as: 'image', fetchPriority: 'high' });
+  return (
+    <section className={c.capa} aria-label="Gestão odontológica">
+      <div className={c.quadro}>
+        <ClinicasCapa />
+        <div className={c.fundo} aria-hidden="true">
+          <div className={c.foto} />
+        </div>
+        <NavegacaoCapa pesquisar={pesquisar} />
+        <div className={c.chamada}>
+          <h1>A gente organiza.<br />Você faz sorrir.</h1>
+          <a href="#demonstracao" className={c.conhecer}>Conhecer a Ortus<span><SetaDiagonal /></span></a>
+        </div>
+        <article className={c.cartao}>
+          <h2>Anamnese por link</h2>
+          <p>O paciente responde pelo celular. As respostas ficam no prontuário.</p>
+          <a href="#sobre" onClick={verAnamnese}>Ver no prontuário <SetaDiagonal /></a>
+        </article>
+      </div>
+    </section>
+  );
+}
+
+const casos = [
+  ['Orçamento parado', 'Ana Costa', 'Sem resposta há 7 dias', 'R$ 2.400', 'Oi, Ana! Ficou alguma dúvida sobre o orçamento? Posso explicar as opções de pagamento.'],
+  ['Falta sem remarcação', 'Lucas Reis', 'Faltou há 2 dias', 'Retorno', 'Oi, Lucas! Podemos remarcar sua consulta? Qual dia fica melhor para você?'],
+  ['Avaliação sem orçamento', 'Sofia Lima', 'Avaliação há 3 dias', 'Avaliação', 'Oi, Sofia! Posso enviar o plano de tratamento e o orçamento da sua avaliação?'],
+];
+
+function Oportunidades() {
+  const [indice, mudar] = useState(0);
+  const [, nome, motivo, valor, mensagem] = casos[indice];
+  return (
+    <section className={s.chances} id="trabalhos">
+      <div className={s.textoSecao}>
+        <h2 id="problema">Pacientes sem retorno</h2>
+        <div className={s.escolhas} role="group" aria-label="Motivo do contato">
+          {casos.map(([titulo], i) => (
+            <button key={titulo} aria-pressed={indice === i} aria-controls="contato-paciente"
+              onClick={() => mudar(i)}>{titulo}</button>
+          ))}
         </div>
       </div>
-
-      {/* o problema */}
-      <section id="problema" className="px-5 py-20 md:px-8 md:py-28">
-        <div className="mx-auto max-w-[1200px]">
-          <CabecalhoSecao
-            selo={problemaCopy.selo}
-            titulo={problemaCopy.titulo}
-            texto={problemaCopy.texto}
-          />
-          <div className="mt-10 grid gap-4 md:mt-14 md:grid-cols-2 md:gap-6">
-            <article className="land-reveal rounded-[1.8rem] border border-[rgba(26,47,74,0.14)] bg-[#f7f3ec]/70 p-6 md:rotate-[-1deg] md:rounded-[2.2rem] md:p-9">
-              <h3 className="land-display text-[1.05rem] tracking-[0.1em] text-[#1a2f4a]/45">
-                {problemaCopy.antes.titulo}
-              </h3>
-              <ul className="mt-5 space-y-4">
-                {problemaCopy.antes.itens.map((item) => (
-                  <li key={item} className="flex gap-3 text-[15px] leading-relaxed text-[#1a2f4a]/65 md:text-[17px]">
-                    <X className="mt-1 h-4 w-4 shrink-0 text-[#1a2f4a]/35" strokeWidth={2.4} aria-hidden />
-                    <span>{item}</span>
-                  </li>
-                ))}
-              </ul>
-            </article>
-            <article className="land-reveal rounded-[1.8rem] bg-[#1a2f4a] p-6 text-[#efe6d6] md:rotate-[1deg] md:rounded-[2.2rem] md:p-9">
-              <h3 className="land-display text-[1.05rem] tracking-[0.1em] text-[#efe6d6]/55">
-                {problemaCopy.depois.titulo}
-              </h3>
-              <ul className="mt-5 space-y-4">
-                {problemaCopy.depois.itens.map((item, indice) => (
-                  <li key={item} className="flex gap-3 text-[15px] leading-relaxed text-[#efe6d6]/90 md:text-[17px]">
-                    <CheckAnimado indice={indice} />
-                    <span>{item}</span>
-                  </li>
-                ))}
-              </ul>
-            </article>
+      <div className={s.pilha}>
+        <Image className={s.escova} src="/landing/marca/escova.webp" alt="" width={1536} height={1024} unoptimized />
+        <article id="contato-paciente" aria-live="polite" aria-atomic="true">
+          <div className={s.resumo}>
+            <span className={s.avatar} style={{ backgroundPosition: `${indice * 50}% center` }} />
+            <h3>{nome}</h3>
+            <p>{motivo}</p>
+            <strong>{valor}</strong>
           </div>
+          <div key={indice} className={s.balao}>{mensagem}</div>
+        </article>
+      </div>
+    </section>
+  );
+}
+
+function Detalhes() {
+  const [taxa, editar] = useState(4);
+  return (
+    <section className={s.detalhes} id="detalhes">
+      <h2>Gestão da clínica</h2>
+      <div className={s.mosaico}>
+        <article>
+          <span className={s.etiqueta}>Taxa da maquininha</span>
+          <h3>R$&nbsp;1.200 em 12 vezes</h3>
+          <label>Taxa total <b>{taxa.toLocaleString('pt-BR')}%</b>
+            <input type="range" min="0" max="20" step="0.5" value={taxa} onChange={e => editar(Number(e.target.value))} />
+          </label>
+          <output>{reais(120000 - taxa * 1200)}</output>
+          <p>Valor líquido</p>
+        </article>
+        <article><div><h3>Repasse por profissional</h3><p>Calcule a comissão sobre o valor líquido.</p></div></article>
+        <article><div><h3>Próteses no laboratório</h3><p>Acompanhe a produção, as provas e os ajustes.</p></div></article>
+        <article><div><h3>Chamadas na recepção</h3><p>Chame pelo nome ou pela senha na TV da sala de espera.</p></div></article>
+      </div>
+    </section>
+  );
+}
+
+const grupos = [
+  ['Recepção e agenda', 'Encaixes, confirmações, lembretes e chamadas na TV da sala de espera.'],
+  ['Prontuário e documentos', 'Anamnese por link, odontograma, fotos, documentos e histórico de tratamentos.'],
+  ['Orçamentos e retornos', 'Acompanhe propostas em aberto, registre o contato e defina quando ligar de novo.'],
+  ['Próteses e laboratório', 'Registre a cor, a posição e as observações de cada pedido. Acompanhe as etapas até a entrega.'],
+  ['Financeiro e equipe', 'Confira débitos por paciente, taxas, comissões e permissões por profissional.'],
+  ['Relatórios', 'Veja faltas, ocupação da agenda, faturamento e pacientes inativos.'],
+];
+
+function Lista({ itens }: { itens: string[][] }) {
+  return <div>{itens.map(([titulo, texto]) => (
+    <details key={titulo}><summary>{titulo}<Plus /></summary><p>{texto}</p></details>
+  ))}</div>;
+}
+
+function Simulador() {
+  const [quantidade, definir] = useState(3);
+  return (
+    <section className={s.resultado} id="simulador">
+      <div>
+        <h2>Orçamentos aprovados</h2>
+        <p>R$ 800 por orçamento</p>
+      </div>
+      <div className={s.contador}>
+        <div>
+          <button aria-label="Diminuir quantidade" disabled={!quantidade} onClick={() => definir(quantidade - 1)}><Minus /></button>
+          <b>{quantidade} {quantidade === 1 ? 'orçamento' : 'orçamentos'}</b>
+          <button aria-label="Aumentar quantidade" disabled={quantidade >= 99} onClick={() => definir(quantidade + 1)}><Plus /></button>
         </div>
-      </section>
+        <output aria-live="polite">{reais(quantidade * 80000)}</output>
+      </div>
+    </section>
+  );
+}
 
-      {/* recursos */}
-      <section id="recursos" className="bg-[#f7f3ec] px-5 py-20 md:px-8 md:py-28">
-        <div className="mx-auto max-w-[1200px]">
-          <CabecalhoSecao
-            selo={recursosCopy.selo}
-            titulo={recursosCopy.titulo}
-            texto={recursosCopy.texto}
-          />
-          <div className="mt-10 grid grid-cols-1 gap-4 md:mt-14 md:grid-cols-2 xl:grid-cols-12 xl:gap-5">
-            {recursosCopy.itens.map((item) => (
-              <CardRecurso
-                key={item.chave}
-                numero={item.numero}
-                chave={item.chave}
-                titulo={item.titulo}
-                texto={item.texto}
-                tags={item.tags}
-              />
-            ))}
-          </div>
-        </div>
-      </section>
+export default function LandingPagina() {
+  const suporte = numerosSuporte();
+  const [etapa, selecionarEtapa] = useState(1);
+  const principal = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const observer = new IntersectionObserver(entries => {
+      for (const item of entries) {
+        if (!item.isIntersecting) continue;
+        item.target.classList.add(s.entrou);
+        observer.unobserve(item.target);
+      }
+    });
+    principal.current?.querySelectorAll('section').forEach(section => observer.observe(section));
+    return () => observer.disconnect();
+  }, []);
 
-      {/* missão */}
-      <section className="land-missao relative overflow-clip bg-[#0d4f9a] px-5 py-20 text-center text-[#efe6d6] md:px-8 md:py-28">
-        <Estrela className="absolute left-[6%] top-[18%] h-10 w-10 text-[#efe6d6]/20 md:h-16 md:w-16" />
-        <Estrela className="absolute bottom-[16%] right-[8%] h-8 w-8 text-[#efe6d6]/20 md:h-12 md:w-12" />
-        <div className="land-reveal mx-auto max-w-[1100px]">
-          <span className="land-chip border-[#efe6d6]/60 text-[#efe6d6]/90">{missaoCopy.selo}</span>
-          <h2 className="land-display mt-6 text-[clamp(2.5rem,7.4vw,6.6rem)] leading-[0.86] text-balance">
-            <PalavrasQueAcendem texto={missaoCopy.titulo} />
-          </h2>
-          <Rabisco />
-          <p className="mx-auto mt-5 max-w-[560px] text-[15px] leading-relaxed text-[#efe6d6]/80 md:text-[18px]">
-            {missaoCopy.texto}
-          </p>
-          <a href={missaoCopy.botao.href} className="land-btn land-btn--cream mt-8">
-            {missaoCopy.botao.rotulo}
-            <ArrowRight className="h-4 w-4" strokeWidth={2.4} aria-hidden />
-          </a>
-        </div>
-      </section>
-
-      {/* um dia típico */}
-      <section id="como-funciona" className="relative overflow-clip px-5 py-20 md:px-8 md:py-28">
-        <div className="mx-auto max-w-[1200px]">
-          <CabecalhoSecao
-            selo={diaTipicoCopy.selo}
-            titulo={diaTipicoCopy.titulo}
-            texto={diaTipicoCopy.texto}
-          />
-        </div>
-
-        <div className="land-reveal relative mx-auto mt-10 w-full max-w-[1320px] md:mt-14">
-          <div className="land-dia-grid grid gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.85fr)] lg:items-start lg:gap-10">
-            {/* a cena fica presa enquanto os passos do dia passam ao lado */}
-            <div className="land-cena-moldura lg:sticky lg:top-[104px]">
-              <div className="land-cena relative aspect-[16/10] w-full overflow-clip rounded-[1.6rem] border border-[rgba(26,47,74,0.1)] md:rounded-[2.4rem]">
-                <img
-                  src="/landing/hero/parque.webp"
-                  srcSet="/landing/hero/parque-800.webp 800w, /landing/hero/parque.webp 1600w"
-                  sizes="(min-width: 1024px) 800px, 100vw"
-                  width={1600}
-                  height={1000}
-                  loading="lazy"
-                  decoding="async"
-                  alt=""
-                  aria-hidden
-                  className="absolute inset-0 h-full w-full object-cover"
-                />
-                <img
-                  src="/landing/hero/notebook.webp"
-                  srcSet="/landing/hero/notebook-800.webp 800w, /landing/hero/notebook.webp 1600w"
-                  sizes="(min-width: 1024px) 800px, 100vw"
-                  width={1600}
-                  height={1000}
-                  loading="lazy"
-                  decoding="async"
-                  alt="Notebook aberto sobre uma mesa de madeira com o painel do Ortus na tela"
-                  className="absolute inset-0 h-full w-full object-cover"
-                />
-                <span className="land-display absolute left-4 top-4 rounded-full bg-[#f7f3ec] px-3 py-1.5 text-[10px] tracking-[0.14em] text-[#1a2f4a] md:left-5 md:top-5">
-                  Um dia no Ortus
-                </span>
-              </div>
-
-              {/* trilha do dia: acende junto com os passos ao lado */}
-              <div className="land-trilha hidden lg:block" aria-hidden>
-                <div className="land-trilha-cabeca">
-                  <span className="land-display">O dia correndo</span>
-                  <span>08:45 → 18:00</span>
-                </div>
-                <div className="land-trilha-pista">
-                  <svg className="land-trilha-svg" viewBox="0 0 100 2" preserveAspectRatio="none">
-                    <line x1="0" y1="1" x2="100" y2="1" className="land-trilha-base" vectorEffect="non-scaling-stroke" />
-                    <line
-                      x1="0"
-                      y1="1"
-                      x2="100"
-                      y2="1"
-                      pathLength={1}
-                      className="land-trilha-cheia"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  </svg>
-                  <ol className="land-trilha-pontos">
-                    {diaTipicoCopy.passos.map((passo, indice) => (
-                      <li key={passo.hora} className="land-trilha-ponto" style={{ '--i': indice } as CSSProperties}>
-                        <span className="land-trilha-bola" />
-                        <span className="land-trilha-hora">{passo.hora}</span>
-                      </li>
-                    ))}
-                  </ol>
-                </div>
-              </div>
-            </div>
-
-            <ol className="land-passos-ol grid gap-3 sm:grid-cols-2 lg:grid-cols-1 lg:gap-5">
-              {diaTipicoCopy.passos.map((passo) => (
-                <li
-                  key={passo.hora}
-                  className="land-passo flex items-start gap-4 rounded-[1.4rem] border border-[rgba(26,47,74,0.12)] bg-[#f7f3ec] p-5 md:p-6 lg:min-h-[158px] lg:items-center lg:p-7"
-                >
-                  <span className="land-display shrink-0 text-[1.45rem] leading-none text-[#0d4f9a] md:text-[1.7rem]">
-                    {passo.hora}
-                  </span>
-                  <div className="min-w-0">
-                    <p className="land-display text-[15px] leading-[1.05] text-[#1a2f4a] md:text-[17px]">
-                      {passo.titulo}
-                    </p>
-                    <p className="mt-1.5 text-[13px] leading-snug text-[#1a2f4a]/65 md:text-[14px]">
-                      {passo.texto}
-                    </p>
-                  </div>
-                </li>
-              ))}
-            </ol>
-          </div>
-        </div>
-      </section>
-
-      {/* planos (ilha client: preços vêm do servidor) */}
-      <LandingPlanos />
-
-      {/* dúvidas (ilha client: accordion) */}
-      <LandingFaq />
-
-      {/* chamada final + rodapé */}
-      <div className="bg-[#1a2f4a] px-5 pt-20 text-[#efe6d6] md:px-8 md:pt-28">
-        <section id="contato" className="land-cta land-reveal relative mx-auto max-w-[1000px] text-center">
-          <Estrela className="absolute -left-2 top-0 hidden h-8 w-8 text-[#a6c8ff]/50 md:block" />
-          <span className="land-chip border-[#efe6d6]/45 text-[#efe6d6]/85">{ctaFinalCopy.selo}</span>
-          <h2 className="land-display mt-5 text-[clamp(2.3rem,6.4vw,5.6rem)] leading-[0.86] text-balance">
-            <PalavrasQueAcendem texto={ctaFinalCopy.titulo} />
-          </h2>
-          <Rabisco />
-          <p className="mx-auto mt-5 max-w-[560px] text-[15px] leading-relaxed text-[#efe6d6]/75 md:text-[17px]">
-            {ctaFinalCopy.texto}
-          </p>
-          <div className="mt-8 flex flex-col items-center justify-center gap-2.5 sm:flex-row">
-            <Link href={ctaFinalCopy.primario.href} className="land-btn land-btn--cream w-full sm:w-auto">
-              {ctaFinalCopy.primario.rotulo}
-              <ArrowRight className="h-4 w-4" strokeWidth={2.4} aria-hidden />
-            </Link>
-            <a
-              href={whatsappHref}
-              target={contato ? '_blank' : undefined}
-              rel={contato ? 'noopener noreferrer' : undefined}
-              className="land-btn land-btn--ghost-cream w-full sm:w-auto"
-            >
-              {ctaFinalCopy.secundario.rotulo}
-            </a>
+  return (
+    <div id="inicio" className={s.pagina}>
+      <div className={s.abertura} aria-hidden="true">
+        <svg viewBox="-2 47.5 164 164" fill="currentColor">
+          <SimboloOrtus />
+        </svg>
+      </div>
+      <Inicio selecionarEtapa={selecionarEtapa} />
+      <main className={s.limite} ref={principal}>
+        <LandingAgenda />
+        <Oportunidades />
+        <LandingProntuario selecionada={etapa} selecionar={selecionarEtapa} />
+        <Detalhes />
+        <section id="catalogo" className={s.faq}>
+          <h2 id="recursos">Recursos</h2>
+          <Lista itens={grupos} />
+        </section>
+        <Simulador />
+        <LandingPlanos />
+        <section id="faq" className={s.faq}>
+          <h2 id="duvidas">Dúvidas frequentes</h2>
+          <Lista itens={perguntas} />
+        </section>
+        <section className={s.convite}>
+          <div>
+            <h2>Comece com a Ortus</h2>
+            <Link href="/checkout" className={s.botao}>Cadastrar clínica <ArrowUpRight size={19} /></Link>
           </div>
         </section>
-
-        <footer className="mx-auto mt-20 max-w-[1240px] md:mt-28">
-          <div className="grid gap-8 border-t border-[#efe6d6]/15 pt-10 md:grid-cols-[1.4fr_repeat(4,minmax(0,1fr))] md:gap-6">
-            <div>
-              <span className="land-logo land-logo--header text-[#efe6d6]" />
-              <p className="mt-4 max-w-[300px] text-[13.5px] leading-relaxed text-[#efe6d6]/60">
-                {footerCopy.texto}
-              </p>
-            </div>
-            {footerCopy.colunas.map((coluna) => (
-              <div key={coluna.titulo}>
-                <p className="land-display text-[11px] tracking-[0.16em] text-[#efe6d6]/45">
-                  {coluna.titulo}
-                </p>
-                <ul className="mt-3 space-y-2">
-                  {coluna.itens.map((item) => (
-                    <li key={item.rotulo}>
-                      <ItemRodape href={item.href}>{item.rotulo}</ItemRodape>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
-
-          <div className="mt-12 text-[#efe6d6]/90 md:mt-16" aria-hidden>
-            <span className="land-wordmark-gigante" />
-          </div>
-
-          <div className="mt-4 flex flex-col gap-2 border-t border-[#efe6d6]/15 py-6 text-[12.5px] text-[#efe6d6]/55 sm:flex-row sm:items-center sm:justify-between">
-            <p>{footerCopy.copia}</p>
-            <p>{footerCopy.assinatura}</p>
-          </div>
-        </footer>
-      </div>
+      </main>
+      <footer id="contato" className={s.rodape}>
+        <div><Marca /><p>Gestão odontológica para consultórios e clínicas.</p></div>
+        <div><strong>Produto</strong><a href="#demonstracao">Como funciona</a><a href="#catalogo">Recursos</a><a href="#precos">Planos</a></div>
+        <div><strong>Atendimento</strong><a href="#faq">Dúvidas frequentes</a>
+          <a href={`mailto:${CONTATO_EMAIL}`}>{CONTATO_EMAIL}</a>
+          {suporte.map(numero => <a key={numero.digitos} href={`https://wa.me/${numero.digitos}`}>WhatsApp {numero.exibicao}</a>)}
+          <Link href="/login">Entrar na Ortus</Link>
+        </div>
+        <div><strong>Legal</strong><Link href="/privacidade">Privacidade</Link><Link href="/termos">Termos de uso</Link></div>
+        <small>© {new Date().getFullYear()} Ortus Digital · Recode Systems Ltda.</small>
+      </footer>
     </div>
   );
 }
