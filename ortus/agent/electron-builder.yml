@@ -4,6 +4,8 @@ appId: br.com.ortus.whatsapp
 productName: Ortus WhatsApp
 copyright: Ortus
 
+npmRebuild: false
+
 directories:
   output: dist-agent
   buildResources: build
