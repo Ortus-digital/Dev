@@ -17,7 +17,7 @@ const [clinica] = await sql(`SELECT id::text AS id, rede_id FROM clinicas WHERE 
 secao('Quem pode o quê');
 const estado = (quem, id = clinica.id) => api(quem, `/api/whatsapp?clinicaId=${encodeURIComponent(id)}`);
 const mandar = (quem, corpo) => api(quem, '/api/whatsapp', { metodo: 'POST', corpo: { clinicaId: clinica.id, ...corpo } });
-// Neste ambiente a API sobe o gateway do WhatsApp sozinha; o estado vem configurado.
+// No site o WhatsApp só roda no auxiliar local da clínica; sem auxiliar conectado o estado vem offline.
 for (const [caso, quem, podeConectar, podeConversar] of [
   ['o administrador conecta e conversa', ana, true, true],
   ['a recepção, com o módulo da ficha, só conversa', bia, false, true],
@@ -25,9 +25,9 @@ for (const [caso, quem, podeConectar, podeConversar] of [
   ['o dono da plataforma pode tudo', gabriel, true, true],
 ]) {
   const r = await estado(quem);
-  ok(caso, r.status === 200 && r.dados.configurado === true && r.dados.modo === 'servidor'
-    && r.dados.podeConectar === podeConectar && r.dados.podeConversar === podeConversar
-    && ['desconectado', 'iniciando', 'qr', 'conectado', 'falha', 'offline'].includes(r.dados.status), JSON.stringify(r.dados));
+  ok(caso, r.status === 200 && r.dados.configurado === true && r.dados.modo === 'agente'
+    && r.dados.agenteConectado === false && r.dados.status === 'offline'
+    && r.dados.podeConectar === podeConectar && r.dados.podeConversar === podeConversar, JSON.stringify(r.dados));
 }
 const recusa = (r, status, frase) => r.status === status && r.dados?.erro === frase;
 const deFora = await estado(dani);
@@ -42,8 +42,22 @@ ok('nem envia', recusa(await mandar(rui, { acao: 'enviar', telefone: '1199999000
 for (const acao of ['iniciar', 'desconectar']) ok(`a recepção não pode ${acao}`, recusa(await mandar(bia, { acao }), 403, 'Só o administrador da clínica conecta ou desconecta o WhatsApp.'));
 ok('ação que não existe', recusa(await mandar(ana, { acao: 'apagar' }), 400, 'Ação inválida.'));
 const iniciar = await mandar(ana, { acao: 'iniciar' });
-ok('iniciar sobe (ou já deixa subindo) a sessão do WhatsApp', iniciar.status === 200 && iniciar.dados.configurado === true
-  && ['iniciando', 'qr', 'desconectado', 'conectado', 'falha'].includes(iniciar.dados.status), JSON.stringify(iniciar));
+ok('sem auxiliar local, iniciar responde a frase fixa', recusa(iniciar, 503, 'O auxiliar do WhatsApp não está conectado neste computador.'), JSON.stringify(iniciar));
+const codigoAgente = await mandar(ana, { acao: 'codigo_agente' });
+ok('o administrador gera o código do auxiliar', codigoAgente.status === 200 && /^\d{6}$/.test(String(codigoAgente.dados?.codigo || '')), JSON.stringify(codigoAgente));
+ok('a recepção não gera o código do auxiliar', recusa(await mandar(bia, { acao: 'codigo_agente' }), 403, 'Só o administrador da clínica conecta ou desconecta o WhatsApp.'));
+ok('código inválido não pareia', recusa(await api(null, '/api/agente/whatsapp/parear', { metodo: 'POST', corpo: { codigo: '000000' } }), 400, 'Código do auxiliar inválido ou vencido. Abra o WhatsApp de novo para gerar outro.'));
+const pareado = await api(null, '/api/agente/whatsapp/parear', { metodo: 'POST', corpo: { codigo: codigoAgente.dados.codigo } });
+ok('o auxiliar pareia e recebe o token', pareado.status === 200 && typeof pareado.dados?.token === 'string' && String(pareado.dados?.clinicaId) === String(clinica.id), JSON.stringify(pareado));
+const semToken = await api(null, '/api/agente/whatsapp/comandos');
+ok('auxiliar sem token é recusado', semToken.status === 401, JSON.stringify(semToken));
+const rpcClinica = await api(null, '/api/agente/whatsapp/repositorio', {
+  metodo: 'POST',
+  corpo: { metodo: 'clinica', args: [] },
+  cabecalhos: { 'x-ortus-agente-token': pareado.dados.token },
+});
+ok('o auxiliar lê o cadastro da própria clínica pelo Ortus', rpcClinica.status === 200 && rpcClinica.dados?.ok === true
+  && rpcClinica.dados?.dados?.nome === 'Mais Sorriso', JSON.stringify(rpcClinica.dados));
 
 secao('O banco do serviço');
 const banco = criarRepositorioNuvem();

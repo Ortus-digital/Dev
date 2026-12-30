@@ -30,38 +30,34 @@ navegador ──► /api/whatsapp (a API confere login, clínica e permissão)
 
 ## 2. Os três modos de produção
 
-| Modo | Quem sobe o serviço | O que configurar | A aba aparece? |
+| Modo | Onde o Baileys roda | O que configurar | A aba aparece? |
 |---|---|---|---|
-| **A. Aplicativo de computador** | o próprio Ortus instalado na clínica (Electron) | nada: o aplicativo escolhe a porta, gera o segredo e entrega os dois ao servidor local | sim |
-| **B. Servidor com serviço externo** | o sistema da máquina (systemd numa VM) | `WHATSAPP_GATEWAY_URL` e `WHATSAPP_GATEWAY_SECRET` no ambiente da API | sim |
-| **B2. Servidor com gateway junto da API** | a própria API, como processo filho (padrão quando não há URL/segredo externos) | nada no site; a API usa a porta `API_PORT + 1000`, guarda sessão/segredo/navegador em `arquivos/.whatsapp` e baixa o Chrome for Testing se não houver Chrome/Chromium no sistema | sim |
-| **C. Aplicativo sem serviço** | ninguém (só no aplicativo) | — | sim, com o aviso no aplicativo |
+| **A. Aplicativo de computador (`.exe`)** | na máquina da clínica, no gateway local do Electron | nada: o aplicativo escolhe porta/segredo e guarda a sessão em `userData/wwebjs` | sim |
+| **B. Site + auxiliar local** | no **auxiliar leve** instalado no computador da clínica; a API só repassa comandos e consultas por túnel HTTP de saída | nada: a tela pede o código, baixa/abre o auxiliar e pareia sozinha | sim |
+| **C. Site sem auxiliar** | ninguém | — | sim, com a tela de instalar o auxiliar (não usa gateway no servidor) |
 
 O passo a passo do modo B está na seção 13.
 
 O código segue essa tabela (`lib/whatsappGateway.ts`):
 
-- **Sem serviço externo configurado**, a API sobe o gateway como processo filho
-  (inclusive em produção). No Linux, se o Chrome baixado precisar de bibliotecas
-  gráficas que o servidor não tem, o gateway baixa os pacotes do apt e extrai
-  ao lado do navegador, sem root; e a unidade da API libera `/dev/shm`,
-  namespaces e personality para o Chrome headless funcionar dentro do serviço. Com `WHATSAPP_GATEWAY_URL` e
-  `WHATSAPP_GATEWAY_SECRET` definidos, em produção vale o serviço externo
-  (systemd), a não ser com `WHATSAPP_GATEWAY_AUTOSTART=1`. A porta do gateway
-  filho é `WHATSAPP_GATEWAY_PORT` ou, na falta, `API_PORT + 1000`, para os
-  ambientes da mesma máquina não brigarem pela 3920.
-- **Sem serviço possível** (só no aplicativo sem gateway), a rota responde
-  `{ "configurado": false, "modo": "indisponivel" }` e a tela explica que o
-  WhatsApp funciona no aplicativo de computador ou num servidor sempre ligado,
-  com o caminho para a Ajuda.
-- **Com serviço configurado mas fora do ar**, a rota responde
-  `{ "configurado": true, "status": "offline", "erro": "<frase fixa>" }` e a
-  tela mostra a frase com o botão "Tentar de novo".
-- **Ao abrir a tela do WhatsApp sem sessão ligada**, a tela já pede o QR Code
-  sozinha (não precisa clicar em "Gerar QR Code"). Quem clicou em
-  **Desconectar** não é religado automaticamente na mesma visita.
-- **A aba WhatsApp fica sempre no menu lateral e no do celular** (o
-  `NEXT_PUBLIC_WHATSAPP_ATIVO` continua aceito, mas não some mais com a aba).
+- **No site o Baileys só roda no auxiliar local.** A API não sobe gateway, não
+  abre conexão com o WhatsApp e não usa fallback de servidor. O navegador fala
+  com `/api/whatsapp`; a API enfileira comandos para o auxiliar da clínica
+  (long-poll em `/api/agente/whatsapp/comandos`), o auxiliar executa no gateway
+  local (`127.0.0.1`) e devolve a resposta. As consultas do agendador ao banco
+  vão pelo mesmo auxiliar em `/api/agente/whatsapp/repositorio`, com token
+  assinado da clínica.
+- **Sem auxiliar conectado**, o estado vem `{ "configurado": true, "modo":
+  "agente", "agenteConectado": false, "status": "offline" }` e a tela mostra
+  "Instale o auxiliar do WhatsApp neste computador" com download, código de
+  pareamento e pareamento automático ao detectar o auxiliar em
+  `http://127.0.0.1:3923`.
+- **Com o auxiliar conectado mas sessão desconectada**, a tela já pede o QR
+  Code sozinha. Quem clicou em **Desconectar** não é religado automaticamente
+  na mesma visita.
+- **O aplicativo `.exe`** continua com o gateway Baileys local e não depende do
+  auxiliar.
+- **A aba WhatsApp fica sempre no menu lateral e no do celular.**
 
 ## 3. Variáveis
 
@@ -70,10 +66,8 @@ O código segue essa tabela (`lib/whatsappGateway.ts`):
 | Variável | Para quê |
 |---|---|
 | `NEXT_PUBLIC_WHATSAPP_ATIVO` (site) | mantido por compatibilidade; a aba fica visível sempre. |
-| `WHATSAPP_GATEWAY_URL` | endereço de um serviço externo, por exemplo `http://127.0.0.1:3920`. Vazio = a API sobe o gateway filho. |
-| `WHATSAPP_GATEWAY_SECRET` | segredo compartilhado com o serviço externo. Gere com `openssl rand -hex 32`. Vazio = o gateway filho gera/deriva o próprio. |
-| `WHATSAPP_GATEWAY_AUTOSTART` | `1` autoriza a API a subir o serviço como processo filho mesmo com serviço externo configurado em produção. |
-| `WHATSAPP_BROWSER_DIR` | pasta em que o Chrome for Testing baixado é guardado (no filho: `arquivos/.whatsapp/chromium`). |
+| `WHATSAPP_GATEWAY_URL` / `WHATSAPP_GATEWAY_SECRET` | opcionais e legados no site atual (o modo agente não usa gateway no servidor). |
+| `WHATSAPP_BROWSER_DIR` | pasta do Chrome no modo legado `webjs`. |
 
 Em desenvolvimento não precisa de nenhuma: a API gera o segredo em
 `services/whatsapp/.gateway-secret` (fora do git) e sobe o serviço na primeira
@@ -496,6 +490,9 @@ computador (`desktop/lib/reservaWhatsapp.cjs`). Por isso:
 | `app/whatsapp/` | a tela (Conversas, Automáticas, Agendadas, Histórico; respostas rápidas e agendamento no chat) |
 | `lib/whatsappRespostas.ts` | respostas rápidas padrão e a lista salva pela clínica |
 | `desktop/lib/whatsapp.cjs` | partida do serviço dentro do aplicativo |
+| `agent/main.cjs`, `agent/lib/agente.cjs` | auxiliar leve: gateway Baileys local + túnel com o Ortus |
+| `api/src/whatsapp/agente.service.ts`, `agente.controller.ts` | hub do auxiliar: código de pareamento, comandos, respostas e RPC do repositório |
+| `services/whatsapp/lib/repositorioApi.mjs` | repositório do gateway local que consulta o banco pelo Ortus |
 | `testes/whatsapp.test.mjs` | regras, dois computadores, reserva, religação e o serviço inteiro sobre peças de mentira |
 | `banco/migrations/20261230_whatsapp_conversa.sql` | citação, apagada no histórico e respostas rápidas para quem usa a tela |
 | `deploy/modelos/whatsapp.service` | unidade do systemd para a VM |

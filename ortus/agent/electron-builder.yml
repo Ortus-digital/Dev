@@ -1,0 +1,52 @@
+# Auxiliar leve do WhatsApp do Ortus: só Electron + gateway Baileys local (sem Next/Chromium).
+# Gera o instalador Windows em dist-agent/ (uso: electron-builder --config agent/electron-builder.yml --win nsis --x64).
+appId: br.com.ortus.whatsapp
+productName: Ortus WhatsApp
+copyright: Ortus
+
+directories:
+  output: dist-agent
+  buildResources: build
+
+files:
+  - 'agent/**/*'
+  - '!node_modules/**/*'
+  - '!agent/package.json'
+
+extraMetadata:
+  main: agent/main.cjs
+  name: ortus-whatsapp-agent
+
+extraResources:
+  - from: services/whatsapp
+    to: whatsapp
+    filter:
+      - 'server.mjs'
+      - 'package.json'
+      - 'lib/**/*'
+  - from: services/whatsapp/node_modules
+    to: whatsapp/node_modules
+  - from: agent/assets/icon.png
+    to: icon.png
+
+protocols:
+  - name: Ortus WhatsApp
+    schemes:
+      - ortus-whatsapp
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: Ortus-WhatsApp-Setup.${ext}
+
+nsis:
+  oneClick: true
+  perMachine: false
+  allowToChangeInstallationDirectory: false
+  createDesktopShortcut: false
+  createStartMenuShortcut: true
+  shortcutName: Ortus WhatsApp
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false

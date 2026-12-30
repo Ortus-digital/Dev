@@ -1288,6 +1288,8 @@ async function restaurarSessoesSalvas() {
       console.warn(`[${entrada.name}] pasta ignorada: o nome não é o id de uma clínica`);
       continue;
     }
+    const unica = String(process.env.WHATSAPP_CLINICA_UNICA || '').trim();
+    if (unica && clinicaId !== chaveDaClinica(unica)) continue;
     let existe = null;
     try {
       existe = await repositorio.clinicaExiste(clinicaId);

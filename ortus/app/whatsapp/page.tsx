@@ -16,6 +16,7 @@ import { WHATSAPP_ATIVO } from '@/lib/whatsappCliente';
 import type { Envio } from '@/lib/whatsappEnvios';
 import { formatarTelefone, linkWhatsappDoAparelho } from '@/lib/whatsappTelefone';
 import { useNaoSairam } from './useNaoSairam';
+import AuxiliarWhatsApp from './AuxiliarWhatsApp';
 import { chamarWhatsapp, mensagemDeErro, urlWhatsapp, type PausaDoEnvio, type Sessao } from './api';
 
 type Aba = 'conversas' | 'automaticas' | 'agendadas' | 'historico';
@@ -230,6 +231,7 @@ function WhatsappConteudo() {
     if (aba !== 'conversas' || !clinicaId || !sessao) return;
     if (sessao.status !== 'desconectado' && sessao.status !== 'falha') return;
     if (sessao.configurado === false || sessao.podeConectar === false || desconectadoManual.current) return;
+    if (sessao.modo === 'agente' && sessao.agenteConectado === false) return;
     if (jaConectou.current || autoTentativas.current >= 3) return;
     const atraso = autoTentativas.current === 0 ? 0 : 1500;
     const timer = window.setTimeout(() => {
@@ -238,7 +240,7 @@ function WhatsappConteudo() {
     }, atraso);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aba, clinicaId, sessao?.status, sessao?.configurado, sessao?.podeConectar]);
+  }, [aba, clinicaId, sessao?.status, sessao?.configurado, sessao?.podeConectar, sessao?.modo, sessao?.agenteConectado]);
 
   /** Mensagem que não saiu: a pessoa confere na conversa e manda ela mesma. */
   function escreverNaConversa(envio: Envio) {
@@ -262,6 +264,7 @@ function WhatsappConteudo() {
 
   const conectado = sessao?.status === 'conectado';
   const semServico = sessao?.configurado === false;
+  const agenteOffline = sessao?.modo === 'agente' && sessao?.agenteConectado === false;
   // Enquanto a unidade pedida não é a que está na tela, a conversa espera: sairia pelo número da outra.
   const unidadeDoRascunho = rascunho?.clinicaId;
   const esperaUnidade = Boolean(unidadeDoRascunho) && unidadeDoRascunho !== clinicaId
@@ -276,9 +279,11 @@ function WhatsappConteudo() {
       ? `${sessao.nome || 'Conectado'}${sessao.numero ? ` · ${formatarNumero(sessao.numero)}` : ''}`
       : semServico
         ? 'Indisponível neste acesso'
-        : sessao.religando
-          ? 'Reconectando…'
-          : 'Desconectado';
+        : agenteOffline
+          ? 'Auxiliar não conectado'
+          : sessao.religando
+            ? 'Reconectando…'
+            : 'Desconectado';
 
   const avisoDeFalhas = (
     <>
@@ -354,6 +359,8 @@ function WhatsappConteudo() {
       {aba === 'conversas' ? (
         !sessao ? (
           <EsperaDoEstado />
+        ) : agenteOffline ? (
+          <AuxiliarWhatsApp clinicaId={clinicaId} podeConectar={sessao.podeConectar !== false} onAtualizar={atualizarStatus} />
         ) : conectado && sessao.podeConversar === false ? (
           <PainelCentral
             titulo="As conversas do WhatsApp não estão liberadas para você"

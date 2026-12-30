@@ -54,8 +54,13 @@
 
 import { criarRepositorioLocal } from './repositorioLocal.mjs';
 import { criarRepositorioNuvem } from './repositorioNuvem.mjs';
+import { criarRepositorioApi } from './repositorioApi.mjs';
 
 export function criarRepositorio() {
+  if (String(process.env.WHATSAPP_REPOSITORIO || '') === 'api'
+    || (process.env.ORTUS_AGENTE_URL && process.env.ORTUS_AGENTE_TOKEN)) {
+    return criarRepositorioApi();
+  }
   return String(process.env.ORTUS_LOCAL_DB || '') === '1'
     ? criarRepositorioLocal()
     : criarRepositorioNuvem();

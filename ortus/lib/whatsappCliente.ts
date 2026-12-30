@@ -18,7 +18,7 @@ export const WHATSAPP_ATIVO = true;
  */
 export type SituacaoWhatsapp = {
   configurado: boolean | null;
-  modo: 'aplicativo' | 'servidor' | 'indisponivel' | null;
+  modo: 'aplicativo' | 'servidor' | 'agente' | 'indisponivel' | null;
   status: 'desconectado' | 'iniciando' | 'qr' | 'conectado' | 'falha' | 'offline' | null;
   conectado: boolean;
   /** Pode abrir as conversas no Ortus (módulo da tela /whatsapp). */
@@ -30,7 +30,7 @@ export type SituacaoWhatsapp = {
 const DESCONHECIDA: SituacaoWhatsapp = {
   configurado: null, modo: null, status: null, conectado: false, podeConversar: false, podeConectar: false,
 };
-const MODOS = new Set(['aplicativo', 'servidor', 'indisponivel']);
+const MODOS = new Set(['aplicativo', 'servidor', 'agente', 'indisponivel']);
 const ESTADOS = new Set(['desconectado', 'iniciando', 'qr', 'conectado', 'falha', 'offline']);
 
 const cache = new Map<string, { em: number; situacao: SituacaoWhatsapp }>();

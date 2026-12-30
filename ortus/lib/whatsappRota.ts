@@ -36,6 +36,8 @@ type DaCasa = {
   registrar: (contexto: ContextoFalha, erro: unknown) => Promise<void>;
   /** Lança quando a clínica não pode mandar mensagem. */
   conferirEnvio?: (clinicaId: string) => Promise<void>;
+  /** Código de uso único para instalar/parear o auxiliar local do WhatsApp. */
+  gerarCodigoAgente?: (clinicaId: string) => Promise<{ codigo: string; expiraEm: number }> | { codigo: string; expiraEm: number };
 };
 
 /** O que a tela manda, na busca do GET ou no corpo do POST. */
@@ -121,7 +123,7 @@ function lerArquivo(arquivo: PedidoWhatsapp['arquivo']): { mimetype: string; dat
   return { mimetype, data: arquivo.data, nome: typeof arquivo.nome === 'string' ? arquivo.nome.replace(/[^\w.\- ]/g, '_').slice(0, 120) : undefined };
 }
 
-export function criarRotaWhatsapp({ lerPacientes, registrar, conferirEnvio }: DaCasa) {
+export function criarRotaWhatsapp({ lerPacientes, registrar, conferirEnvio, gerarCodigoAgente }: DaCasa) {
   const pacientesDe = new Map<string, { em: number; mapa: Map<string, PacienteResumo> }>();
   const ultimaFalha = new Map<string, number>();
 
@@ -179,14 +181,19 @@ export function criarRotaWhatsapp({ lerPacientes, registrar, conferirEnvio }: Da
     // A tela consulta o estado sem parar: serviço fora do ar chega como estado, com a frase pronta.
     const resultado = await chamarWhatsappGateway(base, { tempoLimiteMs: 8_000 });
     const sessao = resultado.ok ? resumoDaSessao(resultado.dados, permissoes.podeConectar) : { status: 'offline', erro: resultado.dados.erro };
-    return { status: 200, corpo: { configurado: true, modo, ...sessao, ...permissoes } };
+    const agente = modo === 'agente' ? { agenteConectado: resultado.ok || resultado.motivo !== 'sem_agente' } : {};
+    return { status: 200, corpo: { configurado: true, modo, ...sessao, ...permissoes, ...agente } };
   }
 
   async function executar({ clinicaId, ...permissoes }: AcessoWhatsapp, pedido: PedidoWhatsapp): Promise<RespostaWhatsapp> {
     const { acao, chatId, telefone, texto, msg, citacao, voz, paraTodos } = pedido;
-    if (acao !== 'iniciar' && acao !== 'desconectar' && acao !== 'enviar' && acao !== 'excluir') return recusar(400, 'Ação inválida.');
+    if (acao !== 'iniciar' && acao !== 'desconectar' && acao !== 'enviar' && acao !== 'excluir' && acao !== 'codigo_agente') return recusar(400, 'Ação inválida.');
     if ((acao === 'enviar' || acao === 'excluir') && !permissoes.podeConversar) return recusar(403, SEM_ACESSO_AS_CONVERSAS);
     if (acao !== 'enviar' && acao !== 'excluir' && !permissoes.podeConectar) return recusar(403, SO_O_ADMINISTRADOR);
+    if (acao === 'codigo_agente') {
+      if (!gerarCodigoAgente) return recusar(400, 'Ação inválida.');
+      return { status: 200, corpo: await gerarCodigoAgente(clinicaId) };
+    }
     const modo = modoWhatsapp();
     if (modo === 'indisponivel') return recusar(503, AVISOS_WHATSAPP.nao_configurado);
 

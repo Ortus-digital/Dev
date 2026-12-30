@@ -4,7 +4,7 @@ import { login } from '@/lib/login';
 export type StatusSessao = 'desconectado' | 'iniciando' | 'qr' | 'conectado' | 'falha' | 'offline';
 
 /** Onde o WhatsApp roda: no aplicativo de computador, num servidor sempre ligado ou em lugar nenhum. */
-export type ModoWhatsapp = 'aplicativo' | 'servidor' | 'indisponivel';
+export type ModoWhatsapp = 'aplicativo' | 'servidor' | 'agente' | 'indisponivel';
 
 export type PausaDoEnvio = 'sem_sinal' | 'sem_nuvem' | 'login' | 'permissao' | 'consulta';
 
@@ -27,6 +27,8 @@ export type Sessao = {
   podeConectar?: boolean;
   /** Ler as conversas e enviar: o módulo que abre esta tela. */
   podeConversar?: boolean;
+  /** No modo agente, se o auxiliar local está conectado ao Ortus agora. */
+  agenteConectado?: boolean;
 };
 
 export type Conversa = {

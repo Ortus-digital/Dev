@@ -49,6 +49,8 @@ next-env.d.ts
 # segredos da assinatura do instalador (desktop/README.md)
 /electron-builder.env
 /dist-desktop/
+/dist-agent/
+/.agente-local/
 /build/chromium/
 /services/whatsapp/node_modules/
 .next/standalone/

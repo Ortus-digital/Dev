@@ -1,0 +1,7 @@
+{
+  "name": "ortus-whatsapp-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Auxiliar local do WhatsApp do Ortus (Baileys na máquina da clínica)",
+  "main": "main.cjs"
+}

@@ -1,0 +1,65 @@
+name: Ortus WhatsApp (auxiliar Windows)
+
+# Gera o instalador leve do auxiliar local do WhatsApp (Baileys na máquina da clínica).
+# Tag `agente-v0.1.0`: abre um rascunho de versão com Ortus-WhatsApp-Setup.exe.
+# Rodar à mão: guarda o .exe no artefato da execução.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'agente-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  instalador:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            ortus/package-lock.json
+            ortus/services/whatsapp/package-lock.json
+
+      - name: Instalar dependências do Electron
+        working-directory: ortus
+        run: npm ci
+
+      - name: Dependências do WhatsApp (Baileys) para empacotar
+        working-directory: ortus
+        run: npm --prefix services/whatsapp ci --ignore-scripts
+
+      - name: Instalador NSIS do auxiliar
+        working-directory: ortus
+        run: npx electron-builder --config agent/electron-builder.yml --win nsis --x64
+
+      - name: Guardar o instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: ortus-whatsapp-auxiliar
+          path: ortus/dist-agent/*.exe
+          if-no-files-found: error
+
+  rascunho:
+    needs: instalador
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ortus-whatsapp-auxiliar
+          merge-multiple: true
+      - name: Abrir o rascunho da versão
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" ./Ortus-WhatsApp-Setup.exe --draft --title "Ortus WhatsApp (auxiliar) $GITHUB_REF_NAME" --notes "Auxiliar local do WhatsApp do Ortus."

@@ -77,6 +77,7 @@ const MOTIVOS_GATEWAY: Record<MotivoFalha, string> = {
   recusou: 'o serviço recusou o segredo deste servidor',
   demorou: `o serviço não respondeu em ${TEMPO_GATEWAY_MS / 1000} segundos`,
   servico: 'o serviço respondeu com erro',
+  sem_agente: 'o auxiliar do WhatsApp não está conectado',
 };
 
 type Alerta = { chave: string; parado_desde: string; avisado_em: string | null; detalhe: string | null };

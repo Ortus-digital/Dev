@@ -34,7 +34,7 @@ const portaDoGateway = () => {
 };
 const urlBase = () => (urlInformada() || `http://127.0.0.1:${portaDoGateway()}`).replace(/\/$/, '');
 
-export type ModoWhatsapp = 'aplicativo' | 'servidor' | 'indisponivel';
+export type ModoWhatsapp = 'aplicativo' | 'servidor' | 'agente' | 'indisponivel';
 type ModoInterno = ModoWhatsapp | 'filho';
 
 export type MotivoFalha =
@@ -44,7 +44,8 @@ export type MotivoFalha =
   | 'parou'
   | 'recusou'
   | 'demorou'
-  | 'servico';
+  | 'servico'
+  | 'sem_agente';
 
 /** As únicas frases que este arquivo devolve quando o serviço não atende. */
 export const AVISOS_WHATSAPP = {
@@ -56,6 +57,7 @@ export const AVISOS_WHATSAPP = {
   recusou: 'O serviço do WhatsApp recusou este servidor. Avise o suporte.',
   demorou: 'O WhatsApp demorou para responder. Tente de novo.',
   servico: 'O WhatsApp não conseguiu concluir agora. Tente de novo.',
+  sem_agente: 'O auxiliar do WhatsApp não está conectado neste computador.',
 } as const;
 
 /**
@@ -93,6 +95,7 @@ const FRASES_DO_SERVICO = new Set([
   'Não foi possível abrir o WhatsApp. O Ortus vai tentar de novo sozinho.',
   'Clínica não encontrada.',
   'Este servidor chegou ao limite de clínicas com o WhatsApp ligado. Avise o suporte.',
+  'O WhatsApp demorou para responder. Tente de novo.',
 ]);
 
 /** Devolve o texto só quando ele é uma das frases escritas para a tela. */
@@ -115,6 +118,8 @@ function modoInterno(): ModoInterno {
   if (process.env.ORTUS_DESKTOP === '1') {
     return urlInformada() && segredoNoAmbiente ? 'aplicativo' : 'indisponivel';
   }
+  // No site o WhatsApp roda no auxiliar local da clínica; nenhum gateway sobe no servidor.
+  if (daApi.chamarAgente) return 'agente';
   const servicoExterno = Boolean(urlInformada() && segredoNoAmbiente);
   if (daApi.garantirServico && enderecoLocal()) {
     // Sem um serviço externo configurado, a própria API sobe o gateway (inclusive
@@ -144,6 +149,12 @@ type DaApi = {
   registrar?: (contexto: ContextoFalha, erro: unknown) => Promise<void>;
   /** Sobe o serviço nesta máquina, no modo `filho`. */
   garantirServico?: (porta: number) => Promise<MotivoFalha | null>;
+  /** Manda o comando pelo túnel até o auxiliar da clínica. `null` = auxiliar offline. */
+  chamarAgente?: (
+    clinicaId: string,
+    caminho: string,
+    init?: { method?: string; body?: unknown; tempoLimiteMs?: number },
+  ) => Promise<{ status: number; dados: unknown } | null>;
 };
 let daApi: DaApi = {};
 
@@ -200,12 +211,44 @@ function semResposta(modo: ModoInterno, erro: unknown): RespostaGateway {
  * frase fixa (AVISOS_WHATSAPP) ou uma das frases que o próprio serviço escreve
  * para a tela; o texto técnico fica no registro de falhas.
  */
+function interpretarResposta(status: number, dados: unknown, caminho: string): RespostaGateway {
+  if (status >= 200 && status < 300) return { ok: true, status, dados: dados ?? {} };
+  const texto = dados && typeof dados === 'object' ? (dados as { erro?: unknown }).erro : null;
+  const frase = fraseDoServico(texto);
+  if (frase) return falha(status, 'servico', frase);
+  if (status === 401 || status === 403) {
+    anotarFalhaDoGateway('recusou', `O serviço do WhatsApp recusou o segredo deste servidor (HTTP ${status}).`);
+    return falha(502, 'recusou');
+  }
+  // O caminho vai sem a consulta: nela viajam telefone e id de conversa.
+  const rota = caminho.split('?')[0];
+  anotarFalhaDoGateway(
+    `servico:${status}:${rota.split('/')[3] || 'estado'}`,
+    `O serviço do WhatsApp respondeu HTTP ${status} em ${rota}: ${typeof texto === 'string' ? texto : 'sem texto'}`,
+  );
+  return falha(status >= 500 ? 502 : status, 'servico');
+}
+
 export async function chamarWhatsappGateway(
   caminho: string,
   init?: { method?: string; body?: unknown; tempoLimiteMs?: number },
 ): Promise<RespostaGateway> {
   const modo = modoInterno();
   if (modo === 'indisponivel') return falha(503, 'nao_configurado');
+  if (modo === 'agente') {
+    const clinicaId = /^\/sessoes\/([1-9]\d{0,11})(?:\/|$)/.exec(caminho)?.[1];
+    if (!clinicaId) return falha(503, 'sem_agente');
+    let bruta: { status: number; dados: unknown } | null = null;
+    try {
+      bruta = await daApi.chamarAgente!(clinicaId, caminho, init);
+    } catch (erro) {
+      anotarFalhaDoGateway('agente', `O túnel do auxiliar falhou: ${erro instanceof Error ? erro.message : 'erro desconhecido'}`);
+      return falha(503, 'sem_agente');
+    }
+    if (!bruta) return falha(503, 'sem_agente');
+    semRespostaDesde = 0;
+    return interpretarResposta(bruta.status, bruta.dados, caminho);
+  }
   if (modo === 'filho') {
     const impedimento = await daApi.garantirServico!(portaDoGateway());
     if (impedimento) return falha(503, impedimento);
@@ -229,22 +272,6 @@ export async function chamarWhatsappGateway(
     return semResposta(modo, erro);
   }
   semRespostaDesde = 0;
-
   const dados: unknown = await resposta.json().catch(() => null);
-  if (resposta.ok) return { ok: true, status: resposta.status, dados: dados ?? {} };
-
-  const texto = dados && typeof dados === 'object' ? (dados as { erro?: unknown }).erro : null;
-  const frase = fraseDoServico(texto);
-  if (frase) return falha(resposta.status, 'servico', frase);
-  if (resposta.status === 401 || resposta.status === 403) {
-    anotarFalhaDoGateway('recusou', `O serviço do WhatsApp recusou o segredo deste servidor (HTTP ${resposta.status}).`);
-    return falha(502, 'recusou');
-  }
-  // O caminho vai sem a consulta: nela viajam telefone e id de conversa.
-  const rota = caminho.split('?')[0];
-  anotarFalhaDoGateway(
-    `servico:${resposta.status}:${rota.split('/')[3] || 'estado'}`,
-    `O serviço do WhatsApp respondeu HTTP ${resposta.status} em ${rota}: ${typeof texto === 'string' ? texto : 'sem texto'}`,
-  );
-  return falha(resposta.status >= 500 ? 502 : resposta.status, 'servico');
+  return interpretarResposta(resposta.status, dados, caminho);
 }
