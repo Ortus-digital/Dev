@@ -18,6 +18,7 @@ import { carregarEnvLocal, conferirConfiguracao } from './configuracao';
 function lerCorpos(app: NestExpressApplication): void {
   const passes = app.get(JwtService, { strict: false });
   const ehJson = (req: IncomingMessage) => String(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json');
+  const ehAgente = (req: IncomingMessage) => /^\/(api\/)?agente\/whatsapp(\/|\?)/.test(String(req.url ?? ''));
   const entrou = (req: IncomingMessage) => {
     try {
       // Vencido serve: é a rota que responde que o passe venceu, e a tela troca e repete.
@@ -27,8 +28,10 @@ function lerCorpos(app: NestExpressApplication): void {
       return false;
     }
   };
-  app.useBodyParser('json', { limit: '200kb', type: (req: IncomingMessage) => ehJson(req) && !entrou(req) });
-  app.useBodyParser('json', { limit: '6mb', type: (req: IncomingMessage) => ehJson(req) && entrou(req) });
+  // O auxiliar manda respostas de mídia/lista do WhatsApp sem cookie de login; o corpo é do túnel, não do navegador.
+  app.useBodyParser('json', { limit: '20mb', type: (req: IncomingMessage) => ehJson(req) && ehAgente(req) });
+  app.useBodyParser('json', { limit: '200kb', type: (req: IncomingMessage) => ehJson(req) && !ehAgente(req) && !entrou(req) });
+  app.useBodyParser('json', { limit: '6mb', type: (req: IncomingMessage) => ehJson(req) && !ehAgente(req) && entrou(req) });
 }
 
 async function subir(): Promise<void> {
